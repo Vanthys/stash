@@ -46,9 +46,9 @@ class HomePage extends StatelessWidget {
     final service = context.read<StashService>();
     try {
       await service.syncNow();
-    } catch (e) {
+    } on ApiError catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Sync failed: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Sync failed: ${e.message}')));
       }
     }
   }

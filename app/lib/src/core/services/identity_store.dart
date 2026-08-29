@@ -56,7 +56,7 @@ class IdentityStore {
   }
 
   static const _relayUrlKey = 'stash.relay_url';
-  static const defaultRelayUrl = 'http://127.0.0.1:8787';
+  static const defaultRelayUrl = 'https://stash-relay.skumantz.dev'; //TODO: remove this
 
   Future<String> relayUrl() async => await _secure.read(key: _relayUrlKey) ?? defaultRelayUrl;
 

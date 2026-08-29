@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../rust/api.dart';
 
 class ResyncAllButton extends StatefulWidget {
   const ResyncAllButton({super.key});
@@ -29,9 +30,9 @@ class _ResyncAllButtonState extends State<ResyncAllButton> {
           context,
         ).showSnackBar(SnackBar(content: Text('Re-sent $count item${count == 1 ? '' : 's'} to the group')));
       }
-    } catch (e) {
+    } on ApiError catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Resync failed: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Resync failed: ${e.message}')));
       }
     } finally {
       if (mounted) setState(() => _busy = false);

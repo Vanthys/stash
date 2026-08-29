@@ -18,17 +18,20 @@ RUN cargo build --release -p stash-server
 
 # --- Runtime stage ---
 FROM debian:bookworm-slim AS runtime
-RUN useradd --system --create-home --home-dir /var/lib/stash-relay stash-relay
+# Fixed uid/gid (rather than whatever `useradd --system` happens to pick)
+# so a host-side bind mount can be chowned to a stable, known id — see
+# compose.yml, which bind-mounts ./data here instead of using a named
+# volume. The container never runs as root; the host directory just needs
+# to be pre-owned by this same uid/gid (`chown 10001:10001 server/data`).
+RUN groupadd --system --gid 10001 stash-relay \
+    && useradd --system --uid 10001 --gid 10001 --create-home --home-dir /var/lib/stash-relay stash-relay
 COPY --from=build /workspace/target/release/stash-server /usr/local/bin/stash-server
 
 USER stash-relay
 WORKDIR /var/lib/stash-relay
 
-# Blob storage (TTL-swept, see BLOB_TTL in server/src/lib.rs) — mount a
-# volume here so uploads survive a container restart within their 7-day TTL.
 ENV STASH_RELAY_DATA_DIR=/var/lib/stash-relay/data
 ENV STASH_RELAY_BIND=0.0.0.0:7420
-VOLUME ["/var/lib/stash-relay/data"]
 
 EXPOSE 7420
 ENTRYPOINT ["/usr/local/bin/stash-server"]

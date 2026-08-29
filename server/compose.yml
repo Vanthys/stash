@@ -1,0 +1,16 @@
+services:
+  stash-relay:
+    image: stash-relay
+    container_name: stash-relay
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7420:7420"
+    volumes:
+      - ./data:/var/lib/stash-relay/data
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    external: true
+
