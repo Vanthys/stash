@@ -1,4 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Required at runtime for pairing/sync: the app talks to LAN peers
+         directly and to the relay over HTTPS. debug/profile manifests get
+         this for free from the Flutter template (for DevTools), which masks
+         its absence here until a release build is actually installed. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="stash"
         android:name="${applicationName}"

@@ -1,7 +1,16 @@
 //! Client for the blind mailbox relay's HTTP surface (technical.md section 7:
-//! `BLOB_PUT`/`GET`/`ACK`, `LOG_PUSH`/`PULL`). Plain HTTP, no TLS yet — see
-//! the module-level TODO in `lib.rs`. The relay only ever sees opaque bytes
-//! here; encrypting/decrypting them is the caller's job (`stash-crypto` +
+//! `BLOB_PUT`/`GET`/`ACK`, `LOG_PUSH`/`PULL`). Works over plain HTTP or TLS —
+//! `reqwest`'s `rustls-tls-webpki-roots` feature is enabled (see
+//! `Cargo.toml`) so an `https://` `base_url` (the expected case: the relay
+//! sits behind a reverse proxy terminating TLS) actually works, not just
+//! parses. Deliberately *not* `reqwest`'s plain `rustls` feature (pulls in
+//! `rustls-platform-verifier`, which needs a Kotlin component + JNI init call
+//! wired up on Android before any request can succeed) nor `default-tls`
+//! (same, as of reqwest 0.13) — `webpki-roots` bundles a static Mozilla root
+//! store at compile time instead, so it works identically on every target
+//! this crate builds for (including the Flutter app's Android/iOS builds)
+//! with zero OS-specific setup. The relay only ever sees opaque bytes here;
+//! encrypting/decrypting them is the caller's job (`stash-crypto` +
 //! `stash-crdt`/`stash-engine`), not this client's.
 
 use stash_schema::{framing, hex, MailboxToken};
@@ -20,7 +29,20 @@ pub enum TransportError {
 impl std::fmt::Display for TransportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TransportError::Http(e) => write!(f, "HTTP error: {e}"),
+            // `reqwest::Error`'s own `Display` only prints its outermost
+            // message (e.g. "error sending request for url (...)") and
+            // drops the actual cause (DNS failure, TLS handshake error,
+            // connection refused, ...), which lives in the `source()` chain
+            // instead — walk it so that reason isn't silently lost.
+            TransportError::Http(e) => {
+                write!(f, "HTTP error: {e}")?;
+                let mut source = std::error::Error::source(e as &dyn std::error::Error);
+                while let Some(s) = source {
+                    write!(f, ": {s}")?;
+                    source = s.source();
+                }
+                Ok(())
+            }
             TransportError::Server(status) => write!(f, "relay returned status {status}"),
             TransportError::Malformed => write!(f, "malformed response body"),
         }

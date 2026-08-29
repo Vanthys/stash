@@ -4,7 +4,7 @@
 # freezed sealed class for StashEvent (see app/lib/src/rust/README.md).
 codegen:
     flutter_rust_bridge_codegen generate
-    cd app && dart run build_runner build --delete-conflicting-outputs
+    cd app && dart run build_runner build
 
 # Build the full Rust workspace
 build:
