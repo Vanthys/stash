@@ -1,0 +1,6 @@
+/target
+
+# flutter_rust_bridge_codegen's generated Rust glue — regenerate with
+# `just codegen` (reads bridge/src/api.rs per flutter_rust_bridge.yaml).
+# The Dart-side half is ignored separately, in app/.gitignore.
+/bridge/src/frb_generated.rs

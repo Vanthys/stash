@@ -1,0 +1,9 @@
+[package]
+name = "stash-crdt"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+stash-crypto = { path = "../crypto" }
+stash-schema = { path = "../schema" }
+uuid = { version = "1.26.0", features = ["v7"] }

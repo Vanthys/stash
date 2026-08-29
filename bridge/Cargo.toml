@@ -1,0 +1,24 @@
+[package]
+name = "stash-bridge"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "lib"]
+
+[dependencies]
+stash-engine = { path = "../core/engine" }
+flutter_rust_bridge = "=2.13.0"
+stash-schema = { version = "0.1.0", path = "../core/schema" }
+stash-crypto = { version = "0.1.0", path = "../core/crypto" }
+stash-transport = { version = "0.1.0", path = "../core/transport" }
+tokio = { version = "1.53.1", features = ["sync", "rt-multi-thread", "macros", "time"] }
+async-stream = "0.3.6"
+futures-core = "0.3.34"
+futures-util = "0.3.34"
+stash-crdt = { version = "0.1.0", path = "../core/crdt" }
+
+[dev-dependencies]
+axum = "0.7"
+stash-server = { path = "../server" }
+tempfile = "3.27.0"

@@ -1,0 +1,186 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/services/stash_service.dart';
+import '../../rust/api.dart';
+import '../devices/nodes.dart';
+
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings')),
+      body: ListView(
+        children: const [
+          _SyncSection(),
+          Divider(),
+          _DevicesSection(),
+          Divider(),
+          _RelaySection(),
+        ],
+      ),
+    );
+  }
+}
+
+class _SyncSection extends StatelessWidget {
+  const _SyncSection();
+
+  @override
+  Widget build(BuildContext context) {
+    final service = context.watch<StashService>();
+    final lastSync = service.lastSyncAt;
+    final summary = service.lastSyncSummary;
+    final path = service.lastSyncPath;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text('Sync', style: TextStyle(fontWeight: FontWeight.bold)),
+        ),
+        SwitchListTile(
+          title: const Text('Background sync'),
+          subtitle: const Text('Poll the relay + control channel automatically while the app is open'),
+          value: service.backgroundSyncOn,
+          onChanged: (on) async {
+            try {
+              await service.setBackgroundSync(on);
+            } catch (e) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+              }
+            }
+          },
+        ),
+        ListTile(
+          leading: const Icon(Icons.sync),
+          title: const Text('Sync now'),
+          subtitle: lastSync == null
+              ? const Text('Never synced yet')
+              : Text(
+                  'Last: ${path == SyncPathView.direct ? 'direct' : 'relay'} · '
+                  '${summary?.applied ?? 0} applied, ${summary?.rejected ?? 0} rejected · '
+                  '${_relativeTime(lastSync)}',
+                ),
+          trailing: service.syncing ? const CircularProgressIndicator() : const Icon(Icons.chevron_right),
+          onTap: service.syncing
+              ? null
+              : () async {
+                  try {
+                    await service.syncNow();
+                  } catch (e) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Sync failed: $e')));
+                    }
+                  }
+                },
+        ),
+      ],
+    );
+  }
+}
+
+String _relativeTime(DateTime at) {
+  final diff = DateTime.now().difference(at);
+  if (diff.inSeconds < 60) return '${diff.inSeconds}s ago';
+  if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+  return '${diff.inHours}h ago';
+}
+
+class _DevicesSection extends StatelessWidget {
+  const _DevicesSection();
+
+  @override
+  Widget build(BuildContext context) {
+    final service = context.watch<StashService>();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text('Devices', style: TextStyle(fontWeight: FontWeight.bold)),
+        ),
+        ListTile(
+          leading: const Icon(Icons.devices_other),
+          title: const Text('Manage devices'),
+          subtitle: Text('${service.members.length} device${service.members.length == 1 ? '' : 's'} in this group'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DevicesPage())),
+        ),
+      ],
+    );
+  }
+}
+
+class _RelaySection extends StatefulWidget {
+  const _RelaySection();
+
+  @override
+  State<_RelaySection> createState() => _RelaySectionState();
+}
+
+class _RelaySectionState extends State<_RelaySection> {
+  final _controller = TextEditingController();
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    context.read<StashService>().relayUrl().then((url) {
+      if (mounted) {
+        setState(() {
+          _controller.text = url;
+          _loaded = true;
+        });
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final service = context.read<StashService>();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text('Relay', style: TextStyle(fontWeight: FontWeight.bold)),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: TextField(
+            controller: _controller,
+            enabled: _loaded,
+            decoration: const InputDecoration(labelText: 'Relay URL', border: OutlineInputBorder()),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: () async {
+                await service.setRelayUrl(_controller.text.trim());
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Saved — takes effect next time the app opens')),
+                  );
+                }
+              },
+              child: const Text('Save'),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

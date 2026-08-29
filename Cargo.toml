@@ -1,0 +1,19 @@
+# Virtual workspace manifest — no root package, only members.
+# core/* are pure domain libs; bridge/ and server/ are boundary/adapter crates
+# (see layout.md for the rationale behind the split).
+[workspace]
+resolver = "2"
+members = [
+    "core/crypto",
+    "core/schema",
+    "core/crdt",
+    "core/storage",
+    "core/transport",
+    "core/engine",
+    "bridge",
+    "server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"

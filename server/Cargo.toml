@@ -1,0 +1,13 @@
+[package]
+name = "stash-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+stash-schema = { path = "../core/schema" }
+tokio = { version = "1", features = ["full"] }
+axum = "0.7"
+stash-storage = { version = "0.1.0", path = "../core/storage" }
+
+[dev-dependencies]
+tempfile = "3.27.0"

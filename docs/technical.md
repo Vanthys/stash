@@ -1,0 +1,323 @@
+# Stash
+
+Stash is an end-to-end encrypted personal sync protocol optimized for atomic items (text, links, notes, images, and single files $< 100\text{ MB}$). It unifies local peer-to-peer discovery on trusted networks with blind, ephemeral store-and-forward mailboxes for asynchronous cross-network transfer.
+
+> **Core Principle:** State is a personal append-only event log; small content is inlined; media blobs are ephemeral single-shot ciphertexts; and untrusted mailboxes decouple devices across time.
+
+---
+
+## 1. System Architecture
+
+The protocol separates atomic item metadata from out-of-band binary attachments. It removes hierarchical file trees, chunking, and swarming meshes.
+
+```
+                    ┌─────────────────────────────┐
+                    │       Item Event Log        │
+                    │      (CRDT OR-Set Log)      │
+                    │  Text, Links, Markdown, Ref │
+                    └──────────────┬──────────────┘
+                                   │ references (if > 64 KB)
+                                   ▼
+                    ┌─────────────────────────────┐
+                    │      Local Item Store       │
+                    │  (Encrypted Blobs / Media)  │
+                    └──────────────┬──────────────┘
+                                   │ sync transport
+                                   ▼
+                    ┌─────────────────────────────┐
+                    │      Transport Engine       │
+                    ├──────────────┬──────────────┤
+                    │ LAN Direct   │ mDNS / TLS   │
+                    │ Mailbox Sync │ Blind S&F    │
+                    └──────────────┴──────────────┘
+
+```
+
+| Layer | Component | Functionality | Storage Durability |
+| --- | --- | --- | --- |
+| **Log Plane** | Replicated Item Log | CRDT Set tracking atomic item records, edits, and deletions. | Persistent (Local) |
+| **Payload** | Local Store | Small inlined items or single-shot encrypted media blobs. | Persistent (Local) |
+| **Transport** | LAN / Blind Mailbox | Local TLS discovery or blind, short-TTL HTTP/WebSocket mailboxes. | Ephemeral (Relay $\le$ 7 Days) |
+
+---
+
+## 2. Security & Envelope Model
+
+Intermediate relays and mailboxes are completely untrusted. All transfers use Authenticated Encryption with Associated Data (AEAD: ChaCha20-Poly1305) and asymmetric signatures (Ed25519).
+
+```
+       Device Identity                         Encrypted Wire Envelope
+┌───────────────────────────┐         ┌───────────────────────────────────────┐
+│ DeviceIdentity {          │         │ WireEnvelope {                        │
+│   device_id: H(pub_key),  │         │   mailbox_token: BlindToken,          │
+│   ed25519_public: ...Pub, │         │   epoch: UInt64,                      │
+│   ed25519_private: ..Sec, │         │   sender_id: DeviceID,                │
+│   x25519_public: ....Pub, │         │   nonce: Fixed12ByteNonce,            │
+│   x25519_private: ...Sec, │         │   ciphertext: EncryptedItemPayload,   │
+│ }                         │         │   signature: Ed25519Sig               │
+└───────────────────────────┘         │ }                                     │
+                                      └───────────────────────────────────────┘
+
+```
+
+* **Dual Keypairs:** `DeviceIdentity` carries an Ed25519 keypair (identity/signing) and a separate X25519 keypair (kept distinct rather than converted from Ed25519, to avoid mixing signing and Diffie-Hellman key material). The X25519 keypair is used only for per-device epoch-key wrapping — see section 9.
+* **Tamper Proofing:** Modifying any byte causes AEAD decryption or signature verification to fail; tampered frames are discarded immediately.
+* **Blind Addressing:** The `mailbox_token` is derived via HMAC so relays cannot identify real device IDs or track user social graphs:
+
+$$\text{mailbox\_token} = \text{HMAC-SHA256}(\text{GroupKey}, \text{"mailbox:"} \mathbin{\Vert} \text{DeviceID} \mathbin{\Vert} \text{Epoch})$$
+
+
+
+---
+
+## 3. Data Schema & Item Inlining
+
+Items under 64 KB (text snippets, URLs, small markdown notes) are embedded directly within the encrypted log payload. Media files (images, audio clips, small APKs $< 50\text{ MB}$) use an attachment pointer.
+
+```protobuf
+message StashItem {
+  string item_id           = 1; // UUID v7 (Time-sortable)
+  uint64 created_at        = 2; // Unix timestamp ms
+  uint64 modified_at       = 3; // packed Hybrid Logical Clock, not a raw wall-clock read — see section 5
+  string content_type      = 4; // "text/plain", "text/markdown", "text/uri-list", "image/png", "application/octet-stream"
+  
+  // Inlined directly for small items (<= 64 KB)
+  bytes inline_payload     = 5; 
+  
+  // Present only for media/files (> 64 KB)
+  AttachmentRef attachment = 6; 
+}
+
+message AttachmentRef {
+  string blob_id           = 1; // BLAKE3(ciphertext)
+  uint64 size_bytes        = 2;
+  bytes blob_key           = 3; // 256-bit symmetric AEAD key
+  string mime_type         = 4;
+}
+
+```
+
+---
+
+## 4. Attachment Split-Payload Flow
+
+For media files, the binary blob is encrypted with an ephemeral single-use key and stored temporarily on the mailbox. The key travels exclusively inside the end-to-end encrypted item log.
+
+```
+1. [Device A] ──(Generates Key K)──► Encrypts Blob Locally
+2. [Device A] ──(Uploads Encrypted Blob)──► [Blind Blob Store (TTL: 7d)]
+                                                    │ (Returns blob_id)
+3. [Device A] ──(Emits Item {blob_id, Key K})──► [Mailbox Queue] ──► [Device B]
+                                                                        │
+4. [Device B] ──(Fetches Ciphertext via blob_id) ◄──────────────────────┘
+5. [Device B] ──(Decrypts locally using Key K)
+
+```
+
+* **No Swarm Overhead:** Single-shot HTTP/WebSocket PUT/GET operations replace complex chunking networks.
+* **Storage Footprint:** Attachments expire automatically from the relay after acknowledgment or TTL expiration.
+
+---
+
+## 5. Conflict-Free State Management (OR-Set)
+
+Items are managed using an Observed-Remove Set (OR-Set) with Last-Write-Wins (LWW) field resolution:
+
+```
+        ITEM_ADD                                   ITEM_REMOVE
+┌─────────────────────────────┐           ┌─────────────────────────────┐
+│ • Emits Item with UUID v7.  │           │ • Emits Tombstone(item_id). │
+│ • Added to local active set.│           │ • Purges local inline data. │
+│ • Appended to sync queue.   │           │ • Propagates deletion tag.  │
+└─────────────────────────────┘           └─────────────────────────────┘
+
+```
+
+* **No Directory Cycles:** Items are addressed by stable ID, avoiding recursive folder conflict resolutions.
+* **Tombstone Compaction:** Deletion tombstones are garbage-collected locally once an epoch boundary or a 30-day window passes.
+* **Clock Skew Safety (fix pending):** `modified_at` must be a Hybrid Logical Clock value, not a raw Unix timestamp — a device with clock skew or a wrong RTC would otherwise silently and permanently win or lose every future LWW conflict, with no way to detect it after the fact. Pack it as `(physical_ms: 48 bits | logical: 12 bits | device_id_low_bits: 4 bits)` inside the existing `uint64 modified_at` field (section 3), so the wire schema's shape doesn't change — only how the field is generated (`physical_ms` still tracks wall-clock time so LWW stays roughly "latest edit wins" for humans; `logical` guarantees strict per-device monotonicity even under clock rollback) and compared (lexicographic on the packed tuple, not on `physical_ms` alone).
+
+---
+
+## 6. Multi-Tier Transport Flow
+
+Stash v2 minimizes connection latency by checking local interfaces before falling back to store-and-forward routing.
+
+```
+                  ┌───────────────────────────────┐
+                  │  1. Local Network Discovery   │
+                  │     (mDNS / TLS Direct Sync)  │
+                  └───────────────┬───────────────┘
+                                  │ (unreachable / remote)
+                                  ▼
+                  ┌───────────────────────────────┐
+                  │  2. Ephemeral Blind Mailbox   │
+                  │   (WebSocket / HTTP Queue)    │
+                  └───────────────────────────────┘
+
+```
+
+1. **Local Sync (Zero Internet / Ultra-low Latency):** Devices broadcast presence via mDNS. Mutual TLS (mTLS) with pinned device certificates synchronizes the item log and blobs directly across the LAN.
+2. **Mailbox Queue (Asynchronous Remote Sync):** If devices are separated by NAT or offline at different times, messages and small encrypted blobs drop into the ephemeral mailbox.
+
+---
+
+## 7. Protocol Message Matrix
+
+| Classification | Opcode | Description |
+| --- | --- | --- |
+| **Membership** | `PAIR_REQUEST` / `_RESPONSE` | Out-of-band QR/code handshake establishing shared group secrets. |
+|  | `EPOCH_ROTATE` | Broadcasts a fresh epoch secret after a membership change, individually wrapped (X25519 ECDH) per remaining device. Double-delivered — regular channel *and* every recipient's stable control token. See sections 9 and 9.6. |
+|  | `EPOCH_CATCHUP_REQUEST` / `_RESPONSE` | Lets a device that missed a rotation (offline, or newly joined) request a fresh per-device wrap of the *current* epoch secret from any active peer. Travels exclusively over the control channel — see section 9.6. |
+| **Sync Log** | `LOG_PUSH` | Pushes a batch of signed item mutations (adds/edits/deletions). |
+|  | `LOG_PULL` | Requests missing log items based on local state vectors. |
+| **Blob Storage** | `BLOB_PUT` | Uploads an encrypted binary attachment with bounded TTL. |
+|  | `BLOB_GET` | Fetches an encrypted blob by its `blob_id`. |
+|  | `BLOB_ACK` | Confirms download; permits relay to purge payload immediately. |
+
+---
+
+## 8. Invariant Guarantees
+
+* **Zero Relay Plaintext:** Intermediate mailboxes hold no plaintext, file titles, URLs, contact graphs, or unencrypted media.
+* **Time-Decoupled Delivery:** Device A can add a link or photo, immediately turn off, and Device B will pull and decrypt the item upon booting hours later.
+* **Bounded Infrastructure Cost:** The relay only holds recent sync queues and expiring binary blobs; persistent multi-terabyte storage servers are completely eliminated.
+
+---
+
+## 9. Group Membership & Epoch Key Rotation
+
+There is no admin, leader, or trusted relay, which splits group management into two
+genuinely different problems: agreeing on *who* is in the group (easy — it's just
+another CRDT) and *excluding* a removed device from future key material (hard — a
+removed device saw every membership event up to and including its own removal, so
+anything derivable purely from that public log is also derivable by the device you
+just removed).
+
+### 9.1 Membership convergence (no consensus needed)
+
+A small `MembershipLog` — an OR-Set of `(device_id, ed25519_public, x25519_public)` —
+replicates through the same `LOG_PUSH`/`LOG_PULL` machinery as the item log (section 6/7).
+Any device can emit a signed `DeviceJoin` or `DeviceLeave`. This converges the same way
+the item log does; no rotation logic is needed just to agree on membership.
+
+### 9.2 Key exclusion (needs fresh, asymmetrically-delivered secrets)
+
+Excluding a removed device requires randomness that only ever reaches the devices that
+remain. Whoever performs a removal is responsible for generating and distributing the
+next epoch's secret:
+
+```
+Device R (removes C)
+   │
+   ├─ generates fresh epoch_secret (random, 256-bit)
+   ├─ for each remaining device D in {A, B, R}:
+   │     wrap[D] = AEAD_Seal(
+   │                 key = HKDF(X25519(R.priv, D.x25519_pub), "stash-epoch-wrap"),
+   │                 pt  = epoch_secret)
+   ├─ signs EPOCH_ROTATE { epoch = N+1, removed = C, wraps = {A: wrap[A], B: wrap[B], R: wrap[R]} }
+   └─ appends to the log, propagates like any other entry (LAN direct or mailbox)
+```
+
+`C` receives the `EPOCH_ROTATE` event same as everyone — hiding control-plane metadata
+from a removed device is not a goal — but has no `wrap[C]` entry and cannot derive
+`epoch_secret` from the others' ciphertexts. `C` is cryptographically excluded from
+epoch `N+1` onward, even though it can observe that a rotation happened.
+
+`epoch_secret` itself is never used directly. Two subkeys are derived via HKDF with
+distinct context labels, so a mailbox-token computation can never leak anything usable
+against content AEAD, or vice versa:
+
+* `content_key = HKDF(epoch_secret, "stash-content")`
+* `mailbox_key = HKDF(epoch_secret, "stash-mailbox")` — `mailbox_token` (section 2) becomes
+  `HMAC-SHA256(mailbox_key, "mailbox:" || DeviceID || Epoch)`.
+
+### 9.3 Concurrent rotations
+
+Membership churn in a personal-device group is rare, so this favors simplicity over
+throughput rather than attempting an atomic multi-way commit (à la MLS/TreeKEM). If two
+devices concurrently remove two different peers, both `EPOCH_ROTATE` events are valid
+and replicate; every device that observes both applies only the one with the higher
+epoch (deterministic tiebreak by log-entry hash) and treats it as still needing to fold
+in the other removal. Whichever device notices the fold-in is incomplete just issues a
+follow-up rotation. Given expected group sizes (a handful of personal devices) this
+costs at most one extra round of wraps and never risks correctness.
+
+### 9.4 Self-healing catch-up
+
+A device that was offline during a rotation, or joins after one, wasn't a wrap
+recipient and can't compute `epoch_secret` from history. It asks any reachable peer
+that already holds the current epoch for a fresh wrap targeted at its own key:
+
+```
+Device D (missing epoch N)                Any peer P holding epoch N
+        │  EPOCH_CATCHUP_REQUEST(D.device_id, N)
+        ├───────────────────────────────────────►
+        │                                          checks D is active per MembershipLog
+        │  EPOCH_CATCHUP_RESPONSE(wrap[D])         (refuses if D was removed)
+        ◄───────────────────────────────────────┤
+```
+
+This makes rotation delivery itself store-and-forward-friendly: `EPOCH_ROTATE`'s wraps
+are only a snapshot at rotation time, but any active member can re-mint a wrap for any
+other active member on demand.
+
+Getting the request and response there at all, though, needs its own channel — see
+section 9.6. It is *not* "the same way a device catches up on the item log": a device
+missing an epoch can't seal anything under a `content_key` it doesn't have, and can't
+even compute the `mailbox_token` a peer would address a regular message to, since both
+are derived from the epoch it's trying to recover in the first place.
+
+### 9.5 What this does and doesn't buy you
+
+* **Does:** content encrypted under epoch `N+1` is unreadable by a device removed at
+  epoch `N+1`, even though it's still watching the (unencrypted-metadata) control-plane
+  traffic.
+* **Doesn't:** un-share anything the removed device already decrypted before removal —
+  consistent with the local-deletion-vs-shared-removal split in readme.md; revocation is
+  forward-only, not retroactive.
+* **Doesn't:** protect against a removed device that was secretly re-added under a new
+  identity by a colluding remaining member — key exclusion is only as good as the humans
+  deciding who to remove.
+
+### 9.6 The Control Channel
+
+Section 9.4 elided a real problem: a device offline for a rotation can't just "catch up
+the moment it reconnects" over the regular path, because the message that would tell it
+a rotation happened is itself sealed under the new epoch's `content_key` and addressed
+to the new epoch's `mailbox_token` — both things a device stuck on the *old* epoch
+cannot compute. The rotation announcement, and any catch-up request/response, are
+therefore unreachable to exactly the device that needs them, by construction. Missing
+one rotation while offline — the normal case for a phone with Wi-Fi off, not an edge
+case — would otherwise mean permanent, silent lockout with no path back except a full
+re-pair.
+
+The fix is a second, deliberately *stable* address per device:
+
+$$\text{control\_token} = \text{HMAC-SHA256}(\text{DeviceID}, \text{"stash-control-channel"})$$
+
+Computable by any member from public information alone (`DeviceID` is already visible in
+the MembershipLog) — no epoch secret required, which is exactly why it works when
+nothing else does.
+
+`EPOCH_ROTATE` is now **double-delivered**: once over the regular per-epoch channel
+(reaching members who are online right now), and once to every member's control token,
+as a durable breadcrumb a reconnecting device finds by polling its own control token —
+which, unlike its regular mailbox token, it can *always* compute, however far behind it
+has fallen. `PAIR_REQUEST`/`PAIR_RESPONSE`'s siblings, `EPOCH_CATCHUP_REQUEST` and
+`EPOCH_CATCHUP_RESPONSE`, travel *exclusively* this way — there is no other path for
+them, since neither side of that exchange is on the same epoch by definition.
+
+Content on the control channel is sealed pairwise (X25519 ECDH between sender and
+recipient specifically, same construction as an `EPOCH_WRAP` — see section 9.2), not
+under the shared `content_key`. That buys back the signature `WIRE_ENVELOPE` needs: a
+successful decrypt is only possible for whoever holds the claimed sender's private key,
+so it doubles as authentication with no separate signature field required.
+
+**Necessary trade-off, made knowingly:** a `control_token` never changes, so a relay can
+correlate a device's control-channel traffic across epochs — unlike a regular
+`mailbox_token`, which is unlinkable and fresh every epoch. The relay still never learns
+a device's actual identity or any message content, only that "the same pseudonymous
+address received control messages more than once." Only rotation announcements and
+catch-up traffic pay this cost; the bulk of traffic (items, membership) stays on the
+fully rotating, unlinkable path.

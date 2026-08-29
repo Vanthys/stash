@@ -1,0 +1,49 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import 'src/core/services/stash_service.dart';
+import 'src/core/theme.dart';
+import 'src/features/home/home_page.dart';
+import 'src/features/onboarding/onboarding_page.dart';
+import 'src/rust/frb_generated.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await RustLib.init();
+  runApp(const StashApp());
+}
+
+class StashApp extends StatelessWidget {
+  const StashApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ChangeNotifierProvider(
+      create: (_) => StashService()..bootstrap(),
+      child: MaterialApp(
+        title: 'Stash',
+        theme: stashTheme(Brightness.light),
+        darkTheme: stashTheme(Brightness.dark),
+        home: const _Root(),
+      ),
+    );
+  }
+}
+
+/// Picks which top-level screen to show based on `StashService.lifecycle`.
+class _Root extends StatelessWidget {
+  const _Root();
+
+  @override
+  Widget build(BuildContext context) {
+    final service = context.watch<StashService>();
+    switch (service.lifecycle) {
+      case StashLifecycle.loading:
+        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      case StashLifecycle.needsOnboarding:
+        return const OnboardingPage();
+      case StashLifecycle.ready:
+        return const HomePage();
+    }
+  }
+}
