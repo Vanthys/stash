@@ -1,5 +1,6 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:mime/mime.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
@@ -55,7 +56,7 @@ class _ComposeSheetState extends State<_ComposeSheet> {
           final file = _pickedFile;
           if (file == null) throw Exception('Pick a file first');
           await service.addFileItem(
-            mimeType: 'application/octet-stream',
+            mimeType: lookupMimeType(file.name) ?? 'application/octet-stream',
             fileName: file.name,
             bytes: await file.readAsBytes(),
           );

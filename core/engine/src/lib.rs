@@ -114,8 +114,11 @@ pub enum AttachmentError {
     NoBlobStore,
     Io(std::io::Error),
     /// The item references a `blob_id` this device doesn't have on disk —
-    /// e.g. an attachment from a peer whose blob hasn't been fetched over
-    /// the mailbox/LAN transport yet (fetching remote blobs isn't wired up).
+    /// e.g. an attachment from a peer whose blob hasn't been fetched onto
+    /// this device yet. The item log only ever carries the attachment's
+    /// metadata (`AttachmentRef`); the caller fetches and stores the
+    /// ciphertext itself separately, then retries — see
+    /// `Engine::store_attachment_ciphertext`.
     BlobMissing,
     Crypto(CryptoError),
 }
@@ -616,6 +619,39 @@ impl Engine {
             .ok_or(AttachmentError::BlobMissing)?;
         let plaintext = stash_crypto::aead_open(&attachment.blob_key, &ATTACHMENT_NONCE, &ciphertext)?;
         Ok(Some(plaintext))
+    }
+
+    /// `item_id`'s `StashItem`, if it's currently active — the general
+    /// lookup `active_items()` (an iterator over *all* of them) doesn't
+    /// cover; used by a caller that needs one specific item's
+    /// `AttachmentRef` (its `blob_id`) without walking the whole list.
+    pub fn item(&self, item_id: &ItemId) -> Option<&StashItem> {
+        self.items.get(item_id)
+    }
+
+    /// Reads an attachment's ciphertext straight from the local blob store,
+    /// with no decryption — the sender's upload path needs exactly this to
+    /// push the same bytes it just stored locally out to the relay
+    /// (`bridge::item_add_attachment`); nothing else should need raw
+    /// ciphertext.
+    pub fn attachment_ciphertext(&self, blob_id: &[u8; 32]) -> Result<Option<Vec<u8>>, AttachmentError> {
+        let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
+        Ok(blob_store.get(blob_id)?)
+    }
+
+    /// Stores an attachment ciphertext fetched from elsewhere (the relay,
+    /// typically) into the local blob store — the receiver's counterpart to
+    /// `attachment_ciphertext`, for a caller that hit `BlobMissing` and went
+    /// and fetched the blob itself (`bridge::item_get_attachment`).
+    /// Content-addressed, so this lands at whatever `blob_id` the actual
+    /// bytes hash to — which will only match the `blob_id` an `ItemOp`
+    /// expects if the fetched bytes are genuinely the right ones; storing
+    /// the wrong bytes here can't make `get_attachment_plaintext` return
+    /// them under someone else's `blob_id`, it just leaves them as an
+    /// orphaned, unreferenced blob.
+    pub fn store_attachment_ciphertext(&self, ciphertext: &[u8]) -> Result<[u8; 32], AttachmentError> {
+        let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
+        Ok(blob_store.put(ciphertext)?)
     }
 
     /// Applies an `ItemOp` observed from a peer, folding its HLC into this

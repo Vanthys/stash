@@ -14,8 +14,9 @@
 //! environment. The Rust-side behavior is real regardless of which exact
 //! FFI calling convention ends up wrapping it.
 
+use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use crate::frb_generated::StreamSink;
@@ -24,10 +25,10 @@ use tokio::sync::{broadcast, Mutex as AsyncMutex};
 use stash_crypto::DeviceIdentity;
 use stash_engine::background::{BackgroundSync, SyncTick};
 use stash_engine::sync;
-use stash_engine::Engine;
+use stash_engine::{AttachmentError, Engine};
 use stash_schema::{
-    wire, DeviceId, DevicePublicIdentity, ItemId, ItemOp, LogEntry, MembershipOp, PairResponse,
-    StashItem,
+    wire, AttachmentRef, DeviceId, DevicePublicIdentity, ItemId, ItemOp, LogEntry, MembershipOp,
+    PairResponse, StashItem,
 };
 use stash_transport::{DirectListener, MailboxClient};
 
@@ -98,30 +99,47 @@ pub struct ItemView {
     pub content_type: String,
     pub inline_payload: Vec<u8>,
     pub has_attachment: bool,
+    /// The attachment's real MIME type (e.g. "image/png"), as recorded on
+    /// `item_add_attachment` — distinct from `content_type`, which for
+    /// attachments is whatever label the caller chose (in practice, today,
+    /// the original file name). `None` when `has_attachment` is false.
+    pub mime_type: Option<String>,
+    /// Ciphertext size in bytes (a few bytes larger than the plaintext,
+    /// for the AEAD tag) — close enough for a human-readable size display.
+    /// `None` when `has_attachment` is false.
+    pub attachment_size_bytes: Option<u64>,
     /// Decoded wall-clock component of the packed HLC (see technical.md
     /// section 5) — good enough for display; not meant for ordering
     /// decisions, which the engine already handles correctly internally.
+    pub created_at_ms: u64,
     pub modified_at_ms: u64,
+    /// Whether this device's last add/edit of this item was successfully
+    /// broadcast (direct or via relay) — *not* a delivery receipt (the
+    /// protocol has none: the relay is a blind, best-effort mailbox with no
+    /// ack channel back to the sender). Session-local, not persisted: a
+    /// fresh process starts with every item reading as synced again, until
+    /// its next edit proves otherwise. Good enough for "did my last change
+    /// actually go out"; not a durable "every device has this" guarantee.
+    pub synced: bool,
 }
 
 impl ItemView {
-    fn from_item(item: &StashItem) -> Self {
-        let (physical_ms, _, _) = stash_crdt_hlc_unpack(item.modified_at);
+    fn from_item(item: &StashItem, synced: bool) -> Self {
+        let (created_ms, _, _) = stash_crdt_hlc_unpack(item.created_at);
+        let (modified_ms, _, _) = stash_crdt_hlc_unpack(item.modified_at);
         Self {
             id: item.item_id.to_vec(),
             content_type: item.content_type.clone(),
             inline_payload: item.inline_payload.clone(),
             has_attachment: item.attachment.is_some(),
-            modified_at_ms: physical_ms,
+            mime_type: item.attachment.as_ref().map(|a| a.mime_type.clone()),
+            attachment_size_bytes: item.attachment.as_ref().map(|a| a.size_bytes),
+            created_at_ms: created_ms,
+            modified_at_ms: modified_ms,
+            synced,
         }
     }
 
-    fn from_op(op: &ItemOp) -> Option<Self> {
-        match op {
-            ItemOp::Add(item) => Some(Self::from_item(item)),
-            ItemOp::Remove { .. } => None,
-        }
-    }
 }
 
 // `stash_engine` re-exports `stash_crdt` only indirectly; go straight to the
@@ -166,6 +184,12 @@ impl From<sync::SyncSummary> for SyncSummaryView {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferDirection {
+    Upload,
+    Download,
+}
+
 /// What a Dart UI folds into its own reactive state — see the module doc.
 #[derive(Debug, Clone)]
 pub enum StashEvent {
@@ -175,6 +199,16 @@ pub enum StashEvent {
     MemberLeft { device_id: Vec<u8> },
     EpochChanged { epoch: u64 },
     SyncCompleted { path: SyncPathView, summary: SyncSummaryView },
+    /// Fires repeatedly while an attachment blob is uploading/downloading —
+    /// see `MailboxClient::put_blob_with_progress`/`get_blob_with_progress`.
+    /// `total_bytes` is `0` if it's genuinely unknown (no `Content-Length`
+    /// on a download), not "0 bytes to transfer".
+    TransferProgress {
+        item_id: Vec<u8>,
+        direction: TransferDirection,
+        sent_bytes: u64,
+        total_bytes: u64,
+    },
 }
 
 /// The opaque handle Dart holds. All state actually lives here on the Rust
@@ -186,6 +220,10 @@ pub struct StashHandle {
     mailbox_client: MailboxClient,
     events: broadcast::Sender<StashEvent>,
     background: AsyncMutex<Option<BackgroundSync>>,
+    /// Items whose last local add/edit failed to broadcast — see
+    /// `ItemView::synced`'s doc comment for exactly what this does and
+    /// doesn't promise.
+    pending_sync: StdMutex<HashSet<ItemId>>,
 }
 
 impl StashHandle {
@@ -196,11 +234,28 @@ impl StashHandle {
             mailbox_client: MailboxClient::new(relay_url),
             events,
             background: AsyncMutex::new(None),
+            pending_sync: StdMutex::new(HashSet::new()),
         }
     }
 
     fn emit(&self, event: StashEvent) {
         let _ = self.events.send(event);
+    }
+
+    /// Records whether `item_id`'s last broadcast attempt succeeded —
+    /// `ItemView::synced` for that item reflects this on the next view built
+    /// for it.
+    fn set_synced(&self, item_id: ItemId, synced: bool) {
+        let mut pending = self.pending_sync.lock().unwrap();
+        if synced {
+            pending.remove(&item_id);
+        } else {
+            pending.insert(item_id);
+        }
+    }
+
+    fn is_synced(&self, item_id: &ItemId) -> bool {
+        !self.pending_sync.lock().unwrap().contains(item_id)
     }
 
     // --- Identity & lifecycle -------------------------------------------
@@ -302,35 +357,140 @@ impl StashHandle {
 
     pub async fn items_list(&self) -> Result<Vec<ItemView>, ApiError> {
         let engine = self.engine.lock().await;
-        Ok(engine.active_items().map(ItemView::from_item).collect())
+        Ok(engine
+            .active_items()
+            .map(|item| ItemView::from_item(item, self.is_synced(&item.item_id)))
+            .collect())
     }
 
-    /// Re-broadcasts every currently active item. The relay's mailbox is a
-    /// short-lived, capacity-bounded ring buffer (see `stash-server::mailbox`),
-    /// not a durable backlog — a device that joins the group *after* an item
-    /// was originally added will never see that original broadcast. This is
-    /// the explicit, manual fix: re-announce the whole current item set so a
-    /// newly paired device's next `sync_now`/background poll picks it all up.
-    /// Returns how many items were re-broadcast.
+    /// Uploads `attachment`'s ciphertext (read back from the local blob
+    /// store) to the relay, emitting `TransferProgress` events as it goes.
+    /// Returns whether it succeeded — failures are logged, not propagated,
+    /// matching every other "mutate, then broadcast" call site here.
+    async fn upload_attachment_blob(&self, engine: &Engine, item_id: ItemId, attachment: &AttachmentRef) -> bool {
+        let ciphertext = match engine.attachment_ciphertext(&attachment.blob_id) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                eprintln!("stash-bridge: attachment blob unexpectedly missing locally, can't upload it");
+                return false;
+            }
+            Err(e) => {
+                eprintln!("stash-bridge: failed to read attachment ciphertext for upload: {e}");
+                return false;
+            }
+        };
+        let events = self.events.clone();
+        let id_for_events = item_id.to_vec();
+        if let Err(e) = self
+            .mailbox_client
+            .put_blob_with_progress(ciphertext, move |sent_bytes, total_bytes| {
+                let _ = events.send(StashEvent::TransferProgress {
+                    item_id: id_for_events.clone(),
+                    direction: TransferDirection::Upload,
+                    sent_bytes,
+                    total_bytes,
+                });
+            })
+            .await
+        {
+            eprintln!("stash-bridge: failed to upload attachment blob: {e}");
+            return false;
+        }
+        true
+    }
+
+    /// Re-broadcasts every currently active item's metadata *and* re-uploads
+    /// every attachment's blob. The relay's mailbox is a short-lived,
+    /// capacity-bounded ring buffer (see `stash-server::mailbox`), not a
+    /// durable backlog — a device that joins the group *after* an item was
+    /// originally added will never see that original broadcast, and a blob
+    /// upload that failed the first time (see `item_add_attachment`) never
+    /// retries itself. This is the explicit, manual fix for both: re-announce
+    /// the whole current item set, blobs included, so a newly paired device's
+    /// next `sync_now`/background poll picks it all up, and a stuck upload
+    /// gets another shot. Content-addressed uploads are a harmless no-op if
+    /// the relay already has them. Returns how many items were processed.
     pub async fn resync_all(&self) -> Result<usize, ApiError> {
         let engine = self.engine.lock().await;
-        let ops: Vec<ItemOp> = engine.active_items().map(|item| ItemOp::Add(item.clone())).collect();
-        let count = ops.len();
-        for op in ops {
-            if let Err(e) = sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(op)).await {
-                eprintln!("stash-bridge: failed to re-broadcast item during resync: {e}");
+        let items: Vec<StashItem> = engine.active_items().cloned().collect();
+        let count = items.len();
+        for item in items {
+            let item_id = item.item_id;
+            let attachment = item.attachment.clone();
+            let mut synced =
+                match sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(ItemOp::Add(item.clone()))).await
+                {
+                    Ok(()) => true,
+                    Err(e) => {
+                        eprintln!("stash-bridge: failed to re-broadcast item during resync: {e}");
+                        false
+                    }
+                };
+            if let Some(attachment) = &attachment {
+                if !self.upload_attachment_blob(&engine, item_id, attachment).await {
+                    synced = false;
+                }
             }
+            self.set_synced(item_id, synced);
+            // Every other mutation here emits an `ItemUpsert` once its
+            // status is settled — this one didn't, which left a card's
+            // `TransferProgress` entry (set by `upload_attachment_blob`
+            // above) with nothing to ever clear it, stuck showing 100%
+            // forever on an item that was already fine before resync even
+            // touched it.
+            self.emit(StashEvent::ItemUpsert(ItemView::from_item(&item, synced)));
         }
         Ok(count)
+    }
+
+    /// Retries one specific item — the single-item counterpart to
+    /// `resync_all`, for a "Retry" action on an item stuck showing
+    /// `synced: false` without re-sending everything else too. `Ok(None)`
+    /// means the item doesn't exist (e.g. removed since the UI last saw it).
+    pub async fn item_retry_sync(&self, id: Vec<u8>) -> Result<Option<ItemView>, ApiError> {
+        let item_id = to_item_id(id)?;
+        let engine = self.engine.lock().await;
+        let Some(item) = engine.item(&item_id).cloned() else {
+            return Ok(None);
+        };
+        let attachment = item.attachment.clone();
+        let mut synced = match sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(ItemOp::Add(item.clone())))
+            .await
+        {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("stash-bridge: failed to re-broadcast item during retry: {e}");
+                false
+            }
+        };
+        if let Some(attachment) = &attachment {
+            if !self.upload_attachment_blob(&engine, item_id, attachment).await {
+                synced = false;
+            }
+        }
+        self.set_synced(item_id, synced);
+        let view = ItemView::from_item(&item, synced);
+        drop(engine);
+        self.emit(StashEvent::ItemUpsert(view.clone()));
+        Ok(Some(view))
     }
 
     pub async fn item_add(&self, content_type: String, payload: Vec<u8>) -> Result<ItemView, ApiError> {
         let mut engine = self.engine.lock().await;
         let op = engine.add_item(now_ms(), content_type, payload);
-        let view = ItemView::from_op(&op).expect("add_item always produces ItemOp::Add");
-        if let Err(e) = sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(op)).await {
-            eprintln!("stash-bridge: failed to broadcast new item: {e}");
-        }
+        let item = match &op {
+            ItemOp::Add(item) => item.clone(),
+            ItemOp::Remove { .. } => unreachable!("add_item always produces ItemOp::Add"),
+        };
+        let synced = match sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(op)).await {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("stash-bridge: failed to broadcast new item: {e}");
+                false
+            }
+        };
+        self.set_synced(item.item_id, synced);
+        let view = ItemView::from_item(&item, synced);
         drop(engine);
         self.emit(StashEvent::ItemUpsert(view.clone()));
         Ok(view)
@@ -342,10 +502,19 @@ impl StashHandle {
         let Some(op) = engine.edit_item(now_ms(), item_id, payload) else {
             return Ok(None);
         };
-        let view = ItemView::from_op(&op).expect("edit_item always produces ItemOp::Add");
-        if let Err(e) = sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(op)).await {
-            eprintln!("stash-bridge: failed to broadcast item edit: {e}");
-        }
+        let item = match &op {
+            ItemOp::Add(item) => item.clone(),
+            ItemOp::Remove { .. } => unreachable!("edit_item always produces ItemOp::Add"),
+        };
+        let synced = match sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(op)).await {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("stash-bridge: failed to broadcast item edit: {e}");
+                false
+            }
+        };
+        self.set_synced(item.item_id, synced);
+        let view = ItemView::from_item(&item, synced);
         drop(engine);
         self.emit(StashEvent::ItemUpsert(view.clone()));
         Ok(Some(view))
@@ -359,6 +528,9 @@ impl StashHandle {
             eprintln!("stash-bridge: failed to broadcast item removal: {e}");
         }
         drop(engine);
+        // Drop any stale pending-sync bookkeeping for this id — otherwise a
+        // never-broadcast item that gets removed leaks its entry forever.
+        self.pending_sync.lock().unwrap().remove(&item_id);
         self.emit(StashEvent::ItemRemoved { id });
         Ok(())
     }
@@ -373,10 +545,28 @@ impl StashHandle {
         let op = engine
             .add_attachment(now_ms(), content_type, mime_type, &plaintext)
             .map_err(err)?;
-        let view = ItemView::from_op(&op).expect("add_attachment always produces ItemOp::Add");
-        if let Err(e) = sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(op)).await {
-            eprintln!("stash-bridge: failed to broadcast new attachment: {e}");
+        let item = match &op {
+            ItemOp::Add(item) => item.clone(),
+            ItemOp::Remove { .. } => unreachable!("add_attachment always produces ItemOp::Add"),
+        };
+        let mut synced = match sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(op)).await {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("stash-bridge: failed to broadcast new attachment: {e}");
+                false
+            }
+        };
+        // The item log entry above only carries the attachment's *metadata*
+        // (blob id/key/size) — the ciphertext has to be uploaded separately
+        // so a peer that pulls this item can actually fetch it (see
+        // `item_get_attachment`'s matching download-on-demand).
+        if let Some(attachment) = &item.attachment {
+            if !self.upload_attachment_blob(&engine, item.item_id, attachment).await {
+                synced = false;
+            }
         }
+        self.set_synced(item.item_id, synced);
+        let view = ItemView::from_item(&item, synced);
         drop(engine);
         self.emit(StashEvent::ItemUpsert(view.clone()));
         Ok(view)
@@ -385,7 +575,43 @@ impl StashHandle {
     pub async fn item_get_attachment(&self, id: Vec<u8>) -> Result<Option<Vec<u8>>, ApiError> {
         let item_id = to_item_id(id)?;
         let engine = self.engine.lock().await;
-        engine.get_attachment_plaintext(&item_id).map_err(err)
+        match engine.get_attachment_plaintext(&item_id) {
+            Ok(plaintext) => Ok(plaintext),
+            Err(AttachmentError::BlobMissing) => {
+                // Not on this device yet — the item's metadata arrived via
+                // sync, but the ciphertext is a separate fetch (see
+                // `item_add_attachment`'s matching upload). Try to pull it
+                // from the relay now, on demand, rather than only ever
+                // fetching blobs proactively during sync.
+                let Some(item) = engine.item(&item_id) else {
+                    return Ok(None);
+                };
+                let Some(attachment) = &item.attachment else {
+                    return Ok(None);
+                };
+                let blob_id = attachment.blob_id;
+                let events = self.events.clone();
+                let id_for_events = item_id.to_vec();
+                let ciphertext = self
+                    .mailbox_client
+                    .get_blob_with_progress(&blob_id, move |sent_bytes, total_bytes| {
+                        let _ = events.send(StashEvent::TransferProgress {
+                            item_id: id_for_events.clone(),
+                            direction: TransferDirection::Download,
+                            sent_bytes,
+                            total_bytes,
+                        });
+                    })
+                    .await
+                    .map_err(err)?
+                    .ok_or_else(|| {
+                        err("attachment not found on the relay either — it may have expired or never finished uploading")
+                    })?;
+                engine.store_attachment_ciphertext(&ciphertext).map_err(err)?;
+                engine.get_attachment_plaintext(&item_id).map_err(err)
+            }
+            Err(e) => Err(err(e)),
+        }
     }
 
     // --- Membership -----------------------------------------------------
@@ -627,6 +853,113 @@ mod tests {
 
         let plaintext = handle.item_get_attachment(view.id).await.unwrap().unwrap();
         assert_eq!(plaintext, b"fake png");
+    }
+
+    /// The gap `attachment_from_a_peer_with_no_local_blob_yet_is_blob_missing`
+    /// (in `stash-engine`) documents from the engine's side: the item log
+    /// only ever carries an attachment's metadata, never its ciphertext.
+    /// This proves the bridge layer actually closes that gap — B never
+    /// touched the file directly, only received the item over a real
+    /// relay, and `item_get_attachment` must still produce the real bytes
+    /// by fetching the blob on demand.
+    #[tokio::test]
+    async fn a_synced_peer_can_fetch_an_attachment_it_never_uploaded() {
+        let (relay_url, _relay_dir) = spawn_test_relay().await;
+        let (a, _a_dir) = new_handle(&relay_url).await;
+        let (b, _b_dir) = new_unpaired_handle(&relay_url).await;
+
+        let request_bytes = b.pairing_request_bytes().await.unwrap();
+        let response_bytes = a.pairing_accept(request_bytes).await.unwrap();
+        b.pairing_apply_response(response_bytes).await.unwrap();
+
+        let view = a
+            .item_add_attachment("photo.png".to_string(), "image/png".to_string(), b"real bytes".to_vec())
+            .await
+            .unwrap();
+        assert!(view.synced, "upload succeeded against a real relay, should read as synced");
+
+        b.sync_now().await.unwrap();
+        let synced_items = b.items_list().await.unwrap();
+        assert_eq!(synced_items.len(), 1);
+        assert!(synced_items[0].has_attachment);
+
+        let plaintext = b.item_get_attachment(view.id).await.unwrap().unwrap();
+        assert_eq!(plaintext, b"real bytes");
+    }
+
+    #[tokio::test]
+    async fn uploading_a_large_attachment_emits_progress_reaching_full_size() {
+        let (relay_url, _relay_dir) = spawn_test_relay().await;
+        let (handle, _dir) = new_handle(&relay_url).await;
+
+        let mut events = Box::pin(handle.events_stream());
+        // Bigger than one progress chunk (see `PROGRESS_CHUNK_BYTES` in
+        // stash-transport) so there's more than a single event to observe.
+        let payload = vec![9u8; 200 * 1024];
+        let plaintext_len = payload.len() as u64;
+        let view = handle
+            .item_add_attachment("big.bin".to_string(), "application/octet-stream".to_string(), payload)
+            .await
+            .unwrap();
+        assert!(view.synced);
+
+        let mut progress = Vec::new();
+        loop {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.next())
+                .await
+                .unwrap()
+                .unwrap();
+            match event {
+                StashEvent::TransferProgress { direction, sent_bytes, total_bytes, .. } => {
+                    assert_eq!(direction, TransferDirection::Upload);
+                    progress.push((sent_bytes, total_bytes));
+                }
+                StashEvent::ItemUpsert(_) => break, // the upload always finishes before this fires
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+        assert!(progress.len() > 1, "expected more than one progress event");
+        // The uploaded ciphertext is a little larger than the plaintext
+        // (AEAD tag overhead), so compare against what the events
+        // themselves agree on, not the plaintext size.
+        let ciphertext_len = progress[0].1;
+        assert!(ciphertext_len >= plaintext_len);
+        assert!(progress.iter().all(|&(_, t)| t == ciphertext_len));
+        assert_eq!(progress.last().unwrap().0, ciphertext_len);
+    }
+
+    /// `resync_all` didn't used to retry a failed blob upload at all — only
+    /// re-broadcast metadata. Proves it now actually fixes a stuck-on-Local
+    /// attachment: point the client at a relay address nothing is listening
+    /// on yet (the upload fails outright, `synced: false`), then bring a
+    /// relay up on that same address and resync.
+    #[tokio::test]
+    async fn resync_all_recovers_an_item_whose_blob_upload_initially_failed() {
+        let temp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = temp_listener.local_addr().unwrap();
+        drop(temp_listener); // freed, but nothing is listening on it yet
+        let relay_url = format!("http://{addr}");
+
+        let (handle, _dir) = new_handle(&relay_url).await;
+        let view = handle
+            .item_add_attachment("photo.png".to_string(), "image/png".to_string(), b"bytes".to_vec())
+            .await
+            .unwrap();
+        assert!(!view.synced, "nothing was listening yet, the upload should have failed");
+
+        let relay_dir = tempfile::tempdir().unwrap();
+        let state = stash_server::AppState::open(relay_dir.path()).unwrap();
+        let router = stash_server::build_router(state);
+        let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        handle.resync_all().await.unwrap();
+        let items = handle.items_list().await.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, view.id);
+        assert!(items[0].synced, "resync_all should retry the failed blob upload and succeed now the relay is up");
     }
 
     #[tokio::test]

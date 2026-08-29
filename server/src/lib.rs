@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -66,6 +66,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/blob/:blob_id", get(get_blob))
         .route("/blob/:blob_id/ack", post(ack_blob))
         .route("/mailbox/:token", get(pull_mailbox).post(push_mailbox))
+        // Axum applies a 2MB request body cap to every `Bytes`-extracting
+        // handler by default — silently rejecting (413) anything bigger,
+        // which is most attachments this relay exists to hold. This is a
+        // blind relay by design (see the module doc); it has no business
+        // enforcing a size policy of its own, so this is a deliberate
+        // "no limit here", not an oversight. An operator who wants a hard
+        // cap can add one at their reverse proxy instead.
+        .layer(DefaultBodyLimit::disable())
         // Per-request access log (method, path, status, latency) at `info`/
         // `error` — independent of the handler-level error logging below,
         // which adds *why* a request failed.

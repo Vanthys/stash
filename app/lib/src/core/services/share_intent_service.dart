@@ -1,0 +1,73 @@
+// Wires Android's/iOS's "share to this app" intents into the stash — the
+// receiving counterpart to `share_plus`'s outbound share (item_viewer.dart's
+// Save button). See AndroidManifest.xml's intent-filters for what shows
+// Stash in another app's share sheet in the first place.
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:receive_sharing_intent/receive_sharing_intent.dart';
+
+import 'stash_service.dart';
+
+class ShareIntentService {
+  final StashService _stash;
+  StreamSubscription<List<SharedMediaFile>>? _sub;
+
+  ShareIntentService(this._stash);
+
+  /// Call once `StashService.lifecycle == ready` — there's nowhere to put a
+  /// shared item before then. Safe to call more than once; a second call is
+  /// a no-op.
+  Future<void> start() async {
+    if (_sub != null) return;
+    _sub = ReceiveSharingIntent.instance.getMediaStream().listen(
+      _handle,
+      onError: (Object e) => debugPrint('ShareIntentService: media stream error: $e'),
+    );
+    // The app may have been cold-started *by* a share (rather than already
+    // running when one arrived) — that first batch doesn't come through
+    // the stream above, only this one-shot getter.
+    final initial = await ReceiveSharingIntent.instance.getInitialMedia();
+    if (initial.isNotEmpty) {
+      await _handle(initial);
+    }
+    // Tells the plugin we're done with whatever it handed us either way —
+    // otherwise the same initial share can resurface on a later cold start.
+    ReceiveSharingIntent.instance.reset();
+  }
+
+  Future<void> _handle(List<SharedMediaFile> files) async {
+    for (final file in files) {
+      try {
+        switch (file.type) {
+          case SharedMediaType.text:
+            await _stash.addTextItem(file.path);
+          case SharedMediaType.url:
+            await _stash.addLinkItem(file.path);
+          case SharedMediaType.image:
+          case SharedMediaType.video:
+          case SharedMediaType.file:
+            final bytes = await File(file.path).readAsBytes();
+            await _stash.addFileItem(
+              mimeType: file.mimeType ?? 'application/octet-stream',
+              fileName: file.path.split(Platform.pathSeparator).last,
+              bytes: bytes,
+            );
+        }
+      } catch (e) {
+        // No `BuildContext` reaches this far in the background — nothing
+        // sensible to show the user. `StashService.lastError` (surfaced
+        // elsewhere already) still ends up set for `_guarded`-wrapped
+        // failures, so this isn't a silent black hole, just not an
+        // immediate pop-up for a share that happened while backgrounded.
+        debugPrint('ShareIntentService: failed to add shared item: $e');
+      }
+    }
+  }
+
+  void dispose() {
+    unawaited(_sub?.cancel());
+    _sub = null;
+  }
+}

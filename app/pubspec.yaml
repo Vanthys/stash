@@ -64,6 +64,27 @@ dependencies:
   # State management: every page listens to the one `StashService`.
   provider: ^6.1.2
 
+  # Opening link items in the OS browser.
+  url_launcher: ^6.3.1
+  # "Save" for an attachment: hands the decrypted file to the OS share
+  # sheet (AirDrop/Save to Files/Save to Photos/etc.) rather than us
+  # reimplementing per-platform gallery/downloads-folder access.
+  share_plus: ^13.3.0
+  # Real MIME-type sniffing from a file name, for both the compose sheet
+  # (attachments were previously always tagged "application/octet-stream")
+  # and deciding how to render an attachment (image/video/generic file).
+  mime: ^2.0.0
+  # Inline video playback/thumbnail for video attachments.
+  video_player: ^2.9.5
+  # Absolute-time formatting for the "x ago" timestamp's tooltip.
+  intl: ^0.20.2
+  # Lets other apps' share sheets (Photos, browser, Files, ...) list Stash
+  # as a share target — the counterpart to `share_plus`'s outbound share.
+  # Pinned to 1.8.1, not the 1.9.x latest: same reason as
+  # `flutter_secure_storage` above — 1.9.0 needs compileSdk 37, whose
+  # locally-installed SDK platform package is mis-versioned.
+  receive_sharing_intent: 1.8.1
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

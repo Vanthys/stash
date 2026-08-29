@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'src/core/services/share_intent_service.dart';
 import 'src/core/services/stash_service.dart';
 import 'src/core/theme.dart';
 import 'src/features/home/home_page.dart';
@@ -31,12 +32,30 @@ class StashApp extends StatelessWidget {
 }
 
 /// Picks which top-level screen to show based on `StashService.lifecycle`.
-class _Root extends StatelessWidget {
+/// Also starts `ShareIntentService` the moment the stash first becomes
+/// ready — there's nowhere to put a shared item before then.
+class _Root extends StatefulWidget {
   const _Root();
+
+  @override
+  State<_Root> createState() => _RootState();
+}
+
+class _RootState extends State<_Root> {
+  ShareIntentService? _shareIntents;
+
+  @override
+  void dispose() {
+    _shareIntents?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final service = context.watch<StashService>();
+    if (service.lifecycle == StashLifecycle.ready && _shareIntents == null) {
+      _shareIntents = ShareIntentService(service)..start();
+    }
     switch (service.lifecycle) {
       case StashLifecycle.loading:
         return const Scaffold(body: Center(child: CircularProgressIndicator()));

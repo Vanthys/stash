@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -5,6 +7,7 @@ import '../../core/services/stash_service.dart';
 import '../../rust/api.dart';
 import '../compose/compose.dart';
 import '../settings/settings_page.dart';
+import 'item_card.dart';
 
 class HomePage extends StatelessWidget {
   const HomePage({super.key});
@@ -86,73 +89,11 @@ class _ItemGrid extends StatelessWidget {
         childAspectRatio: 0.85,
       ),
       itemCount: items.length,
-      itemBuilder: (context, index) => _ItemCard(item: items[index]),
+      // Keyed by id (not index) — items get reordered (new/edited ones jump
+      // to the front, see `StashService._onEvent`), and each card carries
+      // its own fetched-thumbnail state that must not get reused across a
+      // reorder.
+      itemBuilder: (context, index) => ItemCard(key: ValueKey(base64Encode(items[index].id)), item: items[index]),
     );
-  }
-}
-
-class _ItemCard extends StatelessWidget {
-  final ItemView item;
-
-  const _ItemCard({required this.item});
-
-  IconData get _icon {
-    if (item.hasAttachment) return Icons.attach_file;
-    if (item.contentType == 'text/uri-list') return Icons.link;
-    return Icons.notes;
-  }
-
-  String get _preview {
-    if (item.hasAttachment) return item.contentType; // file name, per item_add_attachment's convention
-    if (item.inlinePayload.isEmpty) return '';
-    return String.fromCharCodes(item.inlinePayload);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final service = context.read<StashService>();
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onLongPress: () => _confirmRemove(context, service),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(_icon, size: 28),
-              const SizedBox(height: 8),
-              Expanded(
-                child: Text(_preview, maxLines: 6, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
-              ),
-              Align(
-                alignment: Alignment.bottomRight,
-                child: IconButton(
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.delete_outline, size: 18),
-                  onPressed: () => _confirmRemove(context, service),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _confirmRemove(BuildContext context, StashService service) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Remove item?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Remove')),
-        ],
-      ),
-    );
-    if (confirmed == true) {
-      await service.removeItem(item.id);
-    }
   }
 }

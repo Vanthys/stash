@@ -3,11 +3,28 @@
 // page listens to. Nothing in `features/` talks to `StashHandle` or
 // `IdentityStore` directly — this is the one seam.
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../../rust/api.dart';
 import 'identity_store.dart';
+
+/// A snapshot of `StashEvent.transferProgress` for one item — see that
+/// event's doc comment on the Rust side for what `totalBytes == 0` means.
+class TransferProgressInfo {
+  final TransferDirection direction;
+  final int sentBytes;
+  final int totalBytes;
+
+  const TransferProgressInfo({required this.direction, required this.sentBytes, required this.totalBytes});
+
+  /// `null` (not `0.0`) when `totalBytes` is unknown — callers should show
+  /// an indeterminate indicator rather than a bar stuck at 0%.
+  double? get fraction => totalBytes > 0 ? sentBytes / totalBytes : null;
+}
 
 enum StashLifecycle {
   /// Reading the stored identity — briefly, on launch.
@@ -38,6 +55,19 @@ class StashService extends ChangeNotifier {
   String? lastError;
 
   StreamSubscription<StashEvent>? _eventSub;
+
+  /// Decrypted attachment bytes, keyed by the item id's base64 — fetched
+  /// once per item and reused for every card rebuild/scroll instead of
+  /// re-pulling (and re-decrypting) the whole file from disk every time.
+  /// Unbounded: fine for a personal stash's item count, not for a huge one.
+  final Map<String, Uint8List> _attachmentCache = {};
+  static String _cacheKey(Uint8List id) => base64Encode(id);
+
+  /// Live upload/download progress per item, keyed the same way as
+  /// `_attachmentCache`. Cleared once the transfer it describes finishes
+  /// (successfully or not) — the item's own `synced` flag reflects the
+  /// outcome from then on, see `StashEvent.transferProgress`'s doc comment.
+  final Map<String, TransferProgressInfo> transferProgress = {};
 
   /// Reads the stored identity (if any) and opens the existing stash, or
   /// leaves `lifecycle == needsOnboarding` for the caller to show onboarding.
@@ -103,8 +133,20 @@ class StashService extends ChangeNotifier {
         } else {
           items.insert(0, field0);
         }
+        // The transfer this progress described just finished (either way —
+        // `field0.synced` says which) and always fires an `ItemUpsert`
+        // right after, so this is the reliable point to clear it.
+        transferProgress.remove(_cacheKey(field0.id));
       case StashEvent_ItemRemoved(:final id):
         items.removeWhere((i) => _bytesEqual(i.id, id));
+        _attachmentCache.remove(_cacheKey(id));
+        transferProgress.remove(_cacheKey(id));
+      case StashEvent_TransferProgress(:final itemId, :final direction, :final sentBytes, :final totalBytes):
+        transferProgress[_cacheKey(itemId)] = TransferProgressInfo(
+          direction: direction,
+          sentBytes: sentBytes.toInt(),
+          totalBytes: totalBytes.toInt(),
+        );
       case StashEvent_MemberJoined(:final field0):
         if (!members.any((m) => _bytesEqual(m.deviceId, field0.deviceId))) {
           members.add(field0);
@@ -119,6 +161,13 @@ class StashService extends ChangeNotifier {
         lastSyncPath = path;
         lastSyncSummary = summary;
         lastSyncAt = DateTime.now();
+        // `SyncCompleted` fires for background/auto sync too (not just the
+        // manual `syncNow()` below, which already refreshes itself) — items
+        // pulled in from a peer never get their own `ItemUpsert` event (see
+        // `bridge/src/api.rs`'s module doc), so without this, anything that
+        // arrived while the app was merely open in the background would
+        // never show up until the next manual sync or app restart.
+        unawaited(Future.wait([_refreshItems(), _refreshMembers()]).then((_) => notifyListeners()));
     }
     notifyListeners();
   }
@@ -143,11 +192,11 @@ class StashService extends ChangeNotifier {
   }
 
   Future<void> addTextItem(String text) => _guarded(() async {
-    await handle.itemAdd(contentType: 'text/plain', payload: Uint8List.fromList(text.codeUnits));
+    await handle.itemAdd(contentType: 'text/plain', payload: Uint8List.fromList(utf8.encode(text)));
   });
 
   Future<void> addLinkItem(String url) => _guarded(() async {
-    await handle.itemAdd(contentType: 'text/uri-list', payload: Uint8List.fromList(url.codeUnits));
+    await handle.itemAdd(contentType: 'text/uri-list', payload: Uint8List.fromList(utf8.encode(url)));
   });
 
   Future<void> addFileItem({required String mimeType, required String fileName, required Uint8List bytes}) =>
@@ -157,7 +206,35 @@ class StashService extends ChangeNotifier {
 
   Future<void> removeItem(Uint8List id) => _guarded(() => handle.itemRemove(id: id));
 
-  Future<Uint8List?> attachmentBytes(Uint8List id) => _guarded(() => handle.itemGetAttachment(id: id));
+  /// Decrypted attachment bytes for `id`, cached after the first fetch (see
+  /// `_attachmentCache`'s doc).
+  Future<Uint8List?> attachmentBytes(Uint8List id) => _guarded(() async {
+    final key = _cacheKey(id);
+    final cached = _attachmentCache[key];
+    if (cached != null) return cached;
+    final bytes = await handle.itemGetAttachment(id: id);
+    if (bytes != null) _attachmentCache[key] = bytes;
+    return bytes;
+  });
+
+  /// Writes `item`'s decrypted attachment to a cache file under the item's
+  /// original file name (`item.contentType` — see that field's doc comment
+  /// on `ItemView`) so platform APIs that need a real file path — sharing
+  /// it via the OS share sheet, or `video_player`, which has no
+  /// straight-from-memory constructor — have something to point at.
+  /// Reused across calls as long as the file's still there with the right
+  /// size; the OS is free to clear its temp dir between launches.
+  Future<String?> attachmentTempFilePath(ItemView item) => _guarded(() async {
+    final bytes = await attachmentBytes(item.id);
+    if (bytes == null) return null;
+    final dir = await getTemporaryDirectory();
+    final name = item.contentType.isNotEmpty ? item.contentType : 'attachment';
+    final file = File('${dir.path}/stash_attachment_${_cacheKey(item.id).replaceAll('/', '_')}_$name');
+    if (!await file.exists() || await file.length() != bytes.length) {
+      await file.writeAsBytes(bytes, flush: true);
+    }
+    return file.path;
+  });
 
   Future<Uint8List> pairingRequestBytes() => _guarded(() => handle.pairingRequestBytes());
 
@@ -180,8 +257,14 @@ class StashService extends ChangeNotifier {
 
   /// Re-broadcasts every active item, for a device that just joined the
   /// group after some items already existed (see `resync_all`'s doc on the
-  /// Rust side). Returns how many items were re-sent.
+  /// Rust side) — also retries any attachment blob upload that failed the
+  /// first time. Returns how many items were processed.
   Future<int> resyncAll() => _guarded(() async => (await handle.resyncAll()).toInt());
+
+  /// Retries one item stuck showing `synced: false` — the single-item
+  /// counterpart to `resyncAll`, for a "Retry" action on a specific card
+  /// instead of re-sending everything.
+  Future<void> retrySyncItem(Uint8List id) => _guarded(() => handle.itemRetrySync(id: id));
 
   Future<SyncSummaryView> syncNow() => _guarded(() async {
     syncing = true;
