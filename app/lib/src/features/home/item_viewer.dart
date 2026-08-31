@@ -20,6 +20,7 @@ import '../../core/utils/relative_time.dart';
 import '../../rust/api.dart';
 import 'item_kind.dart';
 import 'item_status.dart';
+import 'link_preview_card.dart';
 
 class ItemViewerPage extends StatefulWidget {
   final ItemView item;
@@ -207,14 +208,24 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
           child: SelectableText(_text),
         );
       case ItemKind.link:
+        final uri = Uri.tryParse(_text);
         return SingleChildScrollView(
           padding: const EdgeInsets.all(16),
-          child: InkWell(
-            onTap: _openLink,
-            child: Text(
-              _text,
-              style: const TextStyle(color: Colors.blue, decoration: TextDecoration.underline),
-            ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // No fallback content needed here — the raw URL below already
+              // conveys the link regardless of preview success.
+              if (uri != null) LinkPreviewCard(uri: uri, fallback: const SizedBox.shrink()),
+              InkWell(
+                onTap: _openLink,
+                child: Text(
+                  _text,
+                  style: const TextStyle(color: Colors.blue, decoration: TextDecoration.underline),
+                ),
+              ),
+            ],
           ),
         );
       case ItemKind.image:

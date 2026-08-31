@@ -14,6 +14,9 @@ class ShareIntentService {
   final StashService _stash;
   StreamSubscription<List<SharedMediaFile>>? _sub;
 
+  /// Set by `peekInitial()`, consumed by `start()` — see their docs.
+  List<SharedMediaFile>? _peekedInitial;
+
   ShareIntentService(this._stash);
 
   /// `receive_sharing_intent` only has Android/iOS backends — calling it on
@@ -21,6 +24,19 @@ class ShareIntentService {
   /// trying to listen on its event channel, since nothing ever registered
   /// one there.
   bool get _isSupported => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
+  /// Reads whatever the OS handed this cold start (if the app was launched
+  /// *by* a share, rather than already running when one arrived) — safe to
+  /// call before the stash is ready, since it doesn't touch `_stash` at all,
+  /// only the plugin's own one-shot getter. Callers use this to show the
+  /// user their shared content immediately, without waiting on
+  /// `StashService.bootstrap()`. Does *not* consume/reset the plugin's
+  /// state — `start()` does that once the content's actually been added.
+  Future<List<SharedMediaFile>> peekInitial() async {
+    if (!_isSupported) return const [];
+    _peekedInitial = await ReceiveSharingIntent.instance.getInitialMedia();
+    return _peekedInitial!;
+  }
 
   /// Call once `StashService.lifecycle == ready` — there's nowhere to put a
   /// shared item before then. Safe to call more than once; a second call is
@@ -33,14 +49,17 @@ class ShareIntentService {
     );
     // The app may have been cold-started *by* a share (rather than already
     // running when one arrived) — that first batch doesn't come through
-    // the stream above, only this one-shot getter.
-    final initial = await ReceiveSharingIntent.instance.getInitialMedia();
+    // the stream above. Reuse whatever `peekInitial()` already read (the
+    // usual case, once `main.dart` is calling it early) rather than asking
+    // the plugin again.
+    final initial = _peekedInitial ?? await ReceiveSharingIntent.instance.getInitialMedia();
     if (initial.isNotEmpty) {
       await _handle(initial);
     }
     // Tells the plugin we're done with whatever it handed us either way —
     // otherwise the same initial share can resurface on a later cold start.
     ReceiveSharingIntent.instance.reset();
+    _peekedInitial = null;
   }
 
   Future<void> _handle(List<SharedMediaFile> files) async {

@@ -106,6 +106,9 @@ dependencies:
   # `flutter_secure_storage` above — 1.9.0 needs compileSdk 37, whose
   # locally-installed SDK platform package is mis-versioned.
   receive_sharing_intent: 1.8.1
+  # Fetching a link item's og:title/og:image for the optional link-preview
+  # feature (Settings > "Show link previews", off by default).
+  http: ^1.2.0
 
 dev_dependencies:
   flutter_test:

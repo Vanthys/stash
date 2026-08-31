@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../rust/api.dart';
+import '../utils/looks_like_url.dart';
 import 'identity_store.dart';
 
 /// A snapshot of `StashEvent.transferProgress` for one item — see that
@@ -231,7 +232,18 @@ class StashService extends ChangeNotifier {
     }
   }
 
+  /// Stores `text` as a note — unless it's "obviously a link" (see
+  /// `looksLikeUrl`), in which case it's stored the same way `addLinkItem`
+  /// would, so e.g. a URL shared as plain text (some apps don't tag it as a
+  /// proper URL share) or typed into the compose sheet's Note field still
+  /// renders/behaves as a link. Only trims when reclassifying as a link —
+  /// a genuine note's whitespace is left exactly as typed.
   Future<void> addTextItem(String text) => _guarded(() async {
+    final trimmed = text.trim();
+    if (looksLikeUrl(trimmed)) {
+      await handle.itemAdd(contentType: 'text/uri-list', payload: Uint8List.fromList(utf8.encode(trimmed)));
+      return;
+    }
     await handle.itemAdd(contentType: 'text/plain', payload: Uint8List.fromList(utf8.encode(text)));
   });
 

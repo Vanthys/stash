@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/services/link_preview.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/services/theme_settings.dart';
 import '../../rust/api.dart';
@@ -16,6 +17,8 @@ class SettingsPage extends StatelessWidget {
       body: ListView(
         children: const [
           _AppearanceSection(),
+          Divider(),
+          _LinkPreviewsSection(),
           Divider(),
           _SyncSection(),
           Divider(),
@@ -107,6 +110,34 @@ class _AccentSwatch extends StatelessWidget {
               : null,
         ),
       ),
+    );
+  }
+}
+
+class _LinkPreviewsSection extends StatelessWidget {
+  const _LinkPreviewsSection();
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = context.watch<LinkPreviewService>();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text('Links', style: TextStyle(fontWeight: FontWeight.bold)),
+        ),
+        SwitchListTile(
+          title: const Text('Show link previews'),
+          subtitle: const Text(
+            'Fetches a title/image for link items directly from this device — '
+            'the linked site sees a request from you as soon as the item is '
+            'shown, whether or not you open it.',
+          ),
+          value: settings.enabled,
+          onChanged: (on) => settings.setEnabled(on),
+        ),
+      ],
     );
   }
 }

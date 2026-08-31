@@ -1,7 +1,9 @@
 // A single grid tile — a lightweight preview (image thumbnail, or an icon
 // for everything else) plus a footer with sync status, relative time, and
-// quick actions. Tapping opens the full `ItemViewerPage`, except for links,
-// which open directly in the browser (that's the whole point of a link).
+// quick actions. Tapping always opens the full `ItemViewerPage` — including
+// for links, now that a link card can show a real preview (title/
+// description/image) worth landing on before committing to leaving the app;
+// the footer's dedicated open button is the one-tap-to-browser shortcut.
 import 'dart:async';
 import 'dart:convert';
 
@@ -17,6 +19,7 @@ import '../../core/utils/relative_time.dart';
 import '../../rust/api.dart';
 import 'item_kind.dart';
 import 'item_viewer.dart';
+import 'link_preview_card.dart';
 
 class ItemCard extends StatefulWidget {
   final ItemView item;
@@ -33,7 +36,12 @@ class _ItemCardState extends State<ItemCard> {
   // `fc_native_video_thumbnail` covers Android/iOS/macOS/Windows/Linux —
   // only web has no backend, and this app doesn't target web.
   bool get _supportsVideoThumbnail => !kIsWeb;
-  bool get _showsThumbnail => _kind == ItemKind.image || (_kind == ItemKind.video && _supportsVideoThumbnail);
+  // Link is included here too — `_preview()`'s link branch is fully
+  // self-contained (it includes its own icon+text fallback layout when
+  // there's no preview image), so the outer icon/spacing this flag
+  // otherwise adds above `_preview()` would just duplicate it.
+  bool get _showsThumbnail =>
+      _kind == ItemKind.image || (_kind == ItemKind.video && _supportsVideoThumbnail) || _kind == ItemKind.link;
 
   @override
   void initState() {
@@ -96,7 +104,11 @@ class _ItemCardState extends State<ItemCard> {
   };
 
   Widget _preview(BuildContext context) {
-    if (_showsThumbnail) {
+    // Not `_showsThumbnail` — that also covers link items now (see its
+    // doc), but `_thumbnailBytes` is only ever populated for image/video
+    // (in `initState`, under this same condition); the link case is handled
+    // separately below.
+    if (_kind == ItemKind.image || (_kind == ItemKind.video && _supportsVideoThumbnail)) {
       return FutureBuilder<Uint8List?>(
         future: _thumbnailBytes,
         builder: (context, snapshot) {
@@ -119,12 +131,27 @@ class _ItemCardState extends State<ItemCard> {
       );
     }
     if (_kind == ItemKind.link) {
-      return Text(
-        _text,
-        maxLines: 6,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 13, color: Colors.blue, decoration: TextDecoration.underline),
+      // Reproduces the plain-text-link look exactly (icon, then the URL) so
+      // it's indistinguishable from before whenever there's no preview
+      // image to show instead (previews off, fetch failed, no og:image).
+      final fallback = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(_icon, size: 28),
+          const SizedBox(height: 8),
+          Expanded(
+            child: Text(
+              _text,
+              maxLines: 6,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, color: Colors.blue, decoration: TextDecoration.underline),
+            ),
+          ),
+        ],
       );
+      final uri = Uri.tryParse(_text);
+      if (uri == null) return fallback;
+      return LinkPreviewCard(uri: uri, fallback: fallback, compact: true);
     }
     if (_kind == ItemKind.video || _kind == ItemKind.file) {
       return Column(
@@ -172,7 +199,7 @@ class _ItemCardState extends State<ItemCard> {
     return Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => _kind == ItemKind.link ? _openLink(context) : _openViewer(context),
+        onTap: () => _openViewer(context),
         onLongPress: () => _confirmRemove(context, service),
         child: Padding(
           padding: const EdgeInsets.all(12),
@@ -209,6 +236,13 @@ class _ItemCardState extends State<ItemCard> {
                       visualDensity: VisualDensity.compact,
                       icon: const Icon(Icons.copy, size: 16),
                       onPressed: () => _copy(context),
+                    ),
+                  if (_kind == ItemKind.link)
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.open_in_new, size: 16),
+                      tooltip: 'Open link',
+                      onPressed: () => _openLink(context),
                     ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
