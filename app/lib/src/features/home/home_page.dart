@@ -1,6 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:mime/mime.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
@@ -37,7 +42,10 @@ class HomePage extends StatelessWidget {
           ),
         ],
       ),
-      body: RefreshIndicator(onRefresh: () => _syncNow(context), child: _ItemGrid(items: service.items)),
+      body: RefreshIndicator(
+        onRefresh: () => _syncNow(context),
+        child: _HomeDropTarget(child: _ItemGrid(items: service.items)),
+      ),
       floatingActionButton: FloatingActionButton(
         onPressed: () => showComposeSheet(context),
         child: const Icon(Icons.add),
@@ -54,6 +62,89 @@ class HomePage extends StatelessWidget {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Sync failed: ${e.message}')));
       }
     }
+  }
+}
+
+/// Wraps `child` with drag-and-drop file upload on desktop — dropping one or
+/// more files anywhere on the grid adds each as a file item, the same way
+/// the compose sheet's file picker does. A no-op passthrough on platforms
+/// `desktop_drop` doesn't support (dropping a file onto a window isn't a
+/// touchscreen concept, and this app doesn't target web).
+class _HomeDropTarget extends StatefulWidget {
+  final Widget child;
+
+  const _HomeDropTarget({required this.child});
+
+  @override
+  State<_HomeDropTarget> createState() => _HomeDropTargetState();
+}
+
+class _HomeDropTargetState extends State<_HomeDropTarget> {
+  bool _dragging = false;
+
+  bool get _supportsDrop => !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+
+  Future<void> _handleDrop(DropDoneDetails details) async {
+    final service = context.read<StashService>();
+    for (final file in details.files) {
+      try {
+        await service.addFileItem(
+          mimeType: lookupMimeType(file.name) ?? 'application/octet-stream',
+          fileName: file.name,
+          bytes: await file.readAsBytes(),
+        );
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to add ${file.name}: $e')));
+        }
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_supportsDrop) return widget.child;
+    return DropTarget(
+      onDragEntered: (_) => setState(() => _dragging = true),
+      onDragExited: (_) => setState(() => _dragging = false),
+      onDragDone: (details) {
+        setState(() => _dragging = false);
+        unawaited(_handleDrop(details));
+      },
+      child: Stack(
+        children: [
+          widget.child,
+          if (_dragging)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ColoredBox(
+                  color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.08),
+                  child: Center(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.surface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.upload_file, color: Theme.of(context).colorScheme.primary),
+                            const SizedBox(width: 12),
+                            const Text('Drop to add to stash'),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }
 

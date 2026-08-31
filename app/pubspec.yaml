@@ -115,6 +115,11 @@ dependencies:
   # dependency — the plain `markdown` parser, no syntax-highlighting/TOC
   # machinery this app doesn't need).
   flutter_markdown_plus: ^1.0.12
+  # Drag-and-drop file upload on Windows/Linux/macOS — the desktop
+  # counterpart to the compose sheet's file picker and mobile's share-intent
+  # target. No Android/iOS/web backend (dropping a file onto a window isn't
+  # a touchscreen concept), gated accordingly in `home_page.dart`.
+  desktop_drop: ^0.8.3
 
 dev_dependencies:
   flutter_test:
