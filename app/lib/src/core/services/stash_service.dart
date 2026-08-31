@@ -253,6 +253,14 @@ class StashService extends ChangeNotifier {
     notifyListeners();
   });
 
+  /// Checks whether `pairingAccept` on some other device has already
+  /// delivered a response for us via the relay (see `pairing_accept`'s doc
+  /// on the Rust side). `null` just means nothing's arrived yet — not an
+  /// error — so callers poll this on a timer rather than treat it as
+  /// failure; the manual QR/paste flow (`pairingApplyResponse` above) always
+  /// still works regardless.
+  Future<Uint8List?> pairingPollResponse() => _guarded(() => handle.pairingPollResponse());
+
   Future<void> removeMember(Uint8List deviceId) => _guarded(() => handle.memberRemove(deviceId: deviceId));
 
   /// Re-broadcasts every active item, for a device that just joined the

@@ -28,7 +28,7 @@ pub use control::{control_token, open_control_entry, seal_control_entry, Control
 pub use envelope::{open_log_entry, seal_log_entry, EnvelopeError};
 pub use hlc::HlcClock;
 pub use items::{new_item_id, ItemLog};
-pub use pairing::{accept_pair_request, apply_pair_response, PairingError};
+pub use pairing::{accept_pair_request, apply_pair_response, pair_response_token, PairingError};
 pub use rotation::{
     apply_catchup_response, apply_rotation, handle_catchup_request, initiate_rotation,
     self_signed_join, signed_leave, EpochState, MembershipSet, RotationError, RotationOutcome,

@@ -1,18 +1,32 @@
 // Pairing has two sides, both handled here:
 //  - "Invite a device": this (already-paired) device shows its own accept
-//    flow — paste the new device's request bytes, get back response bytes.
+//    flow — paste (or scan) the new device's request bytes, get back
+//    response bytes.
 //  - "Join a stash": a fresh, unpaired device shows its own request bytes
-//    (as a QR code) and waits to paste back the response.
-// No camera dependency on purpose — everything also works by copy/paste,
-// which keeps pairing usable on desktop, not just phone-to-phone.
+//    (as a QR code) and waits for the response — which arrives on its own
+//    (the accepting device delivers it via the relay, see
+//    `StashService.pairingPollResponse`'s doc), with paste kept as a manual
+//    fallback for when the relay round trip doesn't happen (offline, relay
+//    distrust, or an older peer).
+// Camera scanning (`qr_scanner_page.dart`) is optional and Android/iOS/
+// macOS-only — paste still works everywhere, which keeps pairing usable on
+// desktop, not just phone-to-phone.
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../core/services/stash_service.dart';
+import 'qr_scanner_page.dart';
+
+/// Camera scanning is only wired up for `mobile_scanner`'s supported
+/// platforms — Linux/Windows fall back to paste-only exactly as before.
+bool get _cameraScanAvailable => !kIsWeb && (Platform.isAndroid || Platform.isIOS || Platform.isMacOS);
 
 class PairingPage extends StatefulWidget {
   /// True right after `startUnpairedStash()` — this device has no group yet
@@ -121,19 +135,33 @@ class _PasteFieldState extends State<_PasteField> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
+  Future<void> _submitBytes(Uint8List bytes) async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final bytes = base64Decode(_controller.text.trim());
       await widget.onSubmit(bytes);
     } catch (e) {
       setState(() => _error = '$e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _submitPasted() async {
+    try {
+      await _submitBytes(base64Decode(_controller.text.trim()));
+    } catch (e) {
+      // base64Decode itself can throw before _submitBytes's try/catch is
+      // reached — still needs to land in the same error slot.
+      if (mounted) setState(() => _error = '$e');
+    }
+  }
+
+  Future<void> _scan() async {
+    final bytes = await Navigator.of(context).push<Uint8List>(MaterialPageRoute(builder: (_) => const QrScannerPage()));
+    if (bytes != null) await _submitBytes(bytes);
   }
 
   @override
@@ -155,10 +183,18 @@ class _PasteFieldState extends State<_PasteField> {
         SizedBox(
           width: double.infinity,
           child: FilledButton(
-            onPressed: _busy ? null : _submit,
+            onPressed: _busy ? null : _submitPasted,
             child: _busy ? const CircularProgressIndicator() : const Text('Submit'),
           ),
         ),
+        if (_cameraScanAvailable) ...[
+          const SizedBox(height: 4),
+          TextButton.icon(
+            onPressed: _busy ? null : _scan,
+            icon: const Icon(Icons.qr_code_scanner, size: 18),
+            label: const Text('Scan QR instead'),
+          ),
+        ],
       ],
     );
   }
@@ -195,7 +231,13 @@ class _InviteTabState extends State<_InviteTab> {
           ),
           if (_responseBytes != null) ...[
             const SizedBox(height: 32),
-            _BytesCode(bytes: _responseBytes!, caption: 'Send this back to the new device'),
+            const Text(
+              "Sent automatically — the new device should finish on its own. "
+              "If it doesn't, send it this manually:",
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 12),
+            _BytesCode(bytes: _responseBytes!, caption: 'Response bytes'),
           ],
         ],
       ),
@@ -211,8 +253,11 @@ class _JoinTab extends StatefulWidget {
 }
 
 class _JoinTabState extends State<_JoinTab> {
+  static const _pollInterval = Duration(seconds: 2);
+
   Uint8List? _requestBytes;
   bool _done = false;
+  Timer? _pollTimer;
 
   @override
   void initState() {
@@ -220,10 +265,43 @@ class _JoinTabState extends State<_JoinTab> {
     _load();
   }
 
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
   Future<void> _load() async {
     final service = context.read<StashService>();
     final bytes = await service.pairingRequestBytes();
-    if (mounted) setState(() => _requestBytes = bytes);
+    if (!mounted) return;
+    setState(() => _requestBytes = bytes);
+    _pollTimer = Timer.periodic(_pollInterval, (_) => _poll());
+  }
+
+  /// Checks whether an accepting device has already delivered a response via
+  /// the relay (see `StashService.pairingPollResponse`'s doc). Failures here
+  /// (relay unreachable, offline) are expected and transient during
+  /// background polling — swallowed rather than surfaced, since the manual
+  /// paste field below is always right there as a fallback either way.
+  Future<void> _poll() async {
+    final service = context.read<StashService>();
+    Uint8List? bytes;
+    try {
+      bytes = await service.pairingPollResponse();
+    } catch (_) {
+      return;
+    }
+    if (bytes == null || !mounted) return;
+    _pollTimer?.cancel();
+    try {
+      await service.pairingApplyResponse(bytes);
+      if (mounted) setState(() => _done = true);
+    } catch (_) {
+      // Leave the paste field as the fallback if this specific response
+      // somehow didn't apply (e.g. a stale one from a previous attempt) —
+      // polling stays stopped so it doesn't retry the same bad bytes.
+    }
   }
 
   @override
@@ -245,12 +323,24 @@ class _JoinTabState extends State<_JoinTab> {
             const CircularProgressIndicator()
           else
             _BytesCode(bytes: _requestBytes!, caption: 'Show this to an existing device'),
-          const SizedBox(height: 32),
-          const Text('Then paste the response bytes it gives you back:'),
+          const SizedBox(height: 24),
+          if (_requestBytes != null) ...[
+            const Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                SizedBox(width: 12),
+                Text('Waiting for a device to accept…'),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
+          const Text("It'll finish on its own once accepted — or paste the response bytes here:"),
           const SizedBox(height: 16),
           _PasteField(
             label: 'Response bytes',
             onSubmit: (bytes) async {
+              _pollTimer?.cancel();
               await service.pairingApplyResponse(bytes);
               setState(() => _done = true);
             },

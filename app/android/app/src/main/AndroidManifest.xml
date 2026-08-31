@@ -4,6 +4,13 @@
          this for free from the Flutter template (for DevTools), which masks
          its absence here until a release build is actually installed. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Camera access for the optional QR-scan affordance in pairing (see
+         features/pairing/qr_scanner_page.dart). `required="false"` on the
+         feature so the app still installs on camera-less devices/emulators
+         — the Dart-side platform gate already hides the scan button on
+         desktop, but this covers camera-less Android hardware too. -->
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <application
         android:label="stash"
         android:name="${applicationName}"

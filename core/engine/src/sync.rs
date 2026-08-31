@@ -167,6 +167,42 @@ pub async fn pull_and_apply_control(
     Ok(summary)
 }
 
+/// Pushes a pairing response to `recipient`'s stable pairing-response token
+/// (`stash_crdt::pair_response_token` — deliberately *not* the general
+/// control token: that one's drained wholesale by `pull_and_apply_control`,
+/// which would silently discard a `PairResponse` sitting there) — usable
+/// even though `recipient` isn't a member of anything yet, since the token
+/// needs nothing but a public device id. Content-blind to the relay, safe to
+/// send before `recipient` is trusted because `PairResponse` carries its own
+/// signature and X25519-wrapped secret (see `stash_crdt::pairing`) — this
+/// function makes no trust decisions of its own, it just moves bytes.
+pub async fn deliver_pair_response(
+    client: &MailboxClient,
+    recipient: &DeviceId,
+    response: &stash_schema::PairResponse,
+) -> Result<(), SyncError> {
+    let token = stash_crdt::pair_response_token(recipient);
+    let bytes = wire::encode(response).expect("a freshly built PairResponse always encodes");
+    client.push(&token, bytes).await?;
+    Ok(())
+}
+
+/// Polls this device's own pairing-response token for a `PairResponse` left
+/// by `deliver_pair_response`, returning the first entry that decodes as
+/// one. `None` just means nothing's arrived yet (accepting device hasn't run,
+/// is using manual QR/paste instead, or the relay is unreachable) — same
+/// decode-or-skip approach as `pull_and_apply_control`, and just as much not
+/// this function's job to verify the signature or wrap — that's
+/// `stash_crdt::pairing::apply_pair_response`'s.
+pub async fn poll_pair_response(
+    client: &MailboxClient,
+    own_device_id: &DeviceId,
+) -> Result<Option<stash_schema::PairResponse>, SyncError> {
+    let token = stash_crdt::pair_response_token(own_device_id);
+    let raw = client.pull(&token).await?;
+    Ok(raw.iter().find_map(|bytes| wire::decode::<stash_schema::PairResponse>(bytes).ok()))
+}
+
 /// Seals `entry` for `recipient` and sends it over an already-connected
 /// direct LAN connection — the transport-agnostic counterpart to a single
 /// mailbox `push`, minus the relay. Who `recipient` is and how `conn` got
@@ -490,6 +526,31 @@ mod tests {
         let recovery_summary = pull_and_apply_control(&mut d, &client, now()).await.unwrap();
         assert_eq!(recovery_summary, SyncSummary { applied: 1, rejected: 0 });
         assert_eq!(d.current_epoch(), a.current_epoch());
+    }
+
+    /// `deliver_pair_response`/`poll_pair_response` round-trip over a real
+    /// relay, and — the reason they use a dedicated token instead of
+    /// `stash_crdt::control_token` — a `pull_and_apply_control` against the
+    /// same device in between doesn't consume (or choke on) the response
+    /// sitting there, because it lives at a different address entirely.
+    #[tokio::test]
+    async fn pair_response_delivered_via_relay_survives_an_unrelated_control_poll() {
+        let (client, _dir) = spawn_test_relay().await;
+
+        let mut existing = Engine::new_genesis(DeviceIdentity::generate());
+        let mut new_device = Engine::new_genesis(DeviceIdentity::generate());
+
+        let request = new_device.pair_request();
+        let response = existing.accept_pair_request(&request).unwrap();
+        deliver_pair_response(&client, &new_device.device_id(), &response).await.unwrap();
+
+        // An unrelated poll of the new device's general control token
+        // shouldn't see (or discard) the pairing response.
+        let control_summary = pull_and_apply_control(&mut new_device, &client, now()).await.unwrap();
+        assert_eq!(control_summary, SyncSummary::default());
+
+        let polled = poll_pair_response(&client, &new_device.device_id()).await.unwrap();
+        assert_eq!(polled, Some(response));
     }
 
     /// D misses *two* rotations in a row while offline — not just one. Both

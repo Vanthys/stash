@@ -20,6 +20,7 @@ class ShareIntentService {
   /// shared item before then. Safe to call more than once; a second call is
   /// a no-op.
   Future<void> start() async {
+    //TODO: gate this to avoid exceptions explicitly on linux
     if (_sub != null) return;
     _sub = ReceiveSharingIntent.instance.getMediaStream().listen(
       _handle,

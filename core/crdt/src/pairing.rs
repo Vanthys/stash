@@ -16,10 +16,22 @@
 //! "link new device" QR flow. Neither side authenticates the other against
 //! any prior knowledge.
 
-use stash_crypto::{verify_signature, CryptoError, DeviceIdentity};
-use stash_schema::{EpochWrap, MembershipOp, PairResponse};
+use stash_crypto::{hmac_sha256, verify_signature, CryptoError, DeviceIdentity};
+use stash_schema::{DeviceId, EpochWrap, MailboxToken, MembershipOp, PairResponse};
 
 use crate::rotation::{self_signed_join, EpochState};
+
+/// A device's stable pairing-response rendezvous address. Deliberately
+/// separate from `crate::control::control_token`'s general control channel:
+/// that channel is drained wholesale by `stash_engine::sync::pull_and_apply_control`,
+/// which would silently discard (and count as rejected) a `PairResponse`
+/// sitting there if the two ever shared a token — this HMAC uses its own
+/// domain string for exactly that reason. Computable from a device's public
+/// id alone, same as `control_token` and for the same reason: the requester
+/// isn't a member of anything yet when it needs this.
+pub fn pair_response_token(device_id: &DeviceId) -> MailboxToken {
+    hmac_sha256(device_id, b"stash-pairing-response")
+}
 
 #[derive(Debug)]
 pub enum PairingError {

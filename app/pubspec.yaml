@@ -52,8 +52,14 @@ dependencies:
 
   # Pairing: showing this device's request/response bytes as a scannable
   # code, and letting the other side's code be typed/pasted in manually
-  # (no camera dependency — keeps pairing usable on desktop too).
+  # (keeps pairing usable on desktop too).
   qr_flutter: ^4.1.0
+  # Pairing: optional camera scan of the other device's QR (Android/iOS/
+  # macOS only — see pairing_page.dart's `_cameraScanAvailable` gate; paste
+  # is always available too). Verify against this project's compileSdk-36
+  # ceiling with `flutter pub get` (see flutter_secure_storage's comment
+  # above for why 37 is currently unusable here) before bumping past this.
+  mobile_scanner: ^7.0.0
 
   # Attaching a file to a new item from the compose sheet.
   file_picker: ^12.1.2

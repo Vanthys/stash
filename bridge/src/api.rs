@@ -319,8 +319,12 @@ impl StashHandle {
 
     /// The existing-device side of pairing: verifies `request_bytes`
     /// (scanned from the new device's QR code), applies it, broadcasts the
-    /// new member to the rest of the group, and returns the response bytes
-    /// to show/send back (another QR code, typically).
+    /// new member to the rest of the group, delivers the response to the new
+    /// device's stable control token (so `pairing_poll_response` on that
+    /// device picks it up automatically — see `sync::deliver_pair_response`),
+    /// and also returns the response bytes to show/send back manually (a QR
+    /// code, typically) as a fallback for when the new device isn't polling
+    /// or the relay push above didn't make it.
     pub async fn pairing_accept(&self, request_bytes: Vec<u8>) -> Result<Vec<u8>, ApiError> {
         let request: MembershipOp = wire::decode(&request_bytes).map_err(err)?;
         let mut engine = self.engine.lock().await;
@@ -331,6 +335,9 @@ impl StashHandle {
         }
         drop(engine);
         if let MembershipOp::Join { device, .. } = &request {
+            if let Err(e) = sync::deliver_pair_response(&self.mailbox_client, &device.device_id, &response).await {
+                eprintln!("stash-bridge: failed to deliver pair response via relay (manual QR/paste still works): {e}");
+            }
             self.emit(StashEvent::MemberJoined(DeviceView {
                 device_id: device.device_id.to_vec(),
                 is_self: false,
@@ -345,6 +352,18 @@ impl StashHandle {
         let response: PairResponse = wire::decode(&response_bytes).map_err(err)?;
         let mut engine = self.engine.lock().await;
         engine.apply_pair_response(&response).map_err(err)
+    }
+
+    /// Best-effort check of this device's own stable control token for a
+    /// `PairResponse` an accepting device may have already delivered via
+    /// `pairing_accept`'s relay push. `Ok(None)` just means nothing's there
+    /// yet — not accepted, relay unreachable, or the other side used manual
+    /// QR/paste instead — callers should keep polling (or keep the paste
+    /// field available) rather than treat it as failure.
+    pub async fn pairing_poll_response(&self) -> Result<Option<Vec<u8>>, ApiError> {
+        let own_id = self.engine.lock().await.device_id();
+        let response = sync::poll_pair_response(&self.mailbox_client, &own_id).await.map_err(err)?;
+        response.map(|r| wire::encode(&r).map_err(err)).transpose()
     }
 
     /// This device's own id, for display (fingerprint/QR footer, "you" badge
@@ -837,6 +856,30 @@ mod tests {
 
         let items = b.items_list().await.unwrap();
         assert_eq!(items, vec![view]);
+    }
+
+    /// The relay-auto-delivery path: `pairing_accept` pushes the response to
+    /// B's pairing-response token itself, so B can complete pairing via
+    /// `pairing_poll_response` alone — never touching `pairing_apply_response`
+    /// with a manually-carried blob at all.
+    #[tokio::test]
+    async fn pairing_accept_auto_delivers_a_response_the_new_device_can_poll_for() {
+        let (relay_url, _relay_dir) = spawn_test_relay().await;
+        let (a, _a_dir) = new_handle(&relay_url).await;
+        let (b, _b_dir) = new_unpaired_handle(&relay_url).await;
+
+        // Nothing queued yet — B hasn't been accepted.
+        assert_eq!(b.pairing_poll_response().await.unwrap(), None);
+
+        let request_bytes = b.pairing_request_bytes().await.unwrap();
+        a.pairing_accept(request_bytes).await.unwrap();
+
+        let response_bytes = b.pairing_poll_response().await.unwrap().expect("accept should have delivered a response");
+        b.pairing_apply_response(response_bytes).await.unwrap();
+
+        let view = a.item_add("text/plain".to_string(), b"via relay auto-delivery".to_vec()).await.unwrap();
+        b.sync_now().await.unwrap();
+        assert_eq!(b.items_list().await.unwrap(), vec![view]);
     }
 
     #[tokio::test]
