@@ -74,6 +74,22 @@ set_target_properties(${BINARY_NAME}
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# === Rust bridge (stash-bridge) ===
+# flutter_rust_bridge_codegen only generates the Dart<->Rust FFI glue code
+# (app/lib/src/rust/) — it doesn't build or bundle the native library that
+# glue calls into. Without this, `stash` links fine but throws "Failed to
+# load dynamic library 'libstash_bridge.so'" the moment `RustLib.init()`
+# runs, since nothing ever built or copied it next to the executable.
+set(STASH_WORKSPACE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+add_custom_target(stash_bridge_cargo ALL
+  COMMAND cargo build -p stash-bridge "$<$<NOT:$<CONFIG:Debug>>:--release>"
+  WORKING_DIRECTORY "${STASH_WORKSPACE_DIR}"
+  COMMENT "cargo build -p stash-bridge ($<CONFIG>)"
+  VERBATIM
+  COMMAND_EXPAND_LISTS
+)
+add_dependencies(${BINARY_NAME} stash_bridge_cargo)
+set(STASH_BRIDGE_SO "${STASH_WORKSPACE_DIR}/target/$<IF:$<CONFIG:Debug>,debug,release>/libstash_bridge.so")
 
 # === Installation ===
 # By default, "installing" just makes a relocatable bundle in the build
@@ -105,6 +121,9 @@ foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endforeach(bundled_library)
+
+install(FILES "${STASH_BRIDGE_SO}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+  COMPONENT Runtime)
 
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")

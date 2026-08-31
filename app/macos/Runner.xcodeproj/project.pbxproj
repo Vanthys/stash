@@ -211,6 +211,7 @@
 				33CC10E92044A3C60003C045 /* Sources */,
 				33CC10EA2044A3C60003C045 /* Frameworks */,
 				33CC10EB2044A3C60003C045 /* Resources */,
+				595647A54769F3FE44CDCAC9 /* Cargo Build stash-bridge */,
 				33CC110E2044A8840003C045 /* Bundle Framework */,
 				3399D490228B24CF009A79C7 /* ShellScript */,
 			);
@@ -301,6 +302,25 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		595647A54769F3FE44CDCAC9 /* Cargo Build stash-bridge */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Cargo Build stash-bridge";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\n# flutter_rust_bridge_codegen only generates the Dart<->Rust FFI glue\n# code (app/lib/src/rust/) -- it doesn't build or bundle the native library\n# that glue calls into. Without this, stash.app links fine but throws\n# \"Failed to load dynamic library 'libstash_bridge.dylib'\" the moment\n# RustLib.init() runs, since nothing ever built or copied it into the app.\nWORKSPACE_DIR=\"${PROJECT_DIR}/../..\"\nif [ \"${CONFIGURATION}\" = \"Debug\" ]; then\n  CARGO_PROFILE_DIR=debug\n  CARGO_FLAGS=\n else\n  CARGO_PROFILE_DIR=release\n  CARGO_FLAGS=--release\nfi\nexport PATH=\"${HOME}/.cargo/bin:${PATH}\"\n(cd \"${WORKSPACE_DIR}\" && cargo build -p stash-bridge ${CARGO_FLAGS})\nFRAMEWORKS_DIR=\"${BUILT_PRODUCTS_DIR}/${FRAMEWORKS_FOLDER_PATH}\"\nmkdir -p \"${FRAMEWORKS_DIR}\"\ncp -f \"${WORKSPACE_DIR}/target/${CARGO_PROFILE_DIR}/libstash_bridge.dylib\" \"${FRAMEWORKS_DIR}/libstash_bridge.dylib\"\ninstall_name_tool -id \"@rpath/libstash_bridge.dylib\" \"${FRAMEWORKS_DIR}/libstash_bridge.dylib\"\n";
+		};
 		3399D490228B24CF009A79C7 /* ShellScript */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
