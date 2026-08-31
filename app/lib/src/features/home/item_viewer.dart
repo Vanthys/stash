@@ -9,6 +9,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -205,7 +206,17 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
       case ItemKind.text:
         return SingleChildScrollView(
           padding: const EdgeInsets.all(16),
-          child: SelectableText(_text),
+          // Plain text with no Markdown syntax renders as an ordinary
+          // paragraph, same as `SelectableText` did — this only changes
+          // anything for notes that actually use Markdown formatting.
+          child: MarkdownBody(
+            data: _text,
+            selectable: true,
+            onTapLink: (text, href, title) {
+              final uri = href == null ? null : Uri.tryParse(href);
+              if (uri != null) launchUrl(uri, mode: LaunchMode.externalApplication);
+            },
+          ),
         );
       case ItemKind.link:
         final uri = Uri.tryParse(_text);

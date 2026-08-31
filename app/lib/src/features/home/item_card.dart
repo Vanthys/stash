@@ -191,6 +191,39 @@ class _ItemCardState extends State<ItemCard> {
     );
   }
 
+  /// A single overflow menu for copy/open/delete instead of a row of icons —
+  /// a link card was up to three (copy, open, delete) on top of the status
+  /// icon and timestamp, which crowded the footer. Delete is still also
+  /// reachable via long-press on the whole card, same as before.
+  Widget _actionsMenu(BuildContext context, StashService service) {
+    return PopupMenuButton<VoidCallback>(
+      icon: const Icon(Icons.more_vert, size: 18),
+      padding: EdgeInsets.zero,
+      tooltip: 'More',
+      onSelected: (action) => action(),
+      itemBuilder: (context) => [
+        if (_kind == ItemKind.text || _kind == ItemKind.link)
+          PopupMenuItem(
+            value: () => _copy(context),
+            child: const ListTile(leading: Icon(Icons.copy), title: Text('Copy'), contentPadding: EdgeInsets.zero),
+          ),
+        if (_kind == ItemKind.link)
+          PopupMenuItem(
+            value: () => _openLink(context),
+            child: const ListTile(leading: Icon(Icons.open_in_new), title: Text('Open link'), contentPadding: EdgeInsets.zero),
+          ),
+        PopupMenuItem(
+          value: () => _confirmRemove(context, service),
+          child: ListTile(
+            leading: Icon(Icons.delete_outline, color: Theme.of(context).colorScheme.error),
+            title: Text('Delete', style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            contentPadding: EdgeInsets.zero,
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final service = context.read<StashService>();
@@ -231,24 +264,7 @@ class _ItemCardState extends State<ItemCard> {
                       ),
                     ),
                   ),
-                  if (_kind == ItemKind.text || _kind == ItemKind.link)
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.copy, size: 16),
-                      onPressed: () => _copy(context),
-                    ),
-                  if (_kind == ItemKind.link)
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.open_in_new, size: 16),
-                      tooltip: 'Open link',
-                      onPressed: () => _openLink(context),
-                    ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.delete_outline, size: 18),
-                    onPressed: () => _confirmRemove(context, service),
-                  ),
+                  _actionsMenu(context, service),
                 ],
               ),
             ],

@@ -109,6 +109,12 @@ dependencies:
   # Fetching a link item's og:title/og:image for the optional link-preview
   # feature (Settings > "Show link previews", off by default).
   http: ^1.2.0
+  # Rendering text-note items as Markdown in the item viewer. The original
+  # `flutter_markdown` is discontinued upstream; this is its maintained
+  # community continuation (same `MarkdownBody` API, one extra transitive
+  # dependency — the plain `markdown` parser, no syntax-highlighting/TOC
+  # machinery this app doesn't need).
+  flutter_markdown_plus: ^1.0.12
 
 dev_dependencies:
   flutter_test:
