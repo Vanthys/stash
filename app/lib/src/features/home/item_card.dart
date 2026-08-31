@@ -53,7 +53,7 @@ class _ItemCardState extends State<ItemCard> {
   /// rebuild.
   Future<Uint8List?> _loadVideoThumbnail() async {
     final service = context.read<StashService>();
-    final cached = service.cachedThumbnail(widget.item.id);
+    final cached = await service.cachedThumbnail(widget.item.id);
     if (cached != null) return cached;
     final path = await service.attachmentTempFilePath(widget.item);
     if (path == null) return null;
@@ -63,7 +63,7 @@ class _ItemCardState extends State<ItemCard> {
       height: 400,
       quality: 60,
     );
-    if (bytes != null) service.cacheThumbnail(widget.item.id, bytes);
+    if (bytes != null) await service.cacheThumbnail(widget.item.id, bytes);
     return bytes;
   }
 

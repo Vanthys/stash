@@ -71,7 +71,14 @@ class StashService extends ChangeNotifier {
   /// `_attachmentCache`. Separate from it because a thumbnail is much
   /// smaller and cheap to keep around even for a lot of items, whereas
   /// `_attachmentCache` holds full-resolution/full-size plaintext.
+  ///
+  /// Backed by `_thumbnailCacheDir` on disk as well as this in-memory map —
+  /// Android in particular kills the whole process just from backgrounding
+  /// far more readily than desktop does, which wipes an in-memory-only
+  /// cache and makes every thumbnail regenerate (full decrypt + downscale)
+  /// on every reopen. See `_cachedThumbnail`/`_storeThumbnail`.
   final Map<String, Uint8List> _thumbnailCache = {};
+  Directory? _thumbnailCacheDir;
 
   /// This device's local labels for other members — never replicated, see
   /// `IdentityStore.deviceNickname`'s doc.
@@ -135,6 +142,7 @@ class StashService extends ChangeNotifier {
     _deviceNicknames
       ..clear()
       ..addAll(await _identityStore.allDeviceNicknames());
+    _thumbnailCacheDir = await _initThumbnailCacheDir();
     await Future.wait([_refreshItems(), _refreshMembers()]);
     _eventSub = handle.subscribeEvents().listen(_onEvent);
     // Restore the background-sync preference — merely remembering the
@@ -172,6 +180,7 @@ class StashService extends ChangeNotifier {
         _attachmentCache.remove(_cacheKey(id));
         _thumbnailCache.remove(_cacheKey(id));
         transferProgress.remove(_cacheKey(id));
+        unawaited(_deleteThumbnailFile(_cacheKey(id)));
       case StashEvent_TransferProgress(:final itemId, :final direction, :final sentBytes, :final totalBytes):
         transferProgress[_cacheKey(itemId)] = TransferProgressInfo(
           direction: direction,
@@ -258,28 +267,77 @@ class StashService extends ChangeNotifier {
 
   /// A small, downscaled preview of an image attachment for grid display —
   /// decoded at `maxDimension` instead of full resolution so a card never
-  /// holds a full-size decoded bitmap, and cached separately from
-  /// `_attachmentCache` (see `_thumbnailCache`'s doc) so re-scrolling the
-  /// grid doesn't redo the resize work. Still has to fetch+decrypt the full
-  /// ciphertext once (there's no smaller payload at the protocol level yet —
-  /// see the thumbnails plan's Phase 2) but only ever decodes/keeps the
-  /// small version afterwards.
+  /// holds a full-size decoded bitmap, and cached (memory + disk, see
+  /// `_thumbnailCache`'s doc) so re-scrolling the grid — or reopening the
+  /// app — doesn't redo the fetch+decrypt+resize work. Still has to
+  /// fetch+decrypt the full ciphertext on a genuine cache miss (there's no
+  /// smaller payload at the protocol level yet — see the thumbnails plan's
+  /// Phase 2) but only ever decodes/keeps the small version afterwards.
   Future<Uint8List?> thumbnailBytes(Uint8List id, {int maxDimension = 400}) => _guarded(() async {
     final key = _cacheKey(id);
-    final cached = _thumbnailCache[key];
+    final cached = await _cachedThumbnail(key);
     if (cached != null) return cached;
     final full = await attachmentBytes(id);
     if (full == null) return null;
     final thumb = await _downscale(full, maxDimension);
-    _thumbnailCache[key] = thumb;
+    await _storeThumbnail(key, thumb);
     return thumb;
   });
 
-  /// Also caches an already-downscaled thumbnail (e.g. a video frame pulled
-  /// by a native plugin) under `id`, so it isn't re-derived on every rebuild.
-  void cacheThumbnail(Uint8List id, Uint8List bytes) => _thumbnailCache[_cacheKey(id)] = bytes;
+  /// Checks the thumbnail cache for `id` without generating one on a miss —
+  /// for a caller (video thumbnail extraction) that has its own, different
+  /// way to produce the bytes on a miss.
+  Future<Uint8List?> cachedThumbnail(Uint8List id) => _cachedThumbnail(_cacheKey(id));
 
-  Uint8List? cachedThumbnail(Uint8List id) => _thumbnailCache[_cacheKey(id)];
+  /// Caches an already-produced thumbnail (e.g. a video frame pulled by a
+  /// native plugin) under `id`.
+  Future<void> cacheThumbnail(Uint8List id, Uint8List bytes) => _storeThumbnail(_cacheKey(id), bytes);
+
+  Future<Uint8List?> _cachedThumbnail(String key) async {
+    final mem = _thumbnailCache[key];
+    if (mem != null) return mem;
+    final file = _thumbnailDiskFile(key);
+    if (file == null || !await file.exists()) return null;
+    final bytes = await file.readAsBytes();
+    _thumbnailCache[key] = bytes;
+    return bytes;
+  }
+
+  Future<void> _storeThumbnail(String key, Uint8List bytes) async {
+    _thumbnailCache[key] = bytes;
+    final file = _thumbnailDiskFile(key);
+    if (file == null) return;
+    try {
+      await file.writeAsBytes(bytes, flush: true);
+    } catch (_) {
+      // Best-effort: a full disk or sandbox hiccup just means this
+      // thumbnail regenerates next launch instead of loading from disk.
+    }
+  }
+
+  Future<void> _deleteThumbnailFile(String key) async {
+    final file = _thumbnailDiskFile(key);
+    if (file == null) return;
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (_) {
+      // Same best-effort reasoning as `_storeThumbnail` — an orphaned file
+      // for a removed item is harmless clutter, not a correctness issue.
+    }
+  }
+
+  File? _thumbnailDiskFile(String key) {
+    final dir = _thumbnailCacheDir;
+    if (dir == null) return null;
+    return File('${dir.path}/${key.replaceAll('/', '_')}.bin');
+  }
+
+  Future<Directory> _initThumbnailCacheDir() async {
+    final base = await getApplicationCacheDirectory();
+    final dir = Directory('${base.path}/thumbnails');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return dir;
+  }
 
   static Future<Uint8List> _downscale(Uint8List bytes, int maxDimension) async {
     // Only `targetWidth` is set (not `targetHeight`) so the decoder preserves
