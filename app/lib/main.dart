@@ -38,8 +38,8 @@ class StashApp extends StatelessWidget {
           return MaterialApp(
             title: 'Stash',
             theme: stashTheme(Brightness.light, themeSettings.accent.seed),
-            darkTheme: stashTheme(Brightness.dark, themeSettings.accent.seed),
-            themeMode: themeSettings.themeMode,
+            darkTheme: stashTheme(Brightness.dark, themeSettings.accent.seed, amoled: themeSettings.isAmoled),
+            themeMode: themeSettings.flutterThemeMode,
             home: const _Root(),
           );
         },

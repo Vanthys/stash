@@ -46,14 +46,13 @@ class _AppearanceSection extends StatelessWidget {
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: SegmentedButton<ThemeMode>(
-            segments: const [
-              ButtonSegment(value: ThemeMode.system, label: Text('System'), icon: Icon(Icons.brightness_auto)),
-              ButtonSegment(value: ThemeMode.light, label: Text('Light'), icon: Icon(Icons.light_mode)),
-              ButtonSegment(value: ThemeMode.dark, label: Text('Dark'), icon: Icon(Icons.dark_mode)),
+          child: SegmentedButton<AppThemeMode>(
+            segments: [
+              for (final mode in AppThemeMode.values)
+                ButtonSegment(value: mode, label: Text(mode.label), icon: Icon(mode.icon)),
             ],
-            selected: {settings.themeMode},
-            onSelectionChanged: (selection) => settings.setThemeMode(selection.first),
+            selected: {settings.appThemeMode},
+            onSelectionChanged: (selection) => settings.setAppThemeMode(selection.first),
           ),
         ),
         const Padding(
