@@ -48,10 +48,13 @@ class _DeviceTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final service = context.watch<StashService>();
+    final nickname = member.isSelf ? null : service.nicknameFor(member.deviceId);
     return ListTile(
       leading: const Icon(Icons.devices_other),
-      title: Text(member.isSelf ? 'This device' : 'Device $_fingerprint'),
+      title: Text(member.isSelf ? 'This device' : (nickname ?? 'Device $_fingerprint')),
       subtitle: Text(_fingerprint),
+      onTap: member.isSelf ? null : () => _editNickname(context),
       trailing: member.isSelf
           ? null
           : IconButton(
@@ -60,6 +63,33 @@ class _DeviceTile extends StatelessWidget {
               onPressed: () => _confirmRemove(context),
             ),
     );
+  }
+
+  /// Sets this device's own, purely local label for `member` — never
+  /// broadcast to the group, see `StashService.setNickname`'s doc.
+  Future<void> _editNickname(BuildContext context) async {
+    final service = context.read<StashService>();
+    final controller = TextEditingController(text: service.nicknameFor(member.deviceId));
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Nickname this device'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: InputDecoration(hintText: 'Device $_fingerprint'),
+          onSubmitted: (value) => Navigator.pop(context, value),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context, controller.text), child: const Text('Save')),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (result != null) {
+      await service.setNickname(member.deviceId, result);
+    }
   }
 
   Future<void> _confirmRemove(BuildContext context) async {

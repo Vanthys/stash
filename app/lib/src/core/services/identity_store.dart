@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// The two secrets `StashHandle.generateIdentity()` returns, persisted so
 /// the same identity comes back on every launch instead of a fresh one.
@@ -61,4 +62,38 @@ class IdentityStore {
   Future<String> relayUrl() async => await _secure.read(key: _relayUrlKey) ?? defaultRelayUrl;
 
   Future<void> saveRelayUrl(String url) => _secure.write(key: _relayUrlKey, value: url);
+
+  // Device nicknames are purely local labels this device applies to other
+  // members for its own display — never replicated, so plain (non-secure)
+  // prefs are fine here, unlike the identity material above.
+  static const _nicknamePrefix = 'stash.device_nickname.';
+
+  Future<String?> deviceNickname(Uint8List deviceId) async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString('$_nicknamePrefix${base64Encode(deviceId)}');
+  }
+
+  /// `null` (or empty) clears the nickname for `deviceId`.
+  Future<void> saveDeviceNickname(Uint8List deviceId, String? nickname) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = '$_nicknamePrefix${base64Encode(deviceId)}';
+    if (nickname == null || nickname.trim().isEmpty) {
+      await prefs.remove(key);
+    } else {
+      await prefs.setString(key, nickname.trim());
+    }
+  }
+
+  /// All saved nicknames, keyed by base64(device_id) — for one bulk load on
+  /// startup instead of one prefs read per device.
+  Future<Map<String, String>> allDeviceNicknames() async {
+    final prefs = await SharedPreferences.getInstance();
+    final result = <String, String>{};
+    for (final key in prefs.getKeys()) {
+      if (!key.startsWith(_nicknamePrefix)) continue;
+      final value = prefs.getString(key);
+      if (value != null) result[key.substring(_nicknamePrefix.length)] = value;
+    }
+    return result;
+  }
 }

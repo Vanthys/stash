@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -66,6 +67,16 @@ class StashService extends ChangeNotifier {
   final Map<String, Uint8List> _attachmentCache = {};
   static String _cacheKey(Uint8List id) => base64Encode(id);
 
+  /// Downscaled preview bytes for image/video items, keyed like
+  /// `_attachmentCache`. Separate from it because a thumbnail is much
+  /// smaller and cheap to keep around even for a lot of items, whereas
+  /// `_attachmentCache` holds full-resolution/full-size plaintext.
+  final Map<String, Uint8List> _thumbnailCache = {};
+
+  /// This device's local labels for other members — never replicated, see
+  /// `IdentityStore.deviceNickname`'s doc.
+  final Map<String, String> _deviceNicknames = {};
+
   /// Live upload/download progress per item, keyed the same way as
   /// `_attachmentCache`. Cleared once the transfer it describes finishes
   /// (successfully or not) — the item's own `synced` flag reflects the
@@ -121,6 +132,9 @@ class StashService extends ChangeNotifier {
   Future<void> _attach(StashHandle handle) async {
     _handle = handle;
     ownDeviceId = await handle.ownDeviceId();
+    _deviceNicknames
+      ..clear()
+      ..addAll(await _identityStore.allDeviceNicknames());
     await Future.wait([_refreshItems(), _refreshMembers()]);
     _eventSub = handle.subscribeEvents().listen(_onEvent);
     // Restore the background-sync preference — merely remembering the
@@ -156,6 +170,7 @@ class StashService extends ChangeNotifier {
       case StashEvent_ItemRemoved(:final id):
         items.removeWhere((i) => _bytesEqual(i.id, id));
         _attachmentCache.remove(_cacheKey(id));
+        _thumbnailCache.remove(_cacheKey(id));
         transferProgress.remove(_cacheKey(id));
       case StashEvent_TransferProgress(:final itemId, :final direction, :final sentBytes, :final totalBytes):
         transferProgress[_cacheKey(itemId)] = TransferProgressInfo(
@@ -241,6 +256,42 @@ class StashService extends ChangeNotifier {
     }
   });
 
+  /// A small, downscaled preview of an image attachment for grid display —
+  /// decoded at `maxDimension` instead of full resolution so a card never
+  /// holds a full-size decoded bitmap, and cached separately from
+  /// `_attachmentCache` (see `_thumbnailCache`'s doc) so re-scrolling the
+  /// grid doesn't redo the resize work. Still has to fetch+decrypt the full
+  /// ciphertext once (there's no smaller payload at the protocol level yet —
+  /// see the thumbnails plan's Phase 2) but only ever decodes/keeps the
+  /// small version afterwards.
+  Future<Uint8List?> thumbnailBytes(Uint8List id, {int maxDimension = 400}) => _guarded(() async {
+    final key = _cacheKey(id);
+    final cached = _thumbnailCache[key];
+    if (cached != null) return cached;
+    final full = await attachmentBytes(id);
+    if (full == null) return null;
+    final thumb = await _downscale(full, maxDimension);
+    _thumbnailCache[key] = thumb;
+    return thumb;
+  });
+
+  /// Also caches an already-downscaled thumbnail (e.g. a video frame pulled
+  /// by a native plugin) under `id`, so it isn't re-derived on every rebuild.
+  void cacheThumbnail(Uint8List id, Uint8List bytes) => _thumbnailCache[_cacheKey(id)] = bytes;
+
+  Uint8List? cachedThumbnail(Uint8List id) => _thumbnailCache[_cacheKey(id)];
+
+  static Future<Uint8List> _downscale(Uint8List bytes, int maxDimension) async {
+    // Only `targetWidth` is set (not `targetHeight`) so the decoder preserves
+    // the original aspect ratio — the grid crops to a square via
+    // `BoxFit.cover` afterwards, so this just avoids pre-distorting the image.
+    final codec = await ui.instantiateImageCodec(bytes, targetWidth: maxDimension, allowUpscaling: false);
+    final frame = await codec.getNextFrame();
+    final data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
+    frame.image.dispose();
+    return data!.buffer.asUint8List();
+  }
+
   /// Writes `item`'s decrypted attachment to a cache file under the item's
   /// original file name (`item.contentType` — see that field's doc comment
   /// on `ItemView`) so platform APIs that need a real file path — sharing
@@ -286,6 +337,22 @@ class StashService extends ChangeNotifier {
   Future<Uint8List?> pairingPollResponse() => _guarded(() => handle.pairingPollResponse());
 
   Future<void> removeMember(Uint8List deviceId) => _guarded(() => handle.memberRemove(deviceId: deviceId));
+
+  /// This device's local label for `deviceId`, or `null` if unset — see
+  /// `IdentityStore.deviceNickname`'s doc on why this never leaves the device.
+  String? nicknameFor(Uint8List deviceId) => _deviceNicknames[_cacheKey(deviceId)];
+
+  /// Sets (or, with `null`/blank, clears) the local nickname for `deviceId`.
+  Future<void> setNickname(Uint8List deviceId, String? nickname) async {
+    await _identityStore.saveDeviceNickname(deviceId, nickname);
+    final key = _cacheKey(deviceId);
+    if (nickname == null || nickname.trim().isEmpty) {
+      _deviceNicknames.remove(key);
+    } else {
+      _deviceNicknames[key] = nickname.trim();
+    }
+    notifyListeners();
+  }
 
   /// Re-broadcasts every active item, for a device that just joined the
   /// group after some items already existed (see `resync_all`'s doc on the

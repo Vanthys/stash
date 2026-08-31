@@ -39,7 +39,7 @@ class _ItemCardState extends State<ItemCard> {
   void initState() {
     super.initState();
     if (_kind == ItemKind.image) {
-      _thumbnailBytes = context.read<StashService>().attachmentBytes(widget.item.id);
+      _thumbnailBytes = context.read<StashService>().thumbnailBytes(widget.item.id);
     } else if (_kind == ItemKind.video && _supportsVideoThumbnail) {
       _thumbnailBytes = _loadVideoThumbnail();
     }
@@ -48,12 +48,23 @@ class _ItemCardState extends State<ItemCard> {
   /// Decrypts the whole video to a temp file (no way to fetch just a
   /// preview-sized slice at the protocol level) and pulls one frame from it
   /// — costly the first time for a large video, but `attachmentTempFilePath`
-  /// caches the file and `_thumbnailBytes` isn't re-fetched on rebuild.
+  /// caches the file, the extracted frame itself is cached via
+  /// `StashService.cacheThumbnail`, and `_thumbnailBytes` isn't re-fetched on
+  /// rebuild.
   Future<Uint8List?> _loadVideoThumbnail() async {
     final service = context.read<StashService>();
+    final cached = service.cachedThumbnail(widget.item.id);
+    if (cached != null) return cached;
     final path = await service.attachmentTempFilePath(widget.item);
     if (path == null) return null;
-    return FcNativeVideoThumbnail().saveThumbnailToBytes(srcFile: path, width: 400, height: 400, quality: 60);
+    final bytes = await FcNativeVideoThumbnail().saveThumbnailToBytes(
+      srcFile: path,
+      width: 400,
+      height: 400,
+      quality: 60,
+    );
+    if (bytes != null) service.cacheThumbnail(widget.item.id, bytes);
+    return bytes;
   }
 
   String get _text => utf8.decode(widget.item.inlinePayload, allowMalformed: true);
@@ -93,7 +104,7 @@ class _ItemCardState extends State<ItemCard> {
           if (bytes == null) {
             return snapshot.connectionState == ConnectionState.done
                 ? Icon(_icon, size: 28)
-                : const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2));
+                : const Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)));
           }
           final image = ClipRRect(
             borderRadius: BorderRadius.circular(4),
