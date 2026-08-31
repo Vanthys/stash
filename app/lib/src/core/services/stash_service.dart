@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../rust/api.dart';
 import 'identity_store.dart';
@@ -39,6 +40,8 @@ enum StashLifecycle {
 
 class StashService extends ChangeNotifier {
   final IdentityStore _identityStore = IdentityStore();
+
+  static const _backgroundSyncKey = 'stash.background_sync_enabled';
 
   StashLifecycle lifecycle = StashLifecycle.loading;
   StashHandle? _handle;
@@ -120,6 +123,19 @@ class StashService extends ChangeNotifier {
     ownDeviceId = await handle.ownDeviceId();
     await Future.wait([_refreshItems(), _refreshMembers()]);
     _eventSub = handle.subscribeEvents().listen(_onEvent);
+    // Restore the background-sync preference — merely remembering the
+    // toggle's last position without this would be actively misleading
+    // (it'd show "on" while nothing is actually polling until the user
+    // flips it off and back on again).
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(_backgroundSyncKey) ?? false) {
+      try {
+        await handle.syncStart(directListenAddr: null);
+        backgroundSyncOn = true;
+      } on ApiError catch (e) {
+        lastError = e.message;
+      }
+    }
     lifecycle = StashLifecycle.ready;
     notifyListeners();
   }
@@ -212,9 +228,17 @@ class StashService extends ChangeNotifier {
     final key = _cacheKey(id);
     final cached = _attachmentCache[key];
     if (cached != null) return cached;
-    final bytes = await handle.itemGetAttachment(id: id);
-    if (bytes != null) _attachmentCache[key] = bytes;
-    return bytes;
+    try {
+      final bytes = await handle.itemGetAttachment(id: id);
+      if (bytes != null) _attachmentCache[key] = bytes;
+      return bytes;
+    } finally {
+      // Unlike an upload (which always ends in an `ItemUpsert` that clears
+      // this — see `_onEvent`), a download never touches the item itself,
+      // so nothing else ever tells the UI "this transfer is over". Without
+      // this, a finished download's progress entry lingers at 100% forever.
+      if (transferProgress.remove(key) != null) notifyListeners();
+    }
   });
 
   /// Writes `item`'s decrypted attachment to a cache file under the item's
@@ -297,6 +321,8 @@ class StashService extends ChangeNotifier {
     }
     backgroundSyncOn = on;
     notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_backgroundSyncKey, on);
   });
 
   Future<String> relayUrl() => _identityStore.relayUrl();

@@ -5,10 +5,12 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
 
 import '../../core/services/stash_service.dart';
 import '../../core/utils/relative_time.dart';
@@ -28,12 +30,30 @@ class _ItemCardState extends State<ItemCard> {
   Future<Uint8List?>? _thumbnailBytes;
   ItemKind get _kind => classify(widget.item);
 
+  // `fc_native_video_thumbnail` covers Android/iOS/macOS/Windows/Linux —
+  // only web has no backend, and this app doesn't target web.
+  bool get _supportsVideoThumbnail => !kIsWeb;
+  bool get _showsThumbnail => _kind == ItemKind.image || (_kind == ItemKind.video && _supportsVideoThumbnail);
+
   @override
   void initState() {
     super.initState();
     if (_kind == ItemKind.image) {
       _thumbnailBytes = context.read<StashService>().attachmentBytes(widget.item.id);
+    } else if (_kind == ItemKind.video && _supportsVideoThumbnail) {
+      _thumbnailBytes = _loadVideoThumbnail();
     }
+  }
+
+  /// Decrypts the whole video to a temp file (no way to fetch just a
+  /// preview-sized slice at the protocol level) and pulls one frame from it
+  /// — costly the first time for a large video, but `attachmentTempFilePath`
+  /// caches the file and `_thumbnailBytes` isn't re-fetched on rebuild.
+  Future<Uint8List?> _loadVideoThumbnail() async {
+    final service = context.read<StashService>();
+    final path = await service.attachmentTempFilePath(widget.item);
+    if (path == null) return null;
+    return FcNativeVideoThumbnail().saveThumbnailToBytes(srcFile: path, width: 400, height: 400, quality: 60);
   }
 
   String get _text => utf8.decode(widget.item.inlinePayload, allowMalformed: true);
@@ -65,7 +85,7 @@ class _ItemCardState extends State<ItemCard> {
   };
 
   Widget _preview(BuildContext context) {
-    if (_kind == ItemKind.image) {
+    if (_showsThumbnail) {
       return FutureBuilder<Uint8List?>(
         future: _thumbnailBytes,
         builder: (context, snapshot) {
@@ -75,9 +95,14 @@ class _ItemCardState extends State<ItemCard> {
                 ? Icon(_icon, size: 28)
                 : const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2));
           }
-          return ClipRRect(
+          final image = ClipRRect(
             borderRadius: BorderRadius.circular(4),
-            child: Image.memory(bytes, fit: BoxFit.cover, width: double.infinity),
+            child: Image.memory(bytes, fit: BoxFit.cover, width: double.infinity, height: double.infinity),
+          );
+          if (_kind != ItemKind.video) return image;
+          return Stack(
+            fit: StackFit.expand,
+            children: [image, const Center(child: Icon(Icons.play_circle_fill, size: 36, color: Colors.white70))],
           );
         },
       );
@@ -143,8 +168,8 @@ class _ItemCardState extends State<ItemCard> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (_kind != ItemKind.image) Icon(_icon, size: 28) else const SizedBox.shrink(),
-              if (_kind != ItemKind.image) const SizedBox(height: 8),
+              if (!_showsThumbnail) Icon(_icon, size: 28) else const SizedBox.shrink(),
+              if (!_showsThumbnail) const SizedBox(height: 8),
               Expanded(child: _preview(context)),
               if (progress != null) ...[
                 const SizedBox(height: 4),

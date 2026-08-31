@@ -82,8 +82,24 @@ dependencies:
   mime: ^2.0.0
   # Inline video playback/thumbnail for video attachments.
   video_player: ^2.9.5
+  # video_player has no first-party Windows backend at all (calling it
+  # there throws "UnimplementedError: init() has not been implemented").
+  # This is a federated plugin that registers itself as video_player's
+  # Windows implementation — no code changes needed elsewhere; it only
+  # takes effect on Windows, Android/iOS/web keep using video_player's own
+  # built-in backends.
+  video_player_win: ^3.2.2
+  # Video thumbnails for the grid — covers Android/iOS/macOS/Windows/Linux.
+  # (Tried `video_thumbnail` first: Android/iOS only, and its Android side
+  # still targets the defunct jcenter() repo — incompatible with a modern
+  # AGP toolchain.)
+  fc_native_video_thumbnail: ^3.0.1
   # Absolute-time formatting for the "x ago" timestamp's tooltip.
   intl: ^0.20.2
+  # Persists the (non-secret, purely cosmetic) theme mode/accent color
+  # choice — deliberately not `flutter_secure_storage` like the identity
+  # material; there's nothing here worth encrypting.
+  shared_preferences: ^2.5.3
   # Lets other apps' share sheets (Photos, browser, Files, ...) list Stash
   # as a share target — the counterpart to `share_plus`'s outbound share.
   # Pinned to 1.8.1, not the 1.9.x latest: same reason as

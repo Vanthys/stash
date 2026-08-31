@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import 'src/core/services/share_intent_service.dart';
 import 'src/core/services/stash_service.dart';
+import 'src/core/services/theme_settings.dart';
 import 'src/core/theme.dart';
 import 'src/features/home/home_page.dart';
 import 'src/features/onboarding/onboarding_page.dart';
@@ -19,13 +20,22 @@ class StashApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ChangeNotifierProvider(
-      create: (_) => StashService()..bootstrap(),
-      child: MaterialApp(
-        title: 'Stash',
-        theme: stashTheme(Brightness.light),
-        darkTheme: stashTheme(Brightness.dark),
-        home: const _Root(),
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => StashService()..bootstrap()),
+        ChangeNotifierProvider(create: (_) => ThemeSettings()..load()),
+      ],
+      child: Builder(
+        builder: (context) {
+          final themeSettings = context.watch<ThemeSettings>();
+          return MaterialApp(
+            title: 'Stash',
+            theme: stashTheme(Brightness.light, themeSettings.accent.seed),
+            darkTheme: stashTheme(Brightness.dark, themeSettings.accent.seed),
+            themeMode: themeSettings.themeMode,
+            home: const _Root(),
+          );
+        },
       ),
     );
   }

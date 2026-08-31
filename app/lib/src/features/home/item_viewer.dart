@@ -5,6 +5,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -86,16 +88,50 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     }
   }
 
+  /// Mobile has no real concept of "a filesystem the user picks a spot in"
+  /// — the OS share sheet (send to Photos/Files/another app/AirDrop) is the
+  /// idiomatic save action there. Desktop does have that concept, and a
+  /// native "Save As" dialog is the more direct, predictable action — no
+  /// detour through "share" for what's really just "write this file
+  /// somewhere I choose".
+  bool get _useShareSheet => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
   Future<void> _save() async {
     try {
-      final path = await _filePath;
-      if (path == null) {
+      if (_useShareSheet) {
+        final path = await _filePath;
+        if (path == null) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Attachment unavailable')));
+          }
+          return;
+        }
+        await SharePlus.instance.share(ShareParams(files: [XFile(path)], fileNameOverrides: [widget.item.contentType]));
+        return;
+      }
+      final bytes = await context.read<StashService>().attachmentBytes(widget.item.id);
+      if (bytes == null) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Attachment unavailable')));
         }
         return;
       }
-      await SharePlus.instance.share(ShareParams(files: [XFile(path)], fileNameOverrides: [widget.item.contentType]));
+      // `null` back from `saveFile` just means the user cancelled the
+      // dialog — not a failure worth a snackbar.
+      final saved = await FilePicker.saveFile(fileName: widget.item.contentType, bytes: bytes);
+      if (saved != null && mounted) {
+        final path = saved.toFilePath();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Saved to $path', overflow: TextOverflow.ellipsis),
+            duration: const Duration(seconds: 6),
+            action: SnackBarAction(
+              label: 'Copy path',
+              onPressed: () => Clipboard.setData(ClipboardData(text: path)),
+            ),
+          ),
+        );
+      }
     } on ApiError catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
     }

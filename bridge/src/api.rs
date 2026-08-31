@@ -376,8 +376,20 @@ impl StashHandle {
 
     pub async fn items_list(&self) -> Result<Vec<ItemView>, ApiError> {
         let engine = self.engine.lock().await;
-        Ok(engine
-            .active_items()
+        let mut items: Vec<&StashItem> = engine.active_items().collect();
+        // Newest-added first. `active_items()` iterates a `HashMap`
+        // internally (`stash_crdt::ItemLog::active`) — an arbitrary order
+        // that isn't even stable across a fresh replay (every app restart
+        // rebuilds that map with a freshly randomized hasher seed), which is
+        // why the list order looked arbitrary rather than merely "not
+        // sorted". Comparing the raw packed HLC (not `ItemView`'s already-
+        // unpacked `created_at_ms`, which only has millisecond resolution
+        // and could tie) gives a real total order — physical time dominates
+        // the packing, so integer comparison alone is already correct; see
+        // `stash_crdt::hlc::pack`'s doc/tests.
+        items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        Ok(items
+            .into_iter()
             .map(|item| ItemView::from_item(item, self.is_synced(&item.item_id)))
             .collect())
     }
@@ -829,6 +841,27 @@ mod tests {
 
         let items = handle.items_list().await.unwrap();
         assert_eq!(items, vec![view]);
+    }
+
+    /// `ItemLog::active` is a plain `HashMap` internally — this proves
+    /// `items_list()` still comes back newest-first regardless, including
+    /// for items added back-to-back fast enough to land in the same
+    /// millisecond (where comparing only the unpacked `created_at_ms`, as
+    /// opposed to the raw packed HLC, could tie and leave the order
+    /// unspecified).
+    #[tokio::test]
+    async fn items_list_is_always_newest_first() {
+        let (relay_url, _relay_dir) = spawn_test_relay().await;
+        let (handle, _dir) = new_handle(&relay_url).await;
+
+        let mut added = Vec::new();
+        for i in 0..8 {
+            added.push(handle.item_add("text/plain".to_string(), format!("item {i}").into_bytes()).await.unwrap());
+        }
+
+        let listed = handle.items_list().await.unwrap();
+        let expected: Vec<ItemView> = added.into_iter().rev().collect();
+        assert_eq!(listed, expected, "items_list() must return newest-added-first, deterministically");
     }
 
     /// The full story end to end through the bridge layer: pair two

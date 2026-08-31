@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/services/theme_settings.dart';
 import '../../rust/api.dart';
 import '../devices/nodes.dart';
 
@@ -14,12 +15,97 @@ class SettingsPage extends StatelessWidget {
       appBar: AppBar(title: const Text('Settings')),
       body: ListView(
         children: const [
+          _AppearanceSection(),
+          Divider(),
           _SyncSection(),
           Divider(),
           _DevicesSection(),
           Divider(),
           _RelaySection(),
         ],
+      ),
+    );
+  }
+}
+
+class _AppearanceSection extends StatelessWidget {
+  const _AppearanceSection();
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = context.watch<ThemeSettings>();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text('Appearance', style: TextStyle(fontWeight: FontWeight.bold)),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: SegmentedButton<ThemeMode>(
+            segments: const [
+              ButtonSegment(value: ThemeMode.system, label: Text('System'), icon: Icon(Icons.brightness_auto)),
+              ButtonSegment(value: ThemeMode.light, label: Text('Light'), icon: Icon(Icons.light_mode)),
+              ButtonSegment(value: ThemeMode.dark, label: Text('Dark'), icon: Icon(Icons.dark_mode)),
+            ],
+            selected: {settings.themeMode},
+            onSelectionChanged: (selection) => settings.setThemeMode(selection.first),
+          ),
+        ),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text('Accent color', style: TextStyle(fontSize: 13)),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              for (final accent in AccentColor.values)
+                _AccentSwatch(
+                  accent: accent,
+                  selected: accent == settings.accent,
+                  onTap: () => settings.setAccent(accent),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+}
+
+class _AccentSwatch extends StatelessWidget {
+  final AccentColor accent;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _AccentSwatch({required this.accent, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: accent.label,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: onTap,
+        child: Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: accent.seed,
+            shape: BoxShape.circle,
+            border: selected ? Border.all(color: Theme.of(context).colorScheme.onSurface, width: 2) : null,
+          ),
+          child: selected
+              ? Icon(Icons.check, color: ThemeData.estimateBrightnessForColor(accent.seed) == Brightness.dark
+                  ? Colors.white
+                  : Colors.black, size: 18)
+              : null,
+        ),
       ),
     );
   }

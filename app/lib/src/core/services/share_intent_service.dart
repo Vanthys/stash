@@ -16,12 +16,17 @@ class ShareIntentService {
 
   ShareIntentService(this._stash);
 
+  /// `receive_sharing_intent` only has Android/iOS backends — calling it on
+  /// any other platform (Windows here) throws `MissingPluginException`
+  /// trying to listen on its event channel, since nothing ever registered
+  /// one there.
+  bool get _isSupported => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
   /// Call once `StashService.lifecycle == ready` — there's nowhere to put a
   /// shared item before then. Safe to call more than once; a second call is
-  /// a no-op.
+  /// a no-op. Also a no-op on a platform this isn't supported on.
   Future<void> start() async {
-    //TODO: gate this to avoid exceptions explicitly on linux
-    if (_sub != null) return;
+    if (_sub != null || !_isSupported) return;
     _sub = ReceiveSharingIntent.instance.getMediaStream().listen(
       _handle,
       onError: (Object e) => debugPrint('ShareIntentService: media stream error: $e'),
