@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Adaptive-icon background layer color. White, since favicon.svg is
+         drawn on a transparent canvas with no background of its own. -->
+    <color name="ic_launcher_background">#FFFFFF</color>
+</resources>

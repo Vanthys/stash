@@ -14,6 +14,24 @@ struct _MyApplication {
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
+// The app's window/taskbar icon, installed next to the binary at
+// "data/app_icon.png" (see `linux/CMakeLists.txt`'s install rule) — that's
+// where it ends up whether running via `flutter run` or a packaged install,
+// since both produce/use the same CMake-installed "bundle" directory.
+// Resolved via /proc/self/exe rather than a relative-to-cwd path, since the
+// working directory the binary is launched from isn't guaranteed to be its
+// own bundle directory.
+static gchar* find_app_icon_path() {
+  g_autoptr(GError) error = nullptr;
+  g_autofree gchar* exe_path = g_file_read_link("/proc/self/exe", &error);
+  if (exe_path == nullptr) {
+    g_warning("Could not resolve app icon path: %s", error->message);
+    return nullptr;
+  }
+  g_autofree gchar* exe_dir = g_path_get_dirname(exe_path);
+  return g_build_filename(exe_dir, "data", "app_icon.png", nullptr);
+}
+
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
@@ -53,6 +71,15 @@ static void my_application_activate(GApplication* application) {
   }
 
   gtk_window_set_default_size(window, 1280, 720);
+
+  g_autofree gchar* icon_path = find_app_icon_path();
+  if (icon_path != nullptr) {
+    g_autoptr(GError) icon_error = nullptr;
+    if (!gtk_window_set_icon_from_file(window, icon_path, &icon_error)) {
+      g_warning("Could not load app icon from %s: %s", icon_path,
+                icon_error->message);
+    }
+  }
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(

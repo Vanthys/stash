@@ -21,3 +21,8 @@ run:
 # Run the standalone relay server
 run-server:
     cargo run -p stash-server
+
+# Regenerate Windows/Linux/Android app icons from app/assets/favicon.svg
+# (see app/tool/icons/README.md).
+gen-icons:
+    cd app/tool/icons && npm install && npm run generate

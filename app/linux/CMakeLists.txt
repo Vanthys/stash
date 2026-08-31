@@ -125,6 +125,11 @@ endforeach(bundled_library)
 install(FILES "${STASH_BRIDGE_SO}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
+# App icon — loaded at runtime by `my_application.cc` from
+# "<binary dir>/data/app_icon.png" (see its doc comment for why that path).
+install(FILES "runner/resources/app_icon.png" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
+  COMPONENT Runtime)
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"
