@@ -1958,10 +1958,12 @@ name = "stash-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "stash-crypto",
  "stash-schema",
  "stash-storage",
  "tempfile",
  "tokio",
+ "tower",
  "tower-http 0.5.2",
  "tracing",
  "tracing-subscriber",

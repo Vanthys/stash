@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/utils/describe_error.dart';
 import '../../rust/api.dart';
 import '../pairing/pairing_page.dart';
 import 'readvert.dart';
@@ -112,7 +113,7 @@ class _DeviceTile extends StatelessWidget {
         await service.removeMember(member.deviceId);
       } catch (e) {
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to remove device: $e')));
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to remove device: ${describeError(e)}')));
         }
       }
     }

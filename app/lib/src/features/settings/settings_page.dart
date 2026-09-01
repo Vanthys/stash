@@ -239,16 +239,20 @@ class _RelaySection extends StatefulWidget {
 }
 
 class _RelaySectionState extends State<_RelaySection> {
-  final _controller = TextEditingController();
+  final _urlController = TextEditingController();
+  final _passphraseController = TextEditingController();
+  bool _obscurePassphrase = true;
   bool _loaded = false;
 
   @override
   void initState() {
     super.initState();
-    context.read<StashService>().relayUrl().then((url) {
+    final service = context.read<StashService>();
+    Future.wait([service.relayUrl(), service.relayPassphrase()]).then((results) {
       if (mounted) {
         setState(() {
-          _controller.text = url;
+          _urlController.text = results[0] ?? '';
+          _passphraseController.text = results[1] ?? '';
           _loaded = true;
         });
       }
@@ -257,7 +261,8 @@ class _RelaySectionState extends State<_RelaySection> {
 
   @override
   void dispose() {
-    _controller.dispose();
+    _urlController.dispose();
+    _passphraseController.dispose();
     super.dispose();
   }
 
@@ -274,9 +279,28 @@ class _RelaySectionState extends State<_RelaySection> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: TextField(
-            controller: _controller,
+            controller: _urlController,
             enabled: _loaded,
-            decoration: const InputDecoration(labelText: 'Relay URL', border: OutlineInputBorder()),
+            decoration: const InputDecoration(
+              labelText: 'Relay URL (leave blank for purely local use)',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: TextField(
+            controller: _passphraseController,
+            enabled: _loaded,
+            obscureText: _obscurePassphrase,
+            decoration: InputDecoration(
+              labelText: 'Passphrase (leave blank for a public relay)',
+              border: const OutlineInputBorder(),
+              suffixIcon: IconButton(
+                icon: Icon(_obscurePassphrase ? Icons.visibility_off : Icons.visibility),
+                onPressed: () => setState(() => _obscurePassphrase = !_obscurePassphrase),
+              ),
+            ),
           ),
         ),
         Padding(
@@ -285,7 +309,8 @@ class _RelaySectionState extends State<_RelaySection> {
             alignment: Alignment.centerRight,
             child: TextButton(
               onPressed: () async {
-                await service.setRelayUrl(_controller.text.trim());
+                await service.setRelayUrl(_urlController.text.trim());
+                await service.setRelayPassphrase(_passphraseController.text);
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(content: Text('Saved — takes effect next time the app opens')),

@@ -4,6 +4,7 @@ import 'package:mime/mime.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/utils/describe_error.dart';
 
 Future<void> showComposeSheet(BuildContext context) {
   return showModalBottomSheet(context: context, isScrollControlled: true, builder: (_) => const _ComposeSheet());
@@ -63,7 +64,7 @@ class _ComposeSheetState extends State<_ComposeSheet> {
       }
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
-      setState(() => _error = '$e');
+      setState(() => _error = describeError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -100,13 +101,13 @@ class _ComposeSheetState extends State<_ComposeSheet> {
               minLines: 3,
               maxLines: 8,
               autofocus: true,
-              decoration: const InputDecoration(hintText: 'Write a note…', border: OutlineInputBorder()),
+              decoration: const InputDecoration(hintText: 'Write a note...', border: OutlineInputBorder()),
             ),
             _ComposeKind.link => TextField(
               controller: _textController,
               autofocus: true,
               keyboardType: TextInputType.url,
-              decoration: const InputDecoration(hintText: 'https://…', border: OutlineInputBorder()),
+              decoration: const InputDecoration(hintText: 'https://...', border: OutlineInputBorder()),
             ),
             _ComposeKind.file => OutlinedButton.icon(
               onPressed: _pickFile,

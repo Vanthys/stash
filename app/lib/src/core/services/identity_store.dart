@@ -3,6 +3,7 @@
 // storage / the filesystem for this purpose — everything else asks
 // [IdentityStore], never `flutter_secure_storage`/`path_provider` directly.
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -50,6 +51,27 @@ class IdentityStore {
     await _secure.delete(key: _secretKey);
   }
 
+  /// Undoes everything `StashService.startUnpairedStash()` +
+  /// `_identityStore.save`/`saveRelayUrl`/`saveRelayPassphrase` set up —
+  /// identity, storage key, relay config, *and* the on-disk `dataDir`
+  /// (unlike plain `clear()`, which deliberately leaves `dataDir` alone).
+  /// Only ever safe to call on a stash that was never actually paired: for
+  /// anything with real group membership/items, deleting `dataDir` would be
+  /// real, unrecoverable data loss — this exists specifically for
+  /// abandoning a "join a stash" attempt that didn't finish (see
+  /// `PairingPage`'s `joiningFresh` handling), where by construction
+  /// nothing of value has been created yet. This is *not* the general
+  /// "reset local data" feature docs/roadmap.md still lists as unbuilt —
+  /// that one needs to also handle a stash that *does* have real state.
+  Future<void> wipeUnpairedAttempt() async {
+    await clear();
+    await _secure.delete(key: _storageKeyKey);
+    await _secure.delete(key: _relayUrlKey);
+    await _secure.delete(key: _relayPassphraseKey);
+    final dir = Directory(await dataDir());
+    if (await dir.exists()) await dir.delete(recursive: true);
+  }
+
   /// The directory `StashHandle` persists its SQLite/blob store under —
   /// stable across launches, one per app install.
   Future<String> dataDir() async {
@@ -77,11 +99,39 @@ class IdentityStore {
   }
 
   static const _relayUrlKey = 'stash.relay_url';
-  static const defaultRelayUrl = 'https://stash-relay.skumantz.dev'; //TODO: remove this
+  static const _relayPassphraseKey = 'stash.relay_passphrase';
 
-  Future<String> relayUrl() async => await _secure.read(key: _relayUrlKey) ?? defaultRelayUrl;
+  /// `null` means no relay has been configured yet — deliberately no
+  /// hardcoded default (see docs/roadmap.md's "Relay choice" item):
+  /// onboarding requires picking one explicitly, self-hosted or otherwise,
+  /// rather than silently defaulting every install onto one operator.
+  Future<String?> relayUrl() => _secure.read(key: _relayUrlKey);
 
-  Future<void> saveRelayUrl(String url) => _secure.write(key: _relayUrlKey, value: url);
+  /// `null` (or empty) clears the relay entirely, going back to purely
+  /// local use — a legitimate, permanent choice, not just an onboarding
+  /// default (see docs/roadmap.md's "Relay choice" item).
+  Future<void> saveRelayUrl(String? url) {
+    if (url == null || url.isEmpty) {
+      return _secure.delete(key: _relayUrlKey);
+    }
+    return _secure.write(key: _relayUrlKey, value: url);
+  }
+
+  /// The passphrase for a *private* relay (see `StashHandle.createNew`'s
+  /// `relayPassphrase` param) — `null` means the relay is public, no auth
+  /// sent. Stored alongside `relayUrl`, not synced through the group's CRDT
+  /// log; see docs/roadmap.md for why (avoids the flat-trust redirection
+  /// issue any synced relay config would inherit from membership/epoch
+  /// rotation).
+  Future<String?> relayPassphrase() => _secure.read(key: _relayPassphraseKey);
+
+  /// `null` (or empty) clears the passphrase, making the relay public again.
+  Future<void> saveRelayPassphrase(String? passphrase) {
+    if (passphrase == null || passphrase.isEmpty) {
+      return _secure.delete(key: _relayPassphraseKey);
+    }
+    return _secure.write(key: _relayPassphraseKey, value: passphrase);
+  }
 
   // Device nicknames are purely local labels this device applies to other
   // members for its own display — never replicated, so plain (non-secure)

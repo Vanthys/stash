@@ -51,12 +51,12 @@ class ItemStatusChip extends StatelessWidget {
 
     if (synced || onRetry == null) {
       return Tooltip(
-        message: synced ? 'Sent to the group (direct or via relay)' : "Not sent yet — only on this device so far",
+        message: synced ? 'Sent to the group (direct or via relay)' : "Not sent yet - only on this device so far",
         child: chip,
       );
     }
     return Tooltip(
-      message: "Not sent yet — tap to retry",
+      message: "Not sent yet - tap to retry",
       child: InkWell(borderRadius: BorderRadius.circular(16), onTap: onRetry, child: chip),
     );
   }

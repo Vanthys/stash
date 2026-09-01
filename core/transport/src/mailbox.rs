@@ -50,6 +50,16 @@ pub enum TransportError {
     /// distinct from a slow-but-progressing one, which this never fires
     /// for. See `STALL_TIMEOUT`'s doc comment for why this exists.
     Stalled,
+    /// This `MailboxClient` was built `disabled` (a device set up for
+    /// purely local use, with no relay chosen — see docs/roadmap.md's
+    /// "Relay choice" item) — every method fails immediately with this
+    /// rather than attempting network I/O against an absent URL. Callers
+    /// throughout `stash-engine`/`stash-bridge` already treat sync failures
+    /// as best-effort (logged and swallowed, or surfaced as a plain error
+    /// message), so this needs no special-casing at any call site — a
+    /// disabled client just always "fails" the same way an unreachable one
+    /// would, immediately and without a network round-trip.
+    NoRelayConfigured,
 }
 
 impl std::fmt::Display for TransportError {
@@ -72,7 +82,10 @@ impl std::fmt::Display for TransportError {
             TransportError::Server(status) => write!(f, "relay returned status {status}"),
             TransportError::Malformed => write!(f, "malformed response body"),
             TransportError::Stalled => {
-                write!(f, "transfer stalled — no data moved for {}s", STALL_TIMEOUT.as_secs())
+                write!(f, "transfer stalled: no data moved for {}s", STALL_TIMEOUT.as_secs())
+            }
+            TransportError::NoRelayConfigured => {
+                write!(f, "no relay is configured for this device")
             }
         }
     }
@@ -91,14 +104,47 @@ impl From<reqwest::Error> for TransportError {
 /// on-demand broadcasts) doesn't duplicate any connection pool.
 #[derive(Clone)]
 pub struct MailboxClient {
-    base_url: String,
+    /// `None` for a device set up with no relay at all (purely local use —
+    /// see `disabled`). Every method that would otherwise build a URL from
+    /// this bails out via `base_url_or_disabled` instead.
+    base_url: Option<String>,
     http: reqwest::Client,
+    /// `Some` for a private relay — sent as `Authorization: Bearer
+    /// <hex>` on every request. See `with_auth`.
+    auth_token: Option<[u8; 32]>,
 }
 
 impl MailboxClient {
     pub fn new(base_url: impl Into<String>) -> Self {
+        Self::with_auth(base_url, None)
+    }
+
+    /// Same as `new`, but every request carries `Authorization: Bearer
+    /// <hex(auth_token)>` — for a relay whose operator configured
+    /// `STASH_RELAY_ACCESS_TOKENS` (see `stash-server`). `auth_token` is
+    /// typically `stash_crypto::derive_relay_token(passphrase)`'s output,
+    /// computed once by the caller and passed in already-derived — this
+    /// client has no opinion on where it came from, only that it's sent.
+    /// `None` behaves exactly like `new` (no header sent — today's open,
+    /// public-relay behavior).
+    pub fn with_auth(base_url: impl Into<String>, auth_token: Option<[u8; 32]>) -> Self {
+        Self::build(Some(base_url.into()), auth_token)
+    }
+
+    /// A client for a device with no relay configured at all — every
+    /// method fails immediately with `TransportError::NoRelayConfigured`,
+    /// no network attempted. For purely local, single-device use, or a
+    /// group that hasn't (yet) chosen a relay — see docs/roadmap.md's
+    /// "Relay choice" item. Still cheap to construct/clone like any other
+    /// `MailboxClient`, so callers never need to special-case "do I even
+    /// have a client" — they always have one, it's just inert.
+    pub fn disabled() -> Self {
+        Self::build(None, None)
+    }
+
+    fn build(base_url: Option<String>, auth_token: Option<[u8; 32]>) -> Self {
         Self {
-            base_url: base_url.into(),
+            base_url,
             http: reqwest::Client::builder()
                 // Bounds only the connect/TLS-handshake phase, not a whole
                 // request's duration — a relay that's genuinely unreachable
@@ -109,6 +155,26 @@ impl MailboxClient {
                 .connect_timeout(Duration::from_secs(15))
                 .build()
                 .expect("reqwest client builder with only a connect timeout never fails"),
+            auth_token,
+        }
+    }
+
+    /// `Ok(&base_url)` normally; `Err(NoRelayConfigured)` for a `disabled`
+    /// client — every method below starts with this instead of touching
+    /// `self.base_url` directly, so there's exactly one place a "no relay"
+    /// device can slip through and accidentally attempt real network I/O.
+    fn base_url_or_disabled(&self) -> Result<&str, TransportError> {
+        self.base_url.as_deref().ok_or(TransportError::NoRelayConfigured)
+    }
+
+    /// Attaches `Authorization: Bearer <hex(auth_token)>` if this client was
+    /// built `with_auth`; a plain pass-through otherwise. Every request
+    /// builder below routes through this instead of calling `.send()`
+    /// directly, so there's exactly one place that can forget it.
+    fn authorize(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.auth_token {
+            Some(token) => builder.bearer_auth(hex::encode(token)),
+            None => builder,
         }
     }
 
@@ -130,6 +196,7 @@ impl MailboxClient {
         ciphertext: Vec<u8>,
         on_progress: impl Fn(u64, u64) + Send + Sync + 'static,
     ) -> Result<[u8; 32], TransportError> {
+        let base_url = self.base_url_or_disabled()?;
         let total = ciphertext.len() as u64;
         let sent = Arc::new(AtomicU64::new(0));
         // Ticks every time a chunk actually goes out — `stall_watchdog`
@@ -154,8 +221,7 @@ impl MailboxClient {
             }
         });
         let request = self
-            .http
-            .post(format!("{}/blob", self.base_url))
+            .authorize(self.http.post(format!("{base_url}/blob")))
             .body(reqwest::Body::wrap_stream(stream))
             .send();
         let resp = tokio::select! {
@@ -188,8 +254,8 @@ impl MailboxClient {
         blob_id: &[u8; 32],
         on_progress: impl Fn(u64, u64) + Send + Sync + 'static,
     ) -> Result<Option<Vec<u8>>, TransportError> {
-        let url = format!("{}/blob/{}", self.base_url, hex::encode(blob_id));
-        let resp = self.http.get(url).send().await?;
+        let url = format!("{}/blob/{}", self.base_url_or_disabled()?, hex::encode(blob_id));
+        let resp = self.authorize(self.http.get(url)).send().await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -218,8 +284,8 @@ impl MailboxClient {
     /// `BLOB_ACK`: confirms delivery, letting the relay purge the payload
     /// immediately instead of waiting for TTL expiry.
     pub async fn ack_blob(&self, blob_id: &[u8; 32]) -> Result<(), TransportError> {
-        let url = format!("{}/blob/{}/ack", self.base_url, hex::encode(blob_id));
-        let resp = self.http.post(url).send().await?;
+        let url = format!("{}/blob/{}/ack", self.base_url_or_disabled()?, hex::encode(blob_id));
+        let resp = self.authorize(self.http.post(url)).send().await?;
         if !resp.status().is_success() {
             return Err(TransportError::Server(resp.status().as_u16()));
         }
@@ -229,8 +295,8 @@ impl MailboxClient {
     /// `LOG_PUSH`: enqueues one opaque payload (in the real protocol, a
     /// serialized+encrypted `WireEnvelope`) into `token`'s mailbox.
     pub async fn push(&self, token: &MailboxToken, payload: Vec<u8>) -> Result<(), TransportError> {
-        let url = format!("{}/mailbox/{}", self.base_url, hex::encode(token));
-        let resp = self.http.post(url).body(payload).send().await?;
+        let url = format!("{}/mailbox/{}", self.base_url_or_disabled()?, hex::encode(token));
+        let resp = self.authorize(self.http.post(url)).body(payload).send().await?;
         if !resp.status().is_success() {
             return Err(TransportError::Server(resp.status().as_u16()));
         }
@@ -241,8 +307,8 @@ impl MailboxClient {
     /// first. Draining is destructive server-side — there's no separate ack
     /// step for mailbox messages (unlike blobs).
     pub async fn pull(&self, token: &MailboxToken) -> Result<Vec<Vec<u8>>, TransportError> {
-        let url = format!("{}/mailbox/{}", self.base_url, hex::encode(token));
-        let resp = self.http.get(url).send().await?;
+        let url = format!("{}/mailbox/{}", self.base_url_or_disabled()?, hex::encode(token));
+        let resp = self.authorize(self.http.get(url)).send().await?;
         if !resp.status().is_success() {
             return Err(TransportError::Server(resp.status().as_u16()));
         }
@@ -275,6 +341,24 @@ mod tests {
     async fn spawn_test_relay() -> (String, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let state = stash_server::AppState::open(dir.path()).unwrap();
+        let router = stash_server::build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        (format!("http://{addr}"), dir)
+    }
+
+    /// Same as `spawn_test_relay`, but only `accepted` authenticates. Uses a
+    /// raw byte token rather than `stash_crypto::derive_relay_token` — this
+    /// module only needs to prove `with_auth` sends *some* correctly-shaped
+    /// `Authorization` header, not re-derive a real passphrase (that
+    /// end-to-end proof lives in `bridge/src/api_tests.rs`, the one place
+    /// that pays the real KDF's cost).
+    async fn spawn_test_relay_private(accepted: [u8; 32]) -> (String, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = stash_server::AppState::open_private(dir.path(), Some(std::collections::HashSet::from([accepted]))).unwrap();
         let router = stash_server::build_router(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -385,5 +469,59 @@ mod tests {
         assert_eq!(fetched, payload);
         let download_progress = download_progress.lock().unwrap().clone();
         assert_eq!(download_progress.last().unwrap(), &(total, total));
+    }
+
+    #[tokio::test]
+    async fn plain_new_sends_no_authorization_header_and_a_private_relay_rejects_it() {
+        let (base_url, _dir) = spawn_test_relay_private([1u8; 32]).await;
+        let client = MailboxClient::new(base_url); // no auth configured
+
+        let result = client.push(&[7u8; 32], b"hello".to_vec()).await;
+        assert!(matches!(result, Err(TransportError::Server(401))));
+    }
+
+    #[tokio::test]
+    async fn with_auth_and_the_right_token_authenticates() {
+        let (base_url, _dir) = spawn_test_relay_private([1u8; 32]).await;
+        let client = MailboxClient::with_auth(base_url, Some([1u8; 32]));
+
+        client.push(&[7u8; 32], b"hello".to_vec()).await.unwrap();
+        assert_eq!(client.pull(&[7u8; 32]).await.unwrap(), vec![b"hello".to_vec()]);
+    }
+
+    #[tokio::test]
+    async fn with_auth_and_the_wrong_token_is_rejected() {
+        let (base_url, _dir) = spawn_test_relay_private([1u8; 32]).await;
+        let client = MailboxClient::with_auth(base_url, Some([2u8; 32]));
+
+        let result = client.push(&[7u8; 32], b"hello".to_vec()).await;
+        assert!(matches!(result, Err(TransportError::Server(401))));
+    }
+
+    /// `with_auth(_, None)` must behave exactly like `new` — every other
+    /// test above already proves `new` works against a public relay; this
+    /// pins down that the two constructors aren't secretly different.
+    #[tokio::test]
+    async fn with_auth_none_behaves_like_new_against_a_public_relay() {
+        let (base_url, _dir) = spawn_test_relay().await;
+        let client = MailboxClient::with_auth(base_url, None);
+
+        client.push(&[7u8; 32], b"hello".to_vec()).await.unwrap();
+        assert_eq!(client.pull(&[7u8; 32]).await.unwrap(), vec![b"hello".to_vec()]);
+    }
+
+    /// `disabled` must fail every method immediately with
+    /// `NoRelayConfigured` — no network attempt at all (nothing is bound
+    /// or spawned in this test, so there's nothing for a real request to
+    /// even reach; a hang here would mean it tried anyway).
+    #[tokio::test]
+    async fn disabled_fails_every_method_with_no_relay_configured() {
+        let client = MailboxClient::disabled();
+
+        assert!(matches!(client.push(&[7u8; 32], b"hello".to_vec()).await, Err(TransportError::NoRelayConfigured)));
+        assert!(matches!(client.pull(&[7u8; 32]).await, Err(TransportError::NoRelayConfigured)));
+        assert!(matches!(client.put_blob(b"ciphertext".to_vec()).await, Err(TransportError::NoRelayConfigured)));
+        assert!(matches!(client.get_blob(&[0u8; 32]).await, Err(TransportError::NoRelayConfigured)));
+        assert!(matches!(client.ack_blob(&[0u8; 32]).await, Err(TransportError::NoRelayConfigured)));
     }
 }

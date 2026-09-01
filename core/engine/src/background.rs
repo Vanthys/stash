@@ -16,9 +16,9 @@ use std::time::Duration;
 use tokio::sync::{broadcast, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
-use stash_transport::{DirectListener, MailboxClient};
+use stash_transport::{DirectListener, MailboxClient, TransportError};
 
-use crate::sync::{self, SyncSummary};
+use crate::sync::{self, SyncError, SyncSummary};
 use crate::Engine;
 
 fn now_ms() -> u64 {
@@ -75,12 +75,18 @@ impl BackgroundSync {
                         Ok(summary) => {
                             let _ = ticks.send(SyncTick::MailboxPolled(summary));
                         }
+                        // Expected steady state for a device with no relay
+                        // configured (see `MailboxClient::disabled`) — this
+                        // loop ticks forever, so logging it every interval
+                        // would just be noise, not a real recurring failure.
+                        Err(SyncError::Transport(TransportError::NoRelayConfigured)) => {}
                         Err(e) => eprintln!("stash-engine: mailbox poll failed: {e}"),
                     }
                     match sync::pull_and_apply_control(&mut guard, &mailbox_client, now).await {
                         Ok(summary) => {
                             let _ = ticks.send(SyncTick::ControlPolled(summary));
                         }
+                        Err(SyncError::Transport(TransportError::NoRelayConfigured)) => {}
                         Err(e) => eprintln!("stash-engine: control-channel poll failed: {e}"),
                     }
                 }
@@ -262,5 +268,23 @@ mod tests {
         let outcome = timeout(Duration::from_millis(200), ticks.recv()).await;
         let stopped = !matches!(outcome, Ok(Ok(_)));
         assert!(stopped, "expected no further ticks after dropping BackgroundSync");
+    }
+
+    /// A device with no relay configured (`MailboxClient::disabled`) must
+    /// keep polling forever without ever producing a tick or panicking —
+    /// `NoRelayConfigured` is an expected steady state (see the poll loop's
+    /// own match arm), not a failure worth surfacing every interval.
+    #[tokio::test]
+    async fn background_sync_with_no_relay_configured_never_ticks_but_keeps_running() {
+        let b = Engine::new_genesis(DeviceIdentity::generate());
+        let b = Arc::new(AsyncMutex::new(b));
+
+        let background = BackgroundSync::spawn(Arc::clone(&b), MailboxClient::disabled(), None, Duration::from_millis(10));
+        let mut ticks = background.subscribe();
+
+        // Give it several poll intervals to prove it's genuinely looping,
+        // not just idle — then confirm nothing ever came through.
+        let outcome = timeout(Duration::from_millis(100), ticks.recv()).await;
+        assert!(outcome.is_err(), "no relay configured should never produce a MailboxPolled/ControlPolled tick");
     }
 }

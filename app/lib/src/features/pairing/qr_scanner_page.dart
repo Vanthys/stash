@@ -41,7 +41,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
     } catch (_) {
       // Not a pairing QR (or a stray/unrelated one) — keep scanning rather
       // than bailing out on the first bad frame.
-      if (mounted) setState(() => _decodeError = "That QR code doesn't look like a pairing code — try again.");
+      if (mounted) setState(() => _decodeError = "That QR code doesn't look like a pairing code. Please try again.");
     }
   }
 

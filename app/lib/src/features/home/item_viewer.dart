@@ -16,6 +16,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/utils/describe_error.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
 import '../../rust/api.dart';
@@ -73,10 +74,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
 
   String get _text => utf8.decode(widget.item.inlinePayload, allowMalformed: true);
 
-  /// `ApiError`'s generated Dart class has no `toString()` override, so an
-  /// unguarded `'$error'` renders as the useless `Instance of 'ApiError'` —
-  /// pull the real message out explicitly instead.
-  String _errorMessage(Object? error) => error is ApiError ? error.message : 'Unavailable: $error';
+  String _errorMessage(Object? error) => error == null ? 'Unavailable' : 'Unavailable: ${describeError(error)}';
 
   Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: _text));

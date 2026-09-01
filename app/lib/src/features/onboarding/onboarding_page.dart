@@ -2,10 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/utils/describe_error.dart';
+import '../../core/utils/looks_like_url.dart';
 import '../pairing/pairing_page.dart';
 
-/// First-launch screen: either start a brand-new, single-device stash, or
-/// start unpaired and join an existing one via [PairingPage].
+/// First-launch screen: optionally pick a relay — no default (see
+/// docs/roadmap.md's "Relay choice" item), and no *requirement* either,
+/// since a relay-less stash is a legitimate choice for purely local,
+/// single-device use — then either start a brand-new, single-device stash
+/// or start unpaired and join an existing one via [PairingPage].
 class OnboardingPage extends StatefulWidget {
   const OnboardingPage({super.key});
 
@@ -14,7 +19,34 @@ class OnboardingPage extends StatefulWidget {
 }
 
 class _OnboardingPageState extends State<OnboardingPage> {
+  // Development convenience only — see the "Development shortcut" section
+  // below. Not a silent default (docs/roadmap.md's "Relay choice" item is
+  // still honored: nothing is prefilled unless explicitly requested), just
+  // a faster way to point this build at a known test relay while working
+  // on the app itself.
+  static const _devDefaultRelayUrl = 'https://stash-relay.skumantz.dev';
+
+  final _relayUrlController = TextEditingController();
+  final _relayPassphraseController = TextEditingController();
+  bool _obscurePassphrase = true;
+  bool _devShortcutExpanded = false;
   bool _busy = false;
+
+  void _useDevDefaultRelay() => setState(() => _relayUrlController.text = _devDefaultRelayUrl);
+
+  /// Blank is valid (means "no relay") — only a non-empty value that
+  /// doesn't parse as a URL blocks continuing.
+  bool get _relayUrlIsValid {
+    final text = _relayUrlController.text.trim();
+    return text.isEmpty || looksLikeUrl(text);
+  }
+
+  @override
+  void dispose() {
+    _relayUrlController.dispose();
+    _relayPassphraseController.dispose();
+    super.dispose();
+  }
 
   Future<void> _run(Future<void> Function() action) async {
     setState(() => _busy = true);
@@ -22,7 +54,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
       await action();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(describeError(e))));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -32,11 +64,15 @@ class _OnboardingPageState extends State<OnboardingPage> {
   @override
   Widget build(BuildContext context) {
     final service = context.read<StashService>();
+    final relayUrlText = _relayUrlController.text.trim();
+    final relayUrl = relayUrlText.isEmpty ? null : relayUrlText;
+    final relayPassphrase = _relayPassphraseController.text.isEmpty ? null : _relayPassphraseController.text;
+
     return Scaffold(
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 420),
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -49,27 +85,125 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   'A private, end-to-end encrypted stash synced across your own devices.',
                   textAlign: TextAlign.center,
                 ),
+                if (service.bootstrapError != null) ...[
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.errorContainer,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      "Couldn't open your existing stash on this device: "
+                      '(${service.bootstrapError}).',
+                      style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer, fontSize: 12),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 32),
                 if (_busy)
                   const CircularProgressIndicator()
                 else ...[
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('Relay (optional)', style: Theme.of(context).textTheme.titleSmall),
+                  ),
+                  const SizedBox(height: 4),
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Leave blank to use Stash locally on this device only. Relay is currently needed for core functionality.',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _relayUrlController,
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(
+                      labelText: 'Relay URL',
+                      hintText: 'https://relay.example.com',
+                      border: OutlineInputBorder(),
+                    ),
+                    keyboardType: TextInputType.url,
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _relayPassphraseController,
+                    obscureText: _obscurePassphrase,
+                    decoration: InputDecoration(
+                      labelText: 'Passphrase (leave blank for a public relay)',
+                      border: const OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        icon: Icon(_obscurePassphrase ? Icons.visibility_off : Icons.visibility),
+                        onPressed: () => setState(() => _obscurePassphrase = !_obscurePassphrase),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
                   FilledButton.icon(
-                    onPressed: () => _run(service.createNewStash),
+                    onPressed: !_relayUrlIsValid
+                        ? null
+                        : () => _run(
+                            () => service.createNewStash(relayUrl: relayUrl, relayPassphrase: relayPassphrase),
+                          ),
                     icon: const Icon(Icons.add_circle_outline),
                     label: const Text('Start a new stash'),
                   ),
                   const SizedBox(height: 12),
                   OutlinedButton.icon(
-                    onPressed: () => _run(() async {
-                      await service.startUnpairedStash();
-                      if (!mounted) return;
-                      Navigator.of(
-                        context,
-                      ).pushReplacement(MaterialPageRoute(builder: (_) => const PairingPage(joiningFresh: true)));
-                    }),
+                    onPressed: !_relayUrlIsValid
+                        ? null
+                        : () => _run(() async {
+                            await service.startUnpairedStash(relayUrl: relayUrl, relayPassphrase: relayPassphrase);
+                            if (!mounted) return;
+                            Navigator.of(
+                              context,
+                            ).pushReplacement(MaterialPageRoute(builder: (_) => const PairingPage(joiningFresh: true)));
+                          }),
                     icon: const Icon(Icons.qr_code_scanner),
                     label: const Text('Join an existing stash'),
                   ),
+                  const SizedBox(height: 20),
+                  Center(
+                    child: TextButton(
+                      style: TextButton.styleFrom(
+                        minimumSize: Size.zero,
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                        visualDensity: VisualDensity.compact,
+                        foregroundColor: Theme.of(context).colorScheme.outline,
+                      ),
+                      onPressed: () => setState(() => _devShortcutExpanded = !_devShortcutExpanded),
+                      child: Text(_devShortcutExpanded ? 'Hide' : 'Development shortcut', style: const TextStyle(fontSize: 11)),
+                    ),
+                  ),
+                  if (_devShortcutExpanded) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'For development use only. Prefills a shared test relay '
+                      '($_devDefaultRelayUrl) run by the app developer — no uptime '
+                      'guarantee, data may be reset without notice, and this is not a '
+                      'substitute for self-hosting or using a relay you actually trust '
+                      'for real use. Only end-to-end encrypted, opaque data ever reaches '
+                      'it (see docs/technical.md), but by using it you agree not to abuse '
+                      'it (no illegal content, no excessive load) and accept it is '
+                      'provided as-is with no support.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 10, color: Theme.of(context).colorScheme.outline),
+                    ),
+                    const SizedBox(height: 4),
+                    Center(
+                      child: TextButton(
+                        style: TextButton.styleFrom(
+                          minimumSize: Size.zero,
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: _useDevDefaultRelay,
+                        child: const Text('Use default relay server', style: TextStyle(fontSize: 11)),
+                      ),
+                    ),
+                  ],
                 ],
               ],
             ),

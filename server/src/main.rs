@@ -6,8 +6,31 @@ use std::time::Duration;
 use stash_server::AppState;
 use tracing::{error, info};
 
+/// `stash-server derive-token <passphrase>`: prints the hex token
+/// `STASH_RELAY_ACCESS_TOKENS` expects for that passphrase, then exits —
+/// doesn't start the relay. The relay itself never sees or handles a
+/// passphrase, only this already-derived value (see `main`'s doc comment
+/// on `STASH_RELAY_ACCESS_TOKENS`); this is the operator-facing way to get
+/// one without writing Rust, since `stash_crypto::derive_relay_token` isn't
+/// exposed anywhere else a non-Rust-toolchain operator could reach it.
+fn maybe_derive_token() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) != Some("derive-token") {
+        return;
+    }
+    let Some(passphrase) = args.get(2) else {
+        eprintln!("usage: stash-server derive-token <passphrase>");
+        std::process::exit(2);
+    };
+    let token = stash_crypto::derive_relay_token(passphrase.as_bytes());
+    println!("{}", stash_schema::hex::encode(&token));
+    std::process::exit(0);
+}
+
 #[tokio::main]
 async fn main() {
+    maybe_derive_token();
+
     // `RUST_LOG` controls verbosity (e.g. `RUST_LOG=debug`); defaults to
     // `info` so a plain `docker logs` shows requests/errors without any
     // extra config.
@@ -18,7 +41,32 @@ async fn main() {
     let bind_addr = std::env::var("STASH_RELAY_BIND").unwrap_or_else(|_| "127.0.0.1:7420".to_string());
     let blob_dir = std::env::var("STASH_RELAY_DATA_DIR").unwrap_or_else(|_| "./relay-data".to_string());
 
-    let state = AppState::open(&blob_dir).unwrap_or_else(|e| {
+    // Comma-separated hex-encoded tokens this relay accepts (see
+    // `AppState::open_private`) — unset/empty means public, no auth
+    // enforced (today's default behavior). Each entry is typically
+    // `stash_crypto::derive_relay_token(passphrase)`'s output; the relay
+    // itself never sees or handles the passphrase, only this derived value.
+    let access_tokens = match std::env::var("STASH_RELAY_ACCESS_TOKENS") {
+        Ok(raw) if !raw.trim().is_empty() => {
+            let tokens: Option<std::collections::HashSet<[u8; 32]>> = raw
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|hex_token| stash_schema::hex::decode(hex_token)?.try_into().ok())
+                .collect();
+            Some(tokens.unwrap_or_else(|| {
+                panic!(
+                    "STASH_RELAY_ACCESS_TOKENS: every entry must be 64 hex characters (32 bytes) - got {raw:?}"
+                )
+            }))
+        }
+        _ => None,
+    };
+    if access_tokens.is_some() {
+        info!("stash-server: private relay - access token(s) configured");
+    }
+
+    let state = AppState::open_private(&blob_dir, access_tokens).unwrap_or_else(|e| {
         error!(blob_dir, error = %e, "failed to open blob relay data directory");
         panic!("failed to open blob relay data directory {blob_dir}: {e}");
     });

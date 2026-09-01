@@ -117,8 +117,10 @@ dependencies:
   flutter_markdown_plus: ^1.0.12
   # Drag-and-drop file upload on Windows/Linux/macOS — the desktop
   # counterpart to the compose sheet's file picker and mobile's share-intent
-  # target. No Android/iOS/web backend (dropping a file onto a window isn't
-  # a touchscreen concept), gated accordingly in `home_page.dart`.
+  # target. Never used on Android/iOS (dropping a file onto a window isn't a
+  # touchscreen concept — gated accordingly in `home_page.dart`'s
+  # `_supportsDrop`) — see the `dependency_overrides` below for why this
+  # also isn't *built* for Android.
   desktop_drop: ^0.8.3
 
 dev_dependencies:
@@ -178,3 +180,11 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+# See third_party/README.md — desktop_drop is overridden to a local, vendored
+# copy with its `android` platform entry removed, so it's never built for
+# Android at all (not just unused there). Retire this once upstream's
+# android/build.gradle is compatible with this project's AGP 9 setup again.
+dependency_overrides:
+  desktop_drop:
+    path: third_party/desktop_drop

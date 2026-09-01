@@ -231,11 +231,28 @@ pub struct StashHandle {
 }
 
 impl StashHandle {
-    fn from_engine(engine: Engine, relay_url: String) -> Self {
+    /// `relay_url: None` means this device has no relay at all — purely
+    /// local use, or a group that hasn't chosen one yet (see
+    /// docs/roadmap.md's "Relay choice" item). `mailbox_client` still
+    /// always exists (see `MailboxClient::disabled`); every sync path
+    /// already treats a sync failure as best-effort, so nothing here needs
+    /// to special-case "no relay" beyond picking which constructor to call.
+    fn from_engine(engine: Engine, relay_url: Option<String>, relay_passphrase: Option<String>) -> Self {
         let (events, _) = broadcast::channel(256);
+        // Empty string counts the same as `None` — a passphrase field left
+        // blank in the app's relay-setup UI shouldn't derive a (weak, empty)
+        // token and silently start sending real auth headers to a relay
+        // that was never meant to require any.
+        let auth_token = relay_passphrase
+            .filter(|p| !p.is_empty())
+            .map(|p| stash_crypto::derive_relay_token(p.as_bytes()));
+        let mailbox_client = match relay_url {
+            Some(url) => MailboxClient::with_auth(url, auth_token),
+            None => MailboxClient::disabled(),
+        };
         Self {
             engine: Arc::new(AsyncMutex::new(engine)),
-            mailbox_client: MailboxClient::new(relay_url),
+            mailbox_client,
             events,
             background: AsyncMutex::new(None),
             pending_sync: StdMutex::new(HashSet::new()),
@@ -281,51 +298,65 @@ impl StashHandle {
     /// and persisted wherever it already keeps other local secrets (the
     /// platform keychain, same as `ed25519_seed`/`x25519_secret`); see
     /// `stash_storage`'s crate doc and ROADMAP.md's "desktop-only local
-    /// encryption at rest".
+    /// encryption at rest". `relay_url: None` means this device has no
+    /// relay at all — fine for purely local, single-device use; pairing a
+    /// second device without ever configuring one on either side means
+    /// there's currently no way for them to sync (see docs/roadmap.md's
+    /// "Relay choice" and "Direct sync" items — LAN-direct isn't wired into
+    /// the app yet). `relay_passphrase` is optional and only for a
+    /// *private* relay (see `docs/roadmap.md`'s "Relay choice" item) —
+    /// `None`/empty means today's public/open-relay behavior, unchanged.
     pub async fn create_new(
         ed25519_seed: Vec<u8>,
         x25519_secret: Vec<u8>,
         data_dir: String,
         storage_key: Vec<u8>,
-        relay_url: String,
+        relay_url: Option<String>,
+        relay_passphrase: Option<String>,
     ) -> Result<Self, ApiError> {
         let identity = build_identity(ed25519_seed, x25519_secret)?;
         let storage_key = build_storage_key(storage_key)?;
         let engine = Engine::new_genesis_with_storage(identity, Path::new(&data_dir), storage_key).map_err(err)?;
-        Ok(Self::from_engine(engine, relay_url))
+        Ok(Self::from_engine(engine, relay_url, relay_passphrase))
     }
 
     /// Starts a fresh device that hasn't joined any group yet — pair it
     /// into an existing one with `pairing_request_bytes`/`pairing_apply_response`.
-    /// See `create_new` for what `storage_key` is.
+    /// See `create_new` for what `storage_key`/`relay_passphrase` are.
     pub async fn start_unpaired(
         ed25519_seed: Vec<u8>,
         x25519_secret: Vec<u8>,
         data_dir: String,
         storage_key: Vec<u8>,
-        relay_url: String,
+        relay_url: Option<String>,
+        relay_passphrase: Option<String>,
     ) -> Result<Self, ApiError> {
         let identity = build_identity(ed25519_seed, x25519_secret)?;
         let storage_key = build_storage_key(storage_key)?;
         let engine = Engine::new_unpaired_with_storage(identity, Path::new(&data_dir), storage_key).map_err(err)?;
-        Ok(Self::from_engine(engine, relay_url))
+        Ok(Self::from_engine(engine, relay_url, relay_passphrase))
     }
 
     /// Resumes a previously-created stash from `data_dir`. `storage_key`
     /// must be the same key that `data_dir` was originally created with —
     /// see `create_new`; a wrong key surfaces as an `ApiError`, not silently
-    /// wrong data.
+    /// wrong data. `relay_passphrase` must match whatever the relay this
+    /// stash uses was (or wasn't) configured with — a wrong/missing
+    /// passphrase against a private relay surfaces as ordinary sync
+    /// failures (401s), not a dedicated error, since this constructor
+    /// doesn't contact the relay itself.
     pub async fn open(
         ed25519_seed: Vec<u8>,
         x25519_secret: Vec<u8>,
         data_dir: String,
         storage_key: Vec<u8>,
-        relay_url: String,
+        relay_url: Option<String>,
+        relay_passphrase: Option<String>,
     ) -> Result<Self, ApiError> {
         let identity = build_identity(ed25519_seed, x25519_secret)?;
         let storage_key = build_storage_key(storage_key)?;
         let engine = Engine::open(identity, Path::new(&data_dir), storage_key).map_err(err)?;
-        Ok(Self::from_engine(engine, relay_url))
+        Ok(Self::from_engine(engine, relay_url, relay_passphrase))
     }
 
     // --- Pairing ----------------------------------------------------------
@@ -655,7 +686,7 @@ impl StashHandle {
                     .await
                     .map_err(err)?
                     .ok_or_else(|| {
-                        err("attachment not found on the relay either — it may have expired or never finished uploading")
+                        err("attachment not found on the relay either, it may have expired or never finished uploading")
                     })?;
                 engine.store_attachment_ciphertext(&ciphertext).map_err(err)?;
                 engine.get_attachment_plaintext(&item_id).map_err(err)

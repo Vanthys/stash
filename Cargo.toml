@@ -1,6 +1,3 @@
-# Virtual workspace manifest — no root package, only members.
-# core/* are pure domain libs; bridge/ and server/ are boundary/adapter crates
-# (see layout.md for the rationale behind the split).
 [workspace]
 resolver = "2"
 members = [

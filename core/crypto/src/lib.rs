@@ -235,6 +235,72 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
+/// Iteration count for `derive_relay_token` — in line with OWASP's 2023
+/// guidance for PBKDF2-HMAC-SHA256 (600k). This runs once per relay
+/// connection setup (the caller caches the result, e.g.
+/// `MailboxClient::with_auth`), not per request, so the ~hundred-ms cost is
+/// a deliberate one-time tax, not overhead on the hot path.
+const RELAY_TOKEN_PBKDF2_ROUNDS: u32 = 600_000;
+
+/// Fixed domain-separation salt, not a per-user random one: there's no
+/// shared password database here to protect against a cross-user rainbow
+/// table (a private relay's operator holds exactly one accepted token, not
+/// a table of many users' hashes) — this only needs to stop a precomputed
+/// table built against plain PBKDF2-HMAC-SHA256 in general from being
+/// reusable against Stash specifically, the same reasoning behind every
+/// other fixed `"stash-..."` label used for domain separation elsewhere in
+/// this crate (`hkdf_derive`'s callers, `wrap_secret` vs `wrap_bytes`).
+const RELAY_TOKEN_SALT: &[u8] = b"stash-relay-token-v1";
+
+/// Derives a private relay's bearer-auth token from a human-chosen
+/// passphrase. Deliberately symmetric and stateless: the relay operator
+/// runs this same derivation once (however they generate their config —
+/// see `server/DEPLOY.md`) and configures the *output* as an accepted
+/// token; a connecting device runs it again from the passphrase a person
+/// typed in. Neither side ever transmits or stores the passphrase itself —
+/// only its derived output ever crosses the wire (as the `Authorization`
+/// bearer value) or touches a config file. See technical.md section 2/9
+/// for why this and `mailbox_token` deliberately use different
+/// constructions (HMAC there, keyed by a group's rotating `mailbox_key`, vs
+/// PBKDF2 here, stretching a low-entropy human passphrase against offline
+/// brute force — different threat, different primitive).
+pub fn derive_relay_token(passphrase: &[u8]) -> [u8; 32] {
+    pbkdf2_hmac_sha256_single_block(passphrase, RELAY_TOKEN_SALT, RELAY_TOKEN_PBKDF2_ROUNDS)
+}
+
+/// Single-block PBKDF2-HMAC-SHA256 (RFC 8018 section 5.2): valid whenever
+/// the requested output is no longer than the underlying HMAC's output (32
+/// bytes here, exactly SHA-256's), which is the only case `derive_relay_token`
+/// needs — implemented directly against the `hmac`/`sha2` this crate already
+/// depends on rather than pulling in the `pbkdf2` crate, which as of writing
+/// depends on an older `digest`/`hmac` major version than `hmac_sha256`/
+/// `hkdf_derive` above already use. `rounds` is a parameter (rather than
+/// baking `RELAY_TOKEN_PBKDF2_ROUNDS` in directly) purely so tests can check
+/// correctness/determinism at a cheap round count without paying the real
+/// ~hundred-ms production cost on every `cargo test` — `derive_relay_token`
+/// itself always calls this with the real constant.
+fn pbkdf2_hmac_sha256_single_block(passphrase: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
+    let hmac_with = |data: &[u8]| -> [u8; 32] {
+        let mut mac = Hmac::<Sha256>::new_from_slice(passphrase).expect("HMAC accepts any key length");
+        mac.update(data);
+        mac.finalize().into_bytes().into()
+    };
+
+    let mut salt_and_block_index = salt.to_vec();
+    salt_and_block_index.extend_from_slice(&1u32.to_be_bytes()); // INT(1), big-endian
+
+    let mut u = hmac_with(&salt_and_block_index);
+    let mut token = u;
+
+    for _ in 1..rounds {
+        u = hmac_with(&u);
+        for (t, u_byte) in token.iter_mut().zip(u.iter()) {
+            *t ^= u_byte;
+        }
+    }
+    token
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -338,5 +404,47 @@ mod tests {
         // outsider tries to unwrap a wrap that wasn't addressed to them
         let result = outsider.unwrap_secret(&sender.x25519_public_bytes(), &nonce, &ciphertext);
         assert!(result.is_err());
+    }
+
+    // These exercise `pbkdf2_hmac_sha256_single_block` directly at a cheap
+    // round count — the property being tested (determinism, sensitivity to
+    // the passphrase/salt) doesn't depend on the round count, and paying
+    // `derive_relay_token`'s real ~hundred-ms production cost per test
+    // would make `cargo test` noticeably slower for no added confidence.
+    const TEST_ROUNDS: u32 = 10;
+
+    #[test]
+    fn pbkdf2_is_deterministic() {
+        assert_eq!(
+            pbkdf2_hmac_sha256_single_block(b"correct horse battery staple", RELAY_TOKEN_SALT, TEST_ROUNDS),
+            pbkdf2_hmac_sha256_single_block(b"correct horse battery staple", RELAY_TOKEN_SALT, TEST_ROUNDS),
+            "the relay operator and a connecting device must derive the same token from the same passphrase"
+        );
+    }
+
+    #[test]
+    fn pbkdf2_differs_for_different_passphrases() {
+        assert_ne!(
+            pbkdf2_hmac_sha256_single_block(b"correct horse battery staple", RELAY_TOKEN_SALT, TEST_ROUNDS),
+            pbkdf2_hmac_sha256_single_block(b"incorrect horse battery staple", RELAY_TOKEN_SALT, TEST_ROUNDS),
+        );
+    }
+
+    #[test]
+    fn pbkdf2_differs_for_different_round_counts() {
+        // Guards against an accidental no-op loop body: different rounds
+        // must produce different output, not silently converge.
+        assert_ne!(
+            pbkdf2_hmac_sha256_single_block(b"passphrase", RELAY_TOKEN_SALT, 1),
+            pbkdf2_hmac_sha256_single_block(b"passphrase", RELAY_TOKEN_SALT, 2),
+        );
+    }
+
+    #[test]
+    fn relay_token_round_count_meets_owasp_2023_pbkdf2_hmac_sha256_guidance() {
+        // A cheap guard against silently weakening the production KDF cost
+        // — deliberately not re-running `derive_relay_token` itself here
+        // (that pays the real ~hundred-ms cost; this test doesn't need to).
+        assert_eq!(RELAY_TOKEN_PBKDF2_ROUNDS, 600_000);
     }
 }

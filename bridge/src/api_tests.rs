@@ -16,6 +16,24 @@ async fn spawn_test_relay() -> (String, tempfile::TempDir) {
     (format!("http://{addr}"), dir)
 }
 
+/// Same as `spawn_test_relay`, but private — only requests carrying a
+/// bearer token derived from `passphrase` are served. Proves the whole
+/// chain end to end: `create_new`'s `relay_passphrase` param →
+/// `stash_crypto::derive_relay_token` → `MailboxClient::with_auth` →
+/// the relay's own `require_access_token` middleware.
+async fn spawn_test_relay_private(passphrase: &str) -> (String, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let token = stash_crypto::derive_relay_token(passphrase.as_bytes());
+    let state = stash_server::AppState::open_private(dir.path(), Some(std::collections::HashSet::from([token]))).unwrap();
+    let router = stash_server::build_router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    (format!("http://{addr}"), dir)
+}
+
 /// Local storage encryption key for tests — see `build_storage_key`'s doc;
 /// real callers source this from the platform keychain, tests just need a
 /// fixed 32 bytes.
@@ -29,7 +47,8 @@ async fn new_handle(relay_url: &str) -> (StashHandle, tempfile::TempDir) {
         identity.x25519_secret,
         dir.path().to_string_lossy().to_string(),
         TEST_STORAGE_KEY.to_vec(),
-        relay_url.to_string(),
+        Some(relay_url.to_string()),
+        None,
     )
     .await
     .unwrap();
@@ -44,11 +63,56 @@ async fn new_unpaired_handle(relay_url: &str) -> (StashHandle, tempfile::TempDir
         identity.x25519_secret,
         dir.path().to_string_lossy().to_string(),
         TEST_STORAGE_KEY.to_vec(),
-        relay_url.to_string(),
+        Some(relay_url.to_string()),
+        None,
     )
     .await
     .unwrap();
     (handle, dir)
+}
+
+/// Proves the real end-to-end wiring composes: `create_new`'s
+/// `relay_passphrase` → `stash_crypto::derive_relay_token` →
+/// `MailboxClient::with_auth` → the relay's `require_access_token`
+/// middleware actually letting a real request through. Deliberately *not*
+/// re-testing "wrong passphrase gets rejected" here too — that's the same
+/// middleware already covered cheaply (raw byte tokens, no real KDF) by
+/// `stash-server`'s own tests; duplicating it here would only add another
+/// ~hundred-ms `derive_relay_token` call for no new coverage. Broadcasting
+/// is a no-op against a *single-device* stash (`seal_for_all_members` has no
+/// one to send to, so no HTTP request happens at all regardless of relay
+/// auth) — so this pairs two devices first, to get a real network push to
+/// actually observe. B never needs the passphrase itself: every relay call
+/// this test observes is one A makes with its own (correctly authenticated)
+/// client.
+#[tokio::test]
+async fn item_add_against_a_private_relay_syncs_with_the_right_passphrase() {
+    const CORRECT: &str = "correct horse battery staple";
+    let (relay_url, _relay_dir) = spawn_test_relay_private(CORRECT).await;
+
+    let a_dir = tempfile::tempdir().unwrap();
+    let a_identity = StashHandle::generate_identity();
+    let a = StashHandle::create_new(
+        a_identity.ed25519_seed,
+        a_identity.x25519_secret,
+        a_dir.path().to_string_lossy().to_string(),
+        TEST_STORAGE_KEY.to_vec(),
+        Some(relay_url.clone()),
+        Some(CORRECT.to_string()),
+    )
+    .await
+    .unwrap();
+
+    let (b, _b_dir) = new_unpaired_handle(&relay_url).await; // no passphrase — never needs one here
+
+    let request_bytes = b.pairing_request_bytes().await.unwrap();
+    let response_bytes = a.pairing_accept(request_bytes).await.unwrap();
+    b.pairing_apply_response(response_bytes).await.unwrap();
+
+    // A now has a real fellow member (B), so broadcasting actually reaches
+    // the network. With the correct passphrase, it authenticates.
+    let view = a.item_add("text/plain".to_string(), b"should sync".to_vec()).await.unwrap();
+    assert!(view.synced, "the matching passphrase must authenticate successfully");
 }
 
 #[tokio::test]
@@ -63,6 +127,68 @@ async fn create_new_then_add_item_lists_it() {
 
     let items = handle.items_list().await.unwrap();
     assert_eq!(items, vec![view]);
+}
+
+/// A device set up with `relay_url: None` (purely local use — see
+/// `create_new`'s doc comment and docs/roadmap.md's "Relay choice" item)
+/// must still work as a local item store: `item_add`/`items_list` succeed
+/// with no relay involved at all, and `item_add`'s best-effort broadcast
+/// just marks the item unsynced rather than erroring the whole call —
+/// `sync::broadcast` is a no-op here anyway (single-device, no fellow
+/// member to send to), so this doesn't even reach `MailboxClient::disabled`,
+/// but the point is nothing *requires* a relay to exist for local use.
+#[tokio::test]
+async fn create_new_with_no_relay_still_works_as_a_local_item_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let identity = StashHandle::generate_identity();
+    let handle = StashHandle::create_new(
+        identity.ed25519_seed,
+        identity.x25519_secret,
+        dir.path().to_string_lossy().to_string(),
+        TEST_STORAGE_KEY.to_vec(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let view = handle.item_add("text/plain".to_string(), b"local only".to_vec()).await.unwrap();
+    assert_eq!(view.inline_payload, b"local only");
+    assert!(view.synced, "single-device broadcast is a no-op (no fellow member), so this counts as synced");
+
+    let items = handle.items_list().await.unwrap();
+    assert_eq!(items, vec![view]);
+}
+
+/// Same as above, but with a second (already-paired) member — this is the
+/// case that actually exercises `MailboxClient::disabled`'s fail-fast path,
+/// since `seal_for_all_members` now has someone to send to.
+#[tokio::test]
+async fn item_add_with_no_relay_against_a_real_group_marks_the_item_unsynced_not_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let identity = StashHandle::generate_identity();
+    let a = StashHandle::create_new(
+        identity.ed25519_seed,
+        identity.x25519_secret,
+        dir.path().to_string_lossy().to_string(),
+        TEST_STORAGE_KEY.to_vec(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // A second member, reachable only via a *different* client's relay —
+    // irrelevant here, since A itself has none and never even tries to
+    // contact one; only A's own (disabled) client matters for this test.
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (b, _b_dir) = new_unpaired_handle(&relay_url).await;
+    let request_bytes = b.pairing_request_bytes().await.unwrap();
+    let response_bytes = a.pairing_accept(request_bytes).await.unwrap();
+    b.pairing_apply_response(response_bytes).await.unwrap();
+
+    let view = a.item_add("text/plain".to_string(), b"no relay".to_vec()).await.unwrap();
+    assert!(!view.synced, "no relay configured means broadcasting to a real fellow member fails");
 }
 
 /// `ItemLog::active` is a plain `HashMap` internally — this proves

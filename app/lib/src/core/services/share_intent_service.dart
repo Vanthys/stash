@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
+import '../utils/describe_error.dart';
 import 'stash_service.dart';
 
 class ShareIntentService {
@@ -86,7 +87,7 @@ class ShareIntentService {
         // elsewhere already) still ends up set for `_guarded`-wrapped
         // failures, so this isn't a silent black hole, just not an
         // immediate pop-up for a share that happened while backgrounded.
-        debugPrint('ShareIntentService: failed to add shared item: $e');
+        debugPrint('ShareIntentService: failed to add shared item: ${describeError(e)}');
       }
     }
   }

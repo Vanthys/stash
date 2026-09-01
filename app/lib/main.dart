@@ -136,7 +136,7 @@ class _PendingShareScreen extends StatelessWidget {
               const SizedBox(height: 28),
               const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 2.5)),
               const SizedBox(height: 16),
-              const Text('Saving to Stash…'),
+              const Text('Saving to Stash...'),
             ],
           ),
         ),

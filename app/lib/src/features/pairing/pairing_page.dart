@@ -22,6 +22,9 @@ import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/utils/describe_error.dart';
+import '../home/home_page.dart';
+import '../onboarding/onboarding_page.dart';
 import 'qr_scanner_page.dart';
 
 /// Camera scanning is only wired up for `mobile_scanner`'s supported
@@ -40,22 +43,63 @@ class PairingPage extends StatefulWidget {
 }
 
 class _PairingPageState extends State<PairingPage> with SingleTickerProviderStateMixin {
-  late final TabController _tab;
+  TabController? _tab;
 
   @override
   void initState() {
     super.initState();
-    _tab = TabController(length: 2, vsync: this, initialIndex: widget.joiningFresh ? 1 : 0);
+    // `joiningFresh` means this device just called `startUnpairedStash()`
+    // specifically to join someone else's stash — it has nothing of its own
+    // to invite anyone into, so "Invite a device" doesn't make sense here
+    // and is dropped entirely rather than just defaulted away from (no tab
+    // bar at all, not a two-tab bar pre-selected to the second tab).
+    if (!widget.joiningFresh) {
+      _tab = TabController(length: 2, vsync: this);
+    }
   }
 
   @override
   void dispose() {
-    _tab.dispose();
+    _tab?.dispose();
     super.dispose();
+  }
+
+  /// Undoes the local single-device setup `startUnpairedStash()` just
+  /// created (see `StashService.cancelJoinAttempt`'s doc) and returns to
+  /// onboarding — only reachable before pairing succeeds (see `_JoinTab`'s
+  /// `onPaired`, which replaces this whole route once it does, taking the
+  /// cancel button with it).
+  Future<void> _cancelJoin(BuildContext context) async {
+    await context.read<StashService>().cancelJoinAttempt();
+    if (context.mounted) {
+      Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const OnboardingPage()));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (widget.joiningFresh) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _cancelJoin(context);
+        },
+        child: Scaffold(
+          appBar: AppBar(
+            title: const Text('Join a stash'),
+            leading: IconButton(
+              icon: const Icon(Icons.arrow_back),
+              tooltip: 'Cancel',
+              onPressed: () => _cancelJoin(context),
+            ),
+          ),
+          body: _JoinTab(
+            onPaired: () =>
+                Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const HomePage())),
+          ),
+        ),
+      );
+    }
     return Scaffold(
       appBar: AppBar(
         title: const Text('Pairing'),
@@ -113,7 +157,12 @@ class _BytesCode extends StatelessWidget {
   }
 }
 
-/// A paste field + submit button that decodes base64 into bytes.
+/// Scan-first, paste-as-fallback: when camera scanning is available, "Scan
+/// QR code" is the prominent primary action and the paste textbox starts
+/// collapsed behind an "enter manually" toggle — scanning a QR someone is
+/// physically holding up is faster and less error-prone than transcribing a
+/// base64 blob. On a platform with no camera support at all (desktop other
+/// than macOS), the textbox is the only option, so it's simply always shown.
 class _PasteField extends StatefulWidget {
   final String label;
   final Future<void> Function(Uint8List bytes) onSubmit;
@@ -128,6 +177,7 @@ class _PasteFieldState extends State<_PasteField> {
   final _controller = TextEditingController();
   bool _busy = false;
   String? _error;
+  late bool _manualExpanded = !_cameraScanAvailable;
 
   @override
   void dispose() {
@@ -143,7 +193,7 @@ class _PasteFieldState extends State<_PasteField> {
     try {
       await widget.onSubmit(bytes);
     } catch (e) {
-      setState(() => _error = '$e');
+      setState(() => _error = describeError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -155,7 +205,7 @@ class _PasteFieldState extends State<_PasteField> {
     } catch (e) {
       // base64Decode itself can throw before _submitBytes's try/catch is
       // reached — still needs to land in the same error slot.
-      if (mounted) setState(() => _error = '$e');
+      if (mounted) setState(() => _error = describeError(e));
     }
   }
 
@@ -164,37 +214,57 @@ class _PasteFieldState extends State<_PasteField> {
     if (bytes != null) await _submitBytes(bytes);
   }
 
+  Widget get _manualField => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      TextField(
+        controller: _controller,
+        minLines: 3,
+        maxLines: 6,
+        decoration: InputDecoration(labelText: widget.label, border: const OutlineInputBorder()),
+      ),
+      const SizedBox(height: 8),
+      SizedBox(
+        width: double.infinity,
+        child: FilledButton(
+          onPressed: _busy ? null : _submitPasted,
+          child: _busy ? const CircularProgressIndicator() : const Text('Submit'),
+        ),
+      ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
+    final error = _error == null
+        ? const SizedBox.shrink()
+        : Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          );
+
+    if (!_cameraScanAvailable) {
+      return Column(mainAxisSize: MainAxisSize.min, children: [_manualField, error]);
+    }
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        TextField(
-          controller: _controller,
-          minLines: 3,
-          maxLines: 6,
-          decoration: InputDecoration(
-            labelText: widget.label,
-            border: const OutlineInputBorder(),
-            errorText: _error,
-          ),
-        ),
-        const SizedBox(height: 8),
         SizedBox(
           width: double.infinity,
-          child: FilledButton(
-            onPressed: _busy ? null : _submitPasted,
-            child: _busy ? const CircularProgressIndicator() : const Text('Submit'),
+          child: FilledButton.icon(
+            onPressed: _busy ? null : _scan,
+            icon: const Icon(Icons.qr_code_scanner),
+            label: const Text('Scan QR code'),
           ),
         ),
-        if (_cameraScanAvailable) ...[
-          const SizedBox(height: 4),
-          TextButton.icon(
-            onPressed: _busy ? null : _scan,
-            icon: const Icon(Icons.qr_code_scanner, size: 18),
-            label: const Text('Scan QR instead'),
-          ),
-        ],
+        const SizedBox(height: 4),
+        TextButton(
+          onPressed: () => setState(() => _manualExpanded = !_manualExpanded),
+          child: Text(_manualExpanded ? 'Hide manual entry' : 'Enter ${widget.label.toLowerCase()} manually instead'),
+        ),
+        if (_manualExpanded) ...[const SizedBox(height: 4), _manualField],
+        error,
       ],
     );
   }
@@ -232,7 +302,7 @@ class _InviteTabState extends State<_InviteTab> {
           if (_responseBytes != null) ...[
             const SizedBox(height: 32),
             const Text(
-              "Sent automatically — the new device should finish on its own. "
+              "Sent automatically - the new device should finish on its own. "
               "If it doesn't, send it this manually:",
               textAlign: TextAlign.center,
             ),
@@ -246,7 +316,14 @@ class _InviteTabState extends State<_InviteTab> {
 }
 
 class _JoinTab extends StatefulWidget {
-  const _JoinTab();
+  /// Called once pairing actually succeeds — `null` when this tab is shown
+  /// alongside "Invite a device" (an already-paired device has somewhere
+  /// real to go already; nothing to navigate to). When set, the caller owns
+  /// navigating away — see `PairingPage`'s `joiningFresh` branch, which
+  /// replaces the whole route with [HomePage].
+  final VoidCallback? onPaired;
+
+  const _JoinTab({this.onPaired});
 
   @override
   State<_JoinTab> createState() => _JoinTabState();
@@ -258,6 +335,22 @@ class _JoinTabState extends State<_JoinTab> {
   Uint8List? _requestBytes;
   bool _done = false;
   Timer? _pollTimer;
+
+  /// Only consulted when `_hasRelay` — whether the manual scan/paste
+  /// fallback section is shown. Starts collapsed: with a relay configured,
+  /// the expected path is `_poll()` finishing this on its own.
+  bool _showManualResponse = false;
+
+  /// `null` while loading, then whether this device has a relay configured
+  /// at all. Drives two things: whether polling for an automatically
+  /// delivered response is worth starting in the first place (with
+  /// `MailboxClient::disabled()` on the Rust side, every poll would just
+  /// fail immediately — see `docs/roadmap.md`'s "Relay choice" item), and
+  /// whether the manual scan/paste section defaults to a collapsed
+  /// fallback (relay configured: auto-delivery is the expected path) or
+  /// shown directly (no relay: it's the *only* path, scanning the other
+  /// device's QR still works with no network at all).
+  bool? _hasRelay;
 
   @override
   void initState() {
@@ -273,10 +366,16 @@ class _JoinTabState extends State<_JoinTab> {
 
   Future<void> _load() async {
     final service = context.read<StashService>();
-    final bytes = await service.pairingRequestBytes();
+    final bytesFuture = service.pairingRequestBytes();
+    final relayUrlFuture = service.relayUrl();
+    final bytes = await bytesFuture;
+    final relayUrl = await relayUrlFuture;
     if (!mounted) return;
-    setState(() => _requestBytes = bytes);
-    _pollTimer = Timer.periodic(_pollInterval, (_) => _poll());
+    setState(() {
+      _requestBytes = bytes;
+      _hasRelay = relayUrl != null;
+    });
+    if (_hasRelay!) _pollTimer = Timer.periodic(_pollInterval, (_) => _poll());
   }
 
   /// Checks whether an accepting device has already delivered a response via
@@ -296,7 +395,10 @@ class _JoinTabState extends State<_JoinTab> {
     _pollTimer?.cancel();
     try {
       await service.pairingApplyResponse(bytes);
-      if (mounted) setState(() => _done = true);
+      if (mounted) {
+        setState(() => _done = true);
+        widget.onPaired?.call();
+      }
     } catch (_) {
       // Leave the paste field as the fallback if this specific response
       // somehow didn't apply (e.g. a stale one from a previous attempt) —
@@ -330,23 +432,43 @@ class _JoinTabState extends State<_JoinTab> {
               children: [
                 SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
                 SizedBox(width: 12),
-                Text('Waiting for a device to accept…'),
+                Text('Waiting for a device to accept...'),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 16),
           ],
-          const Text("It'll finish on its own once accepted — or paste the response bytes here:"),
-          const SizedBox(height: 16),
-          _PasteField(
-            label: 'Response bytes',
-            onSubmit: (bytes) async {
-              _pollTimer?.cancel();
-              await service.pairingApplyResponse(bytes);
-              setState(() => _done = true);
-            },
-          ),
+          if (_hasRelay == true) ...[
+            const Text('Waiting for automatic response...'),
+            const SizedBox(height: 12),
+            TextButton(
+              onPressed: () => setState(() => _showManualResponse = !_showManualResponse),
+              child: Text(_showManualResponse ? 'Hide manual entry' : 'Having trouble? Provide it manually'),
+            ),
+            if (_showManualResponse) ...[
+              const SizedBox(height: 8),
+              _joinPasteField(service),
+            ],
+          ] else if (_hasRelay == false) ...[
+            // No relay configured — there's no automatic delivery to wait
+            // for at all, so the scan/paste step isn't an optional
+            // fallback, it's the only path. Scanning the other device's QR
+            // still needs no network, only paste does.
+            const Text('No relay configured — scan the response QR shown on the other device, or paste it below.'),
+            const SizedBox(height: 16),
+            _joinPasteField(service),
+          ],
         ],
       ),
     );
   }
+
+  Widget _joinPasteField(StashService service) => _PasteField(
+    label: 'Response bytes',
+    onSubmit: (bytes) async {
+      _pollTimer?.cancel();
+      await service.pairingApplyResponse(bytes);
+      setState(() => _done = true);
+      widget.onPaired?.call();
+    },
+  );
 }
