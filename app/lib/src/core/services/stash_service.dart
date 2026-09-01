@@ -101,11 +101,13 @@ class StashService extends ChangeNotifier {
       return;
     }
     final dataDir = await _identityStore.dataDir();
+    final storageKey = await _identityStore.storageKey();
     final relayUrl = await _identityStore.relayUrl();
     final handle = await StashHandle.open(
       ed25519Seed: identity.ed25519Seed,
       x25519Secret: identity.x25519Secret,
       dataDir: dataDir,
+      storageKey: storageKey,
       relayUrl: relayUrl,
     );
     await _attach(handle);
@@ -120,6 +122,7 @@ class StashService extends ChangeNotifier {
       required List<int> ed25519Seed,
       required List<int> x25519Secret,
       required String dataDir,
+      required List<int> storageKey,
       required String relayUrl,
     })
     constructor,
@@ -127,11 +130,13 @@ class StashService extends ChangeNotifier {
     final generated = await StashHandle.generateIdentity();
     await _identityStore.save(StoredIdentity(generated.ed25519Seed, generated.x25519Secret));
     final dataDir = await _identityStore.dataDir();
+    final storageKey = await _identityStore.storageKey();
     final relayUrl = await _identityStore.relayUrl();
     final handle = await constructor(
       ed25519Seed: generated.ed25519Seed,
       x25519Secret: generated.x25519Secret,
       dataDir: dataDir,
+      storageKey: storageKey,
       relayUrl: relayUrl,
     );
     await _attach(handle);

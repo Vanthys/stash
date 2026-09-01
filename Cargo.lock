@@ -1899,6 +1899,7 @@ dependencies = [
  "stash-engine",
  "stash-schema",
  "stash-server",
+ "stash-storage",
  "stash-transport",
  "tempfile",
  "tokio",

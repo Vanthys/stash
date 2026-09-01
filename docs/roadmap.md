@@ -12,13 +12,13 @@ us) has to rediscover by reading code.
   library; iOS has only Flutter's default scaffolding. No Apple hardware is
   currently available to develop/test this, so it stays unaddressed until
   that changes.
-- **Local storage is plaintext.** The SQLite item catalog (`core/storage`)
-  — item content and attachment blob keys — is unencrypted at rest; only the
-  device's own private keys go through the OS keychain
-  (`flutter_secure_storage`). This is an accepted trade-off, not an
-  oversight: the goal is easy access to your own synced data, not protecting
-  it *from* the device it's already decrypted on. See "Planned" below for
-  the one piece of this worth doing.
+- **Local storage is unencrypted on Android/iOS, by design.** The SQLite
+  item catalog and epoch store (`core/storage`) are encrypted at rest on
+  desktop (see "Done" below) but not on mobile: per-app sandboxing plus
+  default full-disk encryption already cover the same leak paths there, so
+  an app-level key wouldn't add a real boundary — the goal is easy access to
+  your own synced data, not protecting it *from* the device it's already
+  decrypted on.
 - **Background sync is intentionally not always-on.** Sync only runs while
   the app is foregrounded or the background-sync toggle is explicitly
   enabled — there's no OS background-fetch/push-wakeup integration on any
@@ -49,17 +49,7 @@ us) has to rediscover by reading code.
 
 Roughly in priority order.
 
-### 1. Desktop-only local encryption at rest
-Encrypt the SQLite catalog on Windows/macOS/Linux using a local-only key
-derived through the same `flutter_secure_storage` path already used for
-device identity keys (DPAPI / Keychain / libsecret) — no password prompt,
-transparent at startup. Closes the real leak path on desktop (cloud-synced
-app-data folders, another local account, casual access) without fighting the
-"easy access" goal. Not planned for Android/iOS: per-app sandboxing plus
-default full-disk encryption already cover this there, so an app-level key
-wouldn't add a real boundary.
-
-### 2. Relay decentralization & reduced relay dependence — the big one
+### 1. Relay decentralization & reduced relay dependence — the big one
 Currently there's exactly one deployed relay, and the app hardcodes it as a
 default. Goal: reduce structural dependence on any single relay instance.
 Bundles together:
@@ -84,7 +74,7 @@ Bundles together:
 
 This item warrants its own design pass before implementation starts.
 
-### 3. Project hygiene, once the feature set settles
+### 2. Project hygiene, once the feature set settles
 Deliberately deferred until after the above, not because it doesn't matter:
 
 - CI (`.github/workflows`): `cargo fmt --check`, `cargo clippy`,
@@ -102,3 +92,17 @@ Deliberately deferred until after the above, not because it doesn't matter:
 - **HLC-based `modified_at`** (technical.md §5) — clock-skew-safe LWW
   conflict resolution, implemented in `core/crdt/src/hlc.rs`.
 - **MIT `LICENSE`** added at the repo root; may change later.
+- **Desktop-only local encryption at rest.** `core/storage`'s item log
+  (`ItemOpStore`) and epoch store (`EpochStore`) are AEAD-sealed under a
+  caller-supplied `StorageKey` before touching disk — the whole `ItemOp`
+  (content, attachment blob keys) and the group's `epoch_secret`, not just
+  select fields. `MembershipOpStore` is deliberately left plaintext (device
+  ids/public keys/signatures are already broadcast, non-confidential by
+  protocol design). On the Dart side, `IdentityStore.storageKey()` generates
+  a random 32-byte key once per install and persists it via
+  `flutter_secure_storage` (DPAPI/Keychain/libsecret), the same path as the
+  device identity keys — no password prompt, transparent at startup. Chose
+  application-level AEAD (reusing `stash-crypto`'s existing pure-Rust
+  `chacha20poly1305`) over SQLCipher specifically to avoid adding an OpenSSL
+  dependency to a cross-compilation pipeline (4 Android ABIs via `cargo
+  ndk`, plus Windows/Linux/macOS) that currently works without one.

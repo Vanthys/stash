@@ -7,6 +7,12 @@ fn now() -> u64 {
     1_700_000_000_000
 }
 
+/// Local storage encryption key for tests — real code sources this from
+/// wherever it keeps other local secrets (see `attach_storage`'s doc); tests
+/// just need *a* fixed key, since the point being tested is never the key
+/// itself (that's `stash_storage`'s job).
+const TEST_STORAGE_KEY: StorageKey = [7u8; 32];
+
 #[test]
 fn two_devices_converge_on_concurrently_added_items() {
     let mut a = Engine::new_genesis(DeviceIdentity::generate());
@@ -190,7 +196,7 @@ fn item_log_survives_a_real_restart() {
     let (ed25519_seed, x25519_secret) = identity.to_secret_bytes();
 
     let id = {
-        let mut engine = Engine::new_genesis_with_storage(identity, dir.path()).unwrap();
+        let mut engine = Engine::new_genesis_with_storage(identity, dir.path(), TEST_STORAGE_KEY).unwrap();
         let op = engine.add_item(now(), "text/plain", b"survives restart".to_vec());
         engine.edit_item(now() + 1, item_id_of(&op), b"edited before restart".to_vec());
         item_id_of(&op)
@@ -202,7 +208,7 @@ fn item_log_survives_a_real_restart() {
     // fresh one — this is now the realistic restart scenario, not a
     // workaround for a persistence gap.
     let same_identity = DeviceIdentity::from_secret_bytes(ed25519_seed, x25519_secret);
-    let reopened = Engine::open(same_identity, dir.path()).unwrap();
+    let reopened = Engine::open(same_identity, dir.path(), TEST_STORAGE_KEY).unwrap();
     assert_eq!(
         reopened.get_item(&id).unwrap().inline_payload,
         b"edited before restart"
@@ -222,7 +228,7 @@ fn membership_and_epoch_survive_a_real_restart() {
     let new_device_id = new_identity.device_id();
 
     {
-        let mut new_device = Engine::new_unpaired_with_storage(new_identity, dir.path()).unwrap();
+        let mut new_device = Engine::new_unpaired_with_storage(new_identity, dir.path(), TEST_STORAGE_KEY).unwrap();
         let request = new_device.pair_request();
         let response = existing.accept_pair_request(&request).unwrap();
         new_device.apply_pair_response(&response).unwrap();
@@ -231,7 +237,7 @@ fn membership_and_epoch_survive_a_real_restart() {
     }
 
     let same_identity = DeviceIdentity::from_secret_bytes(ed25519_seed, x25519_secret);
-    let mut reopened = Engine::open(same_identity, dir.path()).unwrap();
+    let mut reopened = Engine::open(same_identity, dir.path(), TEST_STORAGE_KEY).unwrap();
 
     assert_eq!(reopened.device_id(), new_device_id);
     assert_eq!(reopened.current_epoch(), existing.current_epoch());
@@ -291,7 +297,7 @@ fn open_from_mailbox_roundtrips_a_membership_op() {
 #[test]
 fn add_attachment_then_get_plaintext_roundtrips() {
     let dir = tempfile::tempdir().unwrap();
-    let mut engine = Engine::new_genesis_with_storage(DeviceIdentity::generate(), dir.path()).unwrap();
+    let mut engine = Engine::new_genesis_with_storage(DeviceIdentity::generate(), dir.path(), TEST_STORAGE_KEY).unwrap();
 
     let op = engine
         .add_attachment(now(), "image/png", "image/png", b"fake png bytes")
@@ -320,7 +326,7 @@ fn add_attachment_without_storage_is_refused() {
 #[test]
 fn attachment_from_a_peer_with_no_local_blob_yet_is_blob_missing() {
     let dir = tempfile::tempdir().unwrap();
-    let mut engine = Engine::new_genesis_with_storage(DeviceIdentity::generate(), dir.path()).unwrap();
+    let mut engine = Engine::new_genesis_with_storage(DeviceIdentity::generate(), dir.path(), TEST_STORAGE_KEY).unwrap();
 
     // Simulate receiving a LOG_PUSH item referencing a blob this device
     // hasn't fetched over the mailbox/LAN transport yet.

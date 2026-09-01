@@ -3,6 +3,7 @@
 // storage / the filesystem for this purpose — everything else asks
 // [IdentityStore], never `flutter_secure_storage`/`path_provider` directly.
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -54,6 +55,25 @@ class IdentityStore {
   Future<String> dataDir() async {
     final dir = await getApplicationSupportDirectory();
     return dir.path;
+  }
+
+  static const _storageKeyKey = 'stash.storage_key';
+
+  /// The local-only AEAD key that encrypts the item log and epoch store at
+  /// rest (`StashHandle.createNew`/`startUnpaired`/`open`'s `storageKey`
+  /// parameter — see `stash_storage`'s crate doc and ROADMAP.md's
+  /// "desktop-only local encryption at rest"). Generated once per install
+  /// and persisted the same way as the identity secrets above — this key
+  /// has nothing to do with any device or group identity, it only ever
+  /// protects this one device's local SQLite files.
+  Future<List<int>> storageKey() async {
+    final existing = await _secure.read(key: _storageKeyKey);
+    if (existing != null) return base64Decode(existing);
+
+    final rng = Random.secure();
+    final key = Uint8List.fromList(List.generate(32, (_) => rng.nextInt(256)));
+    await _secure.write(key: _storageKeyKey, value: base64Encode(key));
+    return key;
   }
 
   static const _relayUrlKey = 'stash.relay_url';

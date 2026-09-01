@@ -7,12 +7,10 @@
 //! `BackgroundSync`'s ticks into a single `StashEvent` stream a Dart UI can
 //! fold into its own state.
 //!
-//! Caveat, stated plainly: this compiles and is tested as ordinary Rust
-//! (see the `tests` module — real relay, real `Engine`s, nothing mocked),
-//! but `flutter_rust_bridge_codegen` itself has not been run against it —
-//! that needs the Flutter/FRB toolchain, which isn't available in this
-//! environment. The Rust-side behavior is real regardless of which exact
-//! FFI calling convention ends up wrapping it.
+//! Tested as ordinary Rust too (see the `tests` module — real relay, real
+//! `Engine`s, nothing mocked) — `flutter_rust_bridge_codegen generate` (see
+//! `justfile`'s `codegen`) regenerates `frb_generated.rs`/the Dart bindings
+//! from this file's public API whenever it changes.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -89,6 +87,12 @@ fn build_identity(ed25519_seed: Vec<u8>, x25519_secret: Vec<u8>) -> Result<Devic
         message: "x25519 secret must be 32 bytes".to_string(),
     })?;
     Ok(DeviceIdentity::from_secret_bytes(seed, secret))
+}
+
+fn build_storage_key(storage_key: Vec<u8>) -> Result<stash_storage::StorageKey, ApiError> {
+    storage_key.try_into().map_err(|_| ApiError {
+        message: "storage key must be 32 bytes".to_string(),
+    })
 }
 
 /// A presentation-layer view of a `StashItem` — decoupled from the wire
@@ -272,40 +276,55 @@ impl StashHandle {
         }
     }
 
-    /// Starts a brand-new, single-device stash.
+    /// Starts a brand-new, single-device stash. `storage_key` encrypts the
+    /// local item log and epoch store at rest — 32 bytes, caller-generated
+    /// and persisted wherever it already keeps other local secrets (the
+    /// platform keychain, same as `ed25519_seed`/`x25519_secret`); see
+    /// `stash_storage`'s crate doc and ROADMAP.md's "desktop-only local
+    /// encryption at rest".
     pub async fn create_new(
         ed25519_seed: Vec<u8>,
         x25519_secret: Vec<u8>,
         data_dir: String,
+        storage_key: Vec<u8>,
         relay_url: String,
     ) -> Result<Self, ApiError> {
         let identity = build_identity(ed25519_seed, x25519_secret)?;
-        let engine = Engine::new_genesis_with_storage(identity, Path::new(&data_dir)).map_err(err)?;
+        let storage_key = build_storage_key(storage_key)?;
+        let engine = Engine::new_genesis_with_storage(identity, Path::new(&data_dir), storage_key).map_err(err)?;
         Ok(Self::from_engine(engine, relay_url))
     }
 
     /// Starts a fresh device that hasn't joined any group yet — pair it
     /// into an existing one with `pairing_request_bytes`/`pairing_apply_response`.
+    /// See `create_new` for what `storage_key` is.
     pub async fn start_unpaired(
         ed25519_seed: Vec<u8>,
         x25519_secret: Vec<u8>,
         data_dir: String,
+        storage_key: Vec<u8>,
         relay_url: String,
     ) -> Result<Self, ApiError> {
         let identity = build_identity(ed25519_seed, x25519_secret)?;
-        let engine = Engine::new_unpaired_with_storage(identity, Path::new(&data_dir)).map_err(err)?;
+        let storage_key = build_storage_key(storage_key)?;
+        let engine = Engine::new_unpaired_with_storage(identity, Path::new(&data_dir), storage_key).map_err(err)?;
         Ok(Self::from_engine(engine, relay_url))
     }
 
-    /// Resumes a previously-created stash from `data_dir`.
+    /// Resumes a previously-created stash from `data_dir`. `storage_key`
+    /// must be the same key that `data_dir` was originally created with —
+    /// see `create_new`; a wrong key surfaces as an `ApiError`, not silently
+    /// wrong data.
     pub async fn open(
         ed25519_seed: Vec<u8>,
         x25519_secret: Vec<u8>,
         data_dir: String,
+        storage_key: Vec<u8>,
         relay_url: String,
     ) -> Result<Self, ApiError> {
         let identity = build_identity(ed25519_seed, x25519_secret)?;
-        let engine = Engine::open(identity, Path::new(&data_dir)).map_err(err)?;
+        let storage_key = build_storage_key(storage_key)?;
+        let engine = Engine::open(identity, Path::new(&data_dir), storage_key).map_err(err)?;
         Ok(Self::from_engine(engine, relay_url))
     }
 

@@ -41,7 +41,7 @@ use stash_schema::{
     EpochRotate, ItemId, ItemOp, LogEntry, MailboxToken, MembershipOp, PairResponse, StashItem,
     WireEnvelope,
 };
-use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore};
+use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, StorageError, StorageKey};
 
 pub mod background;
 pub mod sync;
@@ -75,17 +75,28 @@ pub struct Engine {
     epoch_store: Option<EpochStore>,
 }
 
-/// Failure opening a persisted `Engine` — wraps both the item-op SQLite store
-/// and the blob disk store's error types.
+/// Failure opening a persisted `Engine` — wraps both the SQLite-backed
+/// stores (item log, membership log, epoch — see `stash_storage::StorageError`,
+/// which also covers decryption failures now that those stores are
+/// encrypted at rest) and the blob disk store's error type.
 #[derive(Debug)]
 pub enum OpenError {
-    Sqlite(rusqlite::Error),
+    Storage(StorageError),
     Io(std::io::Error),
 }
 
+impl From<StorageError> for OpenError {
+    fn from(e: StorageError) -> Self {
+        OpenError::Storage(e)
+    }
+}
+
+/// `MembershipOpStore` alone is still plain `rusqlite::Result` — its rows
+/// hold no secrets (device ids/public keys/signatures are already broadcast
+/// by protocol design), so it was never brought under `StorageError`.
 impl From<rusqlite::Error> for OpenError {
     fn from(e: rusqlite::Error) -> Self {
-        OpenError::Sqlite(e)
+        OpenError::Storage(StorageError::Sqlite(e))
     }
 }
 
@@ -98,7 +109,7 @@ impl From<std::io::Error> for OpenError {
 impl std::fmt::Display for OpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            OpenError::Sqlite(e) => write!(f, "item log storage error: {e}"),
+            OpenError::Storage(e) => write!(f, "item log storage error: {e}"),
             OpenError::Io(e) => write!(f, "blob storage error: {e}"),
         }
     }
@@ -262,10 +273,16 @@ impl Engine {
     /// this engine already has in memory (the self-join every constructor
     /// produces, and `new_genesis`'s freshly-generated epoch, if any) so
     /// nothing from before storage was attached is silently lost.
-    fn attach_storage(&mut self, data_dir: &Path) -> Result<(), OpenError> {
-        let item_store = ItemOpStore::open(data_dir.join("items.sqlite3"))?;
+    ///
+    /// `storage_key` encrypts the item log and epoch store at rest (see
+    /// `stash_storage`'s crate doc) — unrelated to any epoch secret or the
+    /// device's own identity keys; the caller sources it from wherever it
+    /// already keeps other local-only secrets (ROADMAP.md's "desktop-only
+    /// local encryption at rest").
+    fn attach_storage(&mut self, data_dir: &Path, storage_key: StorageKey) -> Result<(), OpenError> {
+        let item_store = ItemOpStore::open(data_dir.join("items.sqlite3"), storage_key)?;
         let membership_store = MembershipOpStore::open(data_dir.join("membership.sqlite3"))?;
-        let epoch_store = EpochStore::open(data_dir.join("epoch.sqlite3"))?;
+        let epoch_store = EpochStore::open(data_dir.join("epoch.sqlite3"), storage_key)?;
         let blob_store = BlobStore::open(data_dir.join("blobs"))?;
 
         membership_store.append(&self_signed_join(&self.identity))?;
@@ -283,10 +300,15 @@ impl Engine {
     /// Like `new_genesis`, but membership, epoch, and every item mutation
     /// are durably persisted under `data_dir` (SQLite for the first two —
     /// see `stash_storage::{MembershipOpStore, EpochStore, ItemOpStore}` —
-    /// plus a disk-backed blob store for attachments).
-    pub fn new_genesis_with_storage(identity: DeviceIdentity, data_dir: impl AsRef<Path>) -> Result<Self, OpenError> {
+    /// plus a disk-backed blob store for attachments). See `attach_storage`
+    /// for what `storage_key` is.
+    pub fn new_genesis_with_storage(
+        identity: DeviceIdentity,
+        data_dir: impl AsRef<Path>,
+        storage_key: StorageKey,
+    ) -> Result<Self, OpenError> {
         let mut engine = Self::new_genesis(identity);
-        engine.attach_storage(data_dir.as_ref())?;
+        engine.attach_storage(data_dir.as_ref(), storage_key)?;
         Ok(engine)
     }
 
@@ -294,9 +316,13 @@ impl Engine {
     /// `new_genesis_with_storage` — pairing afterward (`apply_pair_response`)
     /// persists the resulting membership + epoch the same as any other
     /// mutation would.
-    pub fn new_unpaired_with_storage(identity: DeviceIdentity, data_dir: impl AsRef<Path>) -> Result<Self, OpenError> {
+    pub fn new_unpaired_with_storage(
+        identity: DeviceIdentity,
+        data_dir: impl AsRef<Path>,
+        storage_key: StorageKey,
+    ) -> Result<Self, OpenError> {
         let mut engine = Self::new_unpaired(identity);
-        engine.attach_storage(data_dir.as_ref())?;
+        engine.attach_storage(data_dir.as_ref(), storage_key)?;
         Ok(engine)
     }
 
@@ -304,10 +330,13 @@ impl Engine {
     /// log, epoch, and blob store at `data_dir`. If no epoch was ever
     /// saved (the device was persisted before finishing pairing),
     /// `current_epoch()` comes back `None`, same as a fresh `new_unpaired`.
-    pub fn open(identity: DeviceIdentity, data_dir: impl AsRef<Path>) -> Result<Self, OpenError> {
+    /// `storage_key` must be the same key `data_dir` was originally created
+    /// with — a wrong key surfaces as `OpenError::Storage` (AEAD failure),
+    /// not silently wrong data.
+    pub fn open(identity: DeviceIdentity, data_dir: impl AsRef<Path>, storage_key: StorageKey) -> Result<Self, OpenError> {
         let data_dir = data_dir.as_ref();
 
-        let item_store = ItemOpStore::open(data_dir.join("items.sqlite3"))?;
+        let item_store = ItemOpStore::open(data_dir.join("items.sqlite3"), storage_key)?;
         let mut items = ItemLog::new();
         for op in item_store.all_ops()? {
             items.apply(op);
@@ -324,7 +353,7 @@ impl Engine {
         // ever persisting its own join (or predates this feature entirely).
         let _ = membership.apply(&self_signed_join(&identity));
 
-        let epoch_store = EpochStore::open(data_dir.join("epoch.sqlite3"))?;
+        let epoch_store = EpochStore::open(data_dir.join("epoch.sqlite3"), storage_key)?;
         let epoch = epoch_store.load()?.map(|(epoch, secret)| EpochState { epoch, secret });
 
         let blob_store = BlobStore::open(data_dir.join("blobs"))?;

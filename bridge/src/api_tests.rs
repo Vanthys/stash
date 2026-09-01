@@ -16,6 +16,11 @@ async fn spawn_test_relay() -> (String, tempfile::TempDir) {
     (format!("http://{addr}"), dir)
 }
 
+/// Local storage encryption key for tests — see `build_storage_key`'s doc;
+/// real callers source this from the platform keychain, tests just need a
+/// fixed 32 bytes.
+const TEST_STORAGE_KEY: [u8; 32] = [7u8; 32];
+
 async fn new_handle(relay_url: &str) -> (StashHandle, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let identity = StashHandle::generate_identity();
@@ -23,6 +28,7 @@ async fn new_handle(relay_url: &str) -> (StashHandle, tempfile::TempDir) {
         identity.ed25519_seed,
         identity.x25519_secret,
         dir.path().to_string_lossy().to_string(),
+        TEST_STORAGE_KEY.to_vec(),
         relay_url.to_string(),
     )
     .await
@@ -37,6 +43,7 @@ async fn new_unpaired_handle(relay_url: &str) -> (StashHandle, tempfile::TempDir
         identity.ed25519_seed,
         identity.x25519_secret,
         dir.path().to_string_lossy().to_string(),
+        TEST_STORAGE_KEY.to_vec(),
         relay_url.to_string(),
     )
     .await
