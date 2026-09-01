@@ -135,7 +135,7 @@ Items are managed using an Observed-Remove Set (OR-Set) with Last-Write-Wins (LW
 
 * **No Directory Cycles:** Items are addressed by stable ID, avoiding recursive folder conflict resolutions.
 * **Tombstone Compaction:** Deletion tombstones are garbage-collected locally once an epoch boundary or a 30-day window passes.
-* **Clock Skew Safety (fix pending):** `modified_at` must be a Hybrid Logical Clock value, not a raw Unix timestamp — a device with clock skew or a wrong RTC would otherwise silently and permanently win or lose every future LWW conflict, with no way to detect it after the fact. Pack it as `(physical_ms: 48 bits | logical: 12 bits | device_id_low_bits: 4 bits)` inside the existing `uint64 modified_at` field (section 3), so the wire schema's shape doesn't change — only how the field is generated (`physical_ms` still tracks wall-clock time so LWW stays roughly "latest edit wins" for humans; `logical` guarantees strict per-device monotonicity even under clock rollback) and compared (lexicographic on the packed tuple, not on `physical_ms` alone).
+* **Clock Skew Safety:** `modified_at` is a Hybrid Logical Clock value, not a raw Unix timestamp — a device with clock skew or a wrong RTC can no longer silently and permanently win or lose every future LWW conflict. It is packed as `(physical_ms: 48 bits | logical: 12 bits | device_id_low_bits: 4 bits)` inside the existing `uint64 modified_at` field (section 3), so the wire schema's shape doesn't change — only how the field is generated (`physical_ms` still tracks wall-clock time so LWW stays roughly "latest edit wins" for humans; `logical` guarantees strict per-device monotonicity even under clock rollback) and compared (lexicographic on the packed tuple, not on `physical_ms` alone). Implemented in `core/crdt/src/hlc.rs` (`HlcClock::next`/`observe`); `ItemLog::apply_add` (`core/crdt/src/items.rs`) resolves LWW on the full `(modified_at, created_at, item_id)` tuple so every replica converges on the same winner even in a three-way tie.
 
 ---
 
@@ -201,6 +201,20 @@ replicates through the same `LOG_PUSH`/`LOG_PULL` machinery as the item log (sec
 Any device can emit a signed `DeviceJoin` or `DeviceLeave`. This converges the same way
 the item log does; no rotation logic is needed just to agree on membership.
 
+**Limitation — flat, unilateral admission:** `DeviceJoin` is self-attested (a device
+signs its own identity as proof of key possession) and any active member's copy of the
+log accepts it unconditionally — there is no invitation list, ACL, or second-member
+confirmation checked at this layer. In practice this is safe against an outside
+attacker, because a `DeviceJoin` can only reach a device's `MembershipLog` sealed under
+a `content_key` derived from the current `epoch_secret` (section 9.2), which only a
+current member possesses. But it does mean *any single active member — if malicious or
+compromised — can unilaterally admit an arbitrary device into the group*, with no
+consent or notice from anyone else beyond the resulting `DeviceJoin` eventually showing
+up in their own log. This is a deliberate consequence of "no admin, no consensus"
+(matches the removal side's lack of quorum — section 9.3), reasonable for a handful of
+one person's own devices, but it does not scale to "trust some members more than
+others" or multi-person groups without an additional admission-control layer on top.
+
 ### 9.2 Key exclusion (needs fresh, asymmetrically-delivered secrets)
 
 Excluding a removed device requires randomness that only ever reaches the devices that
@@ -243,6 +257,13 @@ in the other removal. Whichever device notices the fold-in is incomplete just is
 follow-up rotation. Given expected group sizes (a handful of personal devices) this
 costs at most one extra round of wraps and never risks correctness.
 
+**Limitation — no quorum on removal, symmetric power:** any active member can call
+`initiate_rotation` and evict any other active member unilaterally — there is no
+majority vote, no "harder to compromise" device, and no way for the remaining members to
+require agreement before a removal takes effect. Combined with 9.1's admission model,
+every member has equal, independent power to both add and remove any other member;
+the protocol treats all devices as equally trusted by construction.
+
 ### 9.4 Self-healing catch-up
 
 A device that was offline during a rotation, or joins after one, wasn't a wrap
@@ -279,6 +300,11 @@ are derived from the epoch it's trying to recover in the first place.
 * **Doesn't:** protect against a removed device that was secretly re-added under a new
   identity by a colluding remaining member — key exclusion is only as good as the humans
   deciding who to remove.
+* **Doesn't:** give forward secrecy for a device that stays in the group. Any
+  long-lived member retains every `epoch_secret` it ever held (needed to decrypt
+  historical content, per the append-only-log model in section 1), so compromising that
+  device leaks everything it has ever synced, not only current-epoch traffic — this is a
+  strictly larger exposure than the "removed device" case above, not a smaller one.
 
 ### 9.6 The Control Channel
 

@@ -2,6 +2,7 @@
 name = "stash-crdt"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 stash-crypto = { path = "../crypto" }

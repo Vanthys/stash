@@ -8,6 +8,7 @@ sync is an optimization; a blind relay is the always-available fallback.
 - **Workspace layout**: [docs/layout.md](docs/layout.md)
 - **App**: [app/](app/) (Flutter, via `flutter_rust_bridge`)
 - **Relay deployment**: [server/DEPLOY.md](server/DEPLOY.md)
+- **Roadmap & known limitations**: [ROADMAP.md](ROADMAP.md)
 
 ## Workspace
 

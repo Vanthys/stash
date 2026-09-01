@@ -7,15 +7,29 @@ stash/
 ├── core/                            # Plain grouping folder (no manifest) — pure domain logic & protocols
 │   ├── crypto/                      # stash-crypto (ChaCha20, Ed25519, HMAC tokens)
 │   ├── schema/                      # stash-schema (Protobuf/Wire frames)
-│   ├── crdt/                        # stash-crdt (OR-Set, Vector clocks, LWW)
+│   ├── crdt/                        # stash-crdt (OR-Set item log, HLC, epoch rotation)
+│   │   └── src/
+│   │       ├── items.rs             # ItemLog: OR-Set + LWW field resolution, tombstones
+│   │       ├── hlc.rs                # Hybrid Logical Clock — clock-skew-safe modified_at
+│   │       ├── rotation.rs           # MembershipSet + epoch key rotation (technical.md §9)
+│   │       ├── envelope.rs           # Seals/opens WireEnvelope frames using EpochState
+│   │       ├── pairing.rs            # PAIR_REQUEST/PAIR_RESPONSE bootstrap (technical.md §7)
+│   │       └── control.rs            # Stable control-channel (technical.md §9.6)
 │   ├── storage/                     # stash-storage (SQLite metadata + local blob disk store)
 │   ├── transport/                   # stash-transport (mDNS, rustls, WS client)
 │   └── engine/                      # stash-engine (Actor event loop, sync coordinator)
+│       └── src/
+│           ├── lib.rs               # Engine struct; unit tests split out to lib_tests.rs
+│           ├── lib_tests.rs
+│           ├── sync.rs              # Sync coordinator; unit tests split out to sync_tests.rs
+│           ├── sync_tests.rs
+│           └── background.rs
 │
 ├── bridge/                          # Rust <-> Dart FFI boundary
 │   ├── Cargo.toml                   # Depends on stash-engine & flutter_rust_bridge
 │   └── src/
-│       ├── api.rs                   # Exposed Rust functions & Dart Stream sinks
+│       ├── api.rs                   # Exposed Rust functions & Dart Stream sinks; unit tests split out to api_tests.rs
+│       ├── api_tests.rs
 │       └── lib.rs
 │
 ├── server/                          # Standalone Cloud Mailbox / Relay daemon
@@ -48,3 +62,27 @@ stash/
         │       ├── pairing/         # QR code scanning & key exchange UI
         │       └── devices/         # Connected LAN peers & sync status
         └── test/
+
+## Test placement convention
+
+Rust unit tests default to an inline `#[cfg(test)] mod tests { ... }` at the
+bottom of the file they cover — the idiomatic default, and fine for anything
+under ~300 lines total. Once a file's own logic is already large enough that
+an inline test module buries it (roughly: source body over ~600 lines, or the
+test module rivaling the source in size), split the tests out with Rust's
+out-of-line module form instead of leaving them inline or moving them to
+`tests/` (which would make them integration tests with no access to private
+items):
+
+```rust
+// at the bottom of foo.rs
+#[cfg(test)]
+#[path = "foo_tests.rs"]
+mod tests;
+```
+
+`foo_tests.rs` still compiles as `foo::tests` with full access to `foo`'s
+private items — nothing about visibility or `use super::*;` changes, only
+where the bytes live. Current examples: `core/engine/src/lib.rs` /
+`lib_tests.rs`, `core/engine/src/sync.rs` / `sync_tests.rs`, and
+`bridge/src/api.rs` / `api_tests.rs`.
