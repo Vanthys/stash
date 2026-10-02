@@ -15,3 +15,21 @@ bool looksLikeUrl(String text) {
   if (uri == null) return false;
   return (uri.scheme == 'http' || uri.scheme == 'https') && uri.host.isNotEmpty;
 }
+
+/// Canonical form of a user-entered relay URL: trimmed, trailing slashes
+/// dropped (the client appends `/mailbox/...` itself, so `https://host/`
+/// would otherwise produce `//mailbox` and 404 on every call), and `null`
+/// for blank — "no relay".
+String? normalizeRelayUrl(String? text) {
+  final trimmed = text?.trim() ?? '';
+  if (trimmed.isEmpty) return null;
+  return trimmed.replaceAll(RegExp(r'/+$'), '');
+}
+
+/// Canonical form of a relay passphrase: surrounding whitespace dropped (a
+/// stray trailing space from copy-paste derives a completely different
+/// token and fails with a 401), `null` for blank — "public relay".
+String? normalizeRelayPassphrase(String? text) {
+  final trimmed = text?.trim() ?? '';
+  return trimmed.isEmpty ? null : trimmed;
+}

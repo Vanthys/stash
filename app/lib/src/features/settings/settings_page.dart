@@ -4,28 +4,56 @@ import 'package:provider/provider.dart';
 import '../../core/services/link_preview.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/services/theme_settings.dart';
+import '../../core/utils/describe_error.dart';
+import '../../core/utils/looks_like_url.dart';
 import '../../rust/api.dart';
 import '../devices/nodes.dart';
 
-class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key});
+class SettingsPage extends StatefulWidget {
+  /// Scrolls straight to the Relay section — for Home's "No relay
+  /// configured" banner.
+  final bool focusRelay;
+
+  const SettingsPage({super.key, this.focusRelay = false});
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  @override
+  void initState() {
+    super.initState();
+    if (widget.focusRelay) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final target = _RelaySection.anchor.currentContext;
+        if (target != null) Scrollable.ensureVisible(target, duration: const Duration(milliseconds: 300));
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
-      body: ListView(
-        children: const [
-          _AppearanceSection(),
-          Divider(),
-          _LinkPreviewsSection(),
-          Divider(),
-          _SyncSection(),
-          Divider(),
-          _DevicesSection(),
-          Divider(),
-          _RelaySection(),
-        ],
+      // A plain scroll view rather than a lazy ListView, so the Relay
+      // section is always built and `focusRelay` can scroll to it.
+      body: SingleChildScrollView(
+        child: Column(
+          children: const [
+            _AppearanceSection(),
+            Divider(),
+            _LinkPreviewsSection(),
+            Divider(),
+            _SyncSection(),
+            Divider(),
+            _DevicesSection(),
+            Divider(),
+            _RelaySection(),
+            Divider(),
+            _ResetSection(),
+          ],
+        ),
       ),
     );
   }
@@ -103,9 +131,13 @@ class _AccentSwatch extends StatelessWidget {
             border: selected ? Border.all(color: Theme.of(context).colorScheme.onSurface, width: 2) : null,
           ),
           child: selected
-              ? Icon(Icons.check, color: ThemeData.estimateBrightnessForColor(accent.seed) == Brightness.dark
-                  ? Colors.white
-                  : Colors.black, size: 18)
+              ? Icon(
+                  Icons.check,
+                  color: ThemeData.estimateBrightnessForColor(accent.seed) == Brightness.dark
+                      ? Colors.white
+                      : Colors.black,
+                  size: 18,
+                )
               : null,
         ),
       ),
@@ -234,6 +266,8 @@ class _DevicesSection extends StatelessWidget {
 class _RelaySection extends StatefulWidget {
   const _RelaySection();
 
+  static final anchor = GlobalKey();
+
   @override
   State<_RelaySection> createState() => _RelaySectionState();
 }
@@ -243,6 +277,7 @@ class _RelaySectionState extends State<_RelaySection> {
   final _passphraseController = TextEditingController();
   bool _obscurePassphrase = true;
   bool _loaded = false;
+  bool _saving = false;
 
   @override
   void initState() {
@@ -270,11 +305,20 @@ class _RelaySectionState extends State<_RelaySection> {
   Widget build(BuildContext context) {
     final service = context.read<StashService>();
     return Column(
+      key: _RelaySection.anchor,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Padding(
           padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
           child: Text('Relay', style: TextStyle(fontWeight: FontWeight.bold)),
+        ),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Text(
+            'All devices in a stash must use the same relay and passphrase. '
+            'Devices joining later get these settings from the pairing code.',
+            style: TextStyle(fontSize: 12),
+          ),
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -308,20 +352,126 @@ class _RelaySectionState extends State<_RelaySection> {
           child: Align(
             alignment: Alignment.centerRight,
             child: TextButton(
-              onPressed: () async {
-                await service.setRelayUrl(_urlController.text.trim());
-                await service.setRelayPassphrase(_passphraseController.text);
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Saved — takes effect next time the app opens')),
-                  );
-                }
-              },
-              child: const Text('Save'),
+              onPressed: !_loaded || _saving
+                  ? null
+                  : () async {
+                      final url = normalizeRelayUrl(_urlController.text);
+                      if (url != null && !looksLikeUrl(url)) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Enter a full http(s):// relay URL, or leave it blank')),
+                        );
+                        return;
+                      }
+                      setState(() => _saving = true);
+                      final messenger = ScaffoldMessenger.of(context);
+                      try {
+                        await service.setRelay(
+                          url: url,
+                          passphrase: normalizeRelayPassphrase(_passphraseController.text),
+                        );
+                        _urlController.text = url ?? '';
+                        messenger.showSnackBar(const SnackBar(content: Text('Relay settings saved and applied')));
+                      } catch (e) {
+                        messenger.showSnackBar(
+                          SnackBar(content: Text('Could not apply relay settings: ${describeError(e)}')),
+                        );
+                      } finally {
+                        if (mounted) setState(() => _saving = false);
+                      }
+                    },
+              child: Text(_saving ? 'Saving...' : 'Save'),
             ),
           ),
         ),
       ],
+    );
+  }
+}
+
+/// "Reset local data" — the recovery path for a stash that's stuck (wrong
+/// relay group, unopenable store, ...). Requires typing a word rather than
+/// one tap, since it deletes this device's copy of everything.
+class _ResetSection extends StatefulWidget {
+  const _ResetSection();
+
+  @override
+  State<_ResetSection> createState() => _ResetSectionState();
+}
+
+class _ResetSectionState extends State<_ResetSection> {
+  static const _confirmWord = 'reset';
+  final _controller = TextEditingController();
+  bool _expanded = false;
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Reset', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          const Text(
+            'Deletes this device\'s identity, keys, relay settings and local items, then starts over. '
+            'Items come back from your other devices after pairing again; items that exist only on '
+            'this device are lost.',
+            style: TextStyle(fontSize: 12),
+          ),
+          const SizedBox(height: 8),
+          if (!_expanded)
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
+              onPressed: () => setState(() => _expanded = true),
+              child: const Text('Reset local data...'),
+            )
+          else ...[
+            TextField(
+              controller: _controller,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'Type "$_confirmWord" to confirm',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                TextButton(
+                  onPressed: () => setState(() {
+                    _expanded = false;
+                    _controller.clear();
+                  }),
+                  child: const Text('Cancel'),
+                ),
+                const Spacer(),
+                FilledButton(
+                  style: FilledButton.styleFrom(backgroundColor: scheme.error, foregroundColor: scheme.onError),
+                  onPressed: _busy || _controller.text.trim().toLowerCase() != _confirmWord
+                      ? null
+                      : () async {
+                          setState(() => _busy = true);
+                          final navigator = Navigator.of(context);
+                          await context.read<StashService>().resetLocalData();
+                          // The root now shows onboarding; drop this route
+                          // (and anything else pushed above the root).
+                          navigator.popUntil((route) => route.isFirst);
+                        },
+                  child: const Text('Delete everything'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

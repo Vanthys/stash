@@ -27,11 +27,7 @@ class HomePage extends StatelessWidget {
           IconButton(
             tooltip: 'Sync now',
             icon: service.syncing
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
                 : const Icon(Icons.sync),
             onPressed: service.syncing ? null : () => _syncNow(context),
           ),
@@ -42,9 +38,32 @@ class HomePage extends StatelessWidget {
           ),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: () => _syncNow(context),
-        child: _HomeDropTarget(child: _ItemGrid(items: service.items)),
+      body: Column(
+        children: [
+          if (!service.hasRelay)
+            _StatusBanner(
+              icon: Icons.cloud_off_outlined,
+              text: 'No relay configured — items stay on this device and nothing syncs.',
+              actionLabel: 'Set up relay',
+              onAction: () =>
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
+            )
+          else if (service.syncError != null)
+            _StatusBanner(
+              icon: Icons.sync_problem_outlined,
+              text: 'Background sync is failing: ${service.syncError}',
+              actionLabel: 'Relay settings',
+              isError: true,
+              onAction: () =>
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
+            ),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: () => _syncNow(context),
+              child: _HomeDropTarget(child: _ItemGrid(items: service.items)),
+            ),
+          ),
+        ],
       ),
       floatingActionButton: FloatingActionButton(
         onPressed: () => showComposeSheet(context),
@@ -62,6 +81,52 @@ class HomePage extends StatelessWidget {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Sync failed: ${e.message}')));
       }
     }
+  }
+}
+
+/// A persistent, non-dismissable notice above the item grid for states where
+/// sync can't work (no relay, relay rejecting this device) — these used to
+/// fail silently, which made "nothing syncs" look like a mystery.
+class _StatusBanner extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  final String actionLabel;
+  final VoidCallback onAction;
+  final bool isError;
+
+  const _StatusBanner({
+    required this.icon,
+    required this.text,
+    required this.actionLabel,
+    required this.onAction,
+    this.isError = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final background = isError ? scheme.errorContainer : scheme.secondaryContainer;
+    final foreground = isError ? scheme.onErrorContainer : scheme.onSecondaryContainer;
+    return Material(
+      color: background,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+        child: Row(
+          children: [
+            Icon(icon, color: foreground, size: 20),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(text, style: TextStyle(color: foreground)),
+            ),
+            TextButton(
+              onPressed: onAction,
+              style: TextButton.styleFrom(foregroundColor: foreground),
+              child: Text(actionLabel),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

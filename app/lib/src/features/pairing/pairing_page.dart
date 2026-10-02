@@ -1,8 +1,8 @@
 // Pairing has two sides, both handled here:
 //  - "Invite a device": this (already-paired) device shows its own accept
-//    flow — paste (or scan) the new device's request bytes, get back
-//    response bytes.
-//  - "Join a stash": a fresh, unpaired device shows its own request bytes
+//    flow — scan (or paste) the new device's request code, get back a
+//    response code carrying this stash's relay settings (`PairEnvelope`).
+//  - "Join a stash": a fresh, unpaired device shows its own request code
 //    (as a QR code) and waits for the response — which arrives on its own
 //    (the accepting device delivers it via the relay, see
 //    `StashService.pairingPollResponse`'s doc), with paste kept as a manual
@@ -12,7 +12,6 @@
 // macOS-only — paste still works everywhere, which keeps pairing usable on
 // desktop, not just phone-to-phone.
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -22,9 +21,9 @@ import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../rust/api.dart' show PairAcceptResult;
 import '../../core/utils/describe_error.dart';
-import '../home/home_page.dart';
-import '../onboarding/onboarding_page.dart';
+import 'pair_envelope.dart';
 import 'qr_scanner_page.dart';
 
 /// Camera scanning is only wired up for `mobile_scanner`'s supported
@@ -32,8 +31,10 @@ import 'qr_scanner_page.dart';
 bool get _cameraScanAvailable => !kIsWeb && (Platform.isAndroid || Platform.isIOS || Platform.isMacOS);
 
 class PairingPage extends StatefulWidget {
-  /// True right after `startUnpairedStash()` — this device has no group yet
-  /// and should open straight on the "Join a stash" tab.
+  /// True while `StashService.lifecycle == joining` — this device has no
+  /// group yet, so it shows only the "Join a stash" flow, as the app's root
+  /// screen (see `main.dart`'s `_Root`). Navigation in and out of it is
+  /// driven by the lifecycle, never pushed/popped imperatively.
   final bool joiningFresh;
 
   const PairingPage({super.key, this.joiningFresh = false});
@@ -65,16 +66,9 @@ class _PairingPageState extends State<PairingPage> with SingleTickerProviderStat
   }
 
   /// Undoes the local single-device setup `startUnpairedStash()` just
-  /// created (see `StashService.cancelJoinAttempt`'s doc) and returns to
-  /// onboarding — only reachable before pairing succeeds (see `_JoinTab`'s
-  /// `onPaired`, which replaces this whole route once it does, taking the
-  /// cancel button with it).
-  Future<void> _cancelJoin(BuildContext context) async {
-    await context.read<StashService>().cancelJoinAttempt();
-    if (context.mounted) {
-      Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const OnboardingPage()));
-    }
-  }
+  /// created (see `StashService.cancelJoinAttempt`'s doc). The lifecycle
+  /// switching to `needsOnboarding` is what takes this screen away.
+  Future<void> _cancelJoin(BuildContext context) => context.read<StashService>().cancelJoinAttempt();
 
   @override
   Widget build(BuildContext context) {
@@ -93,10 +87,7 @@ class _PairingPageState extends State<PairingPage> with SingleTickerProviderStat
               onPressed: () => _cancelJoin(context),
             ),
           ),
-          body: _JoinTab(
-            onPaired: () =>
-                Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const HomePage())),
-          ),
+          body: const _JoinTab(),
         ),
       );
     }
@@ -111,24 +102,22 @@ class _PairingPageState extends State<PairingPage> with SingleTickerProviderStat
           ],
         ),
       ),
-      body: TabBarView(
-        controller: _tab,
-        children: const [_InviteTab(), _JoinTab()],
-      ),
+      body: TabBarView(controller: _tab, children: const [_InviteTab(), _JoinTab()]),
     );
   }
 }
 
-/// Shows scanned/pasted bytes as both a QR code and selectable base64 text.
-class _BytesCode extends StatelessWidget {
-  final Uint8List bytes;
+/// Shows a pairing code (see `PairEnvelope`) as both a QR code and
+/// selectable text.
+class _PairingCode extends StatelessWidget {
+  final String code;
   final String caption;
+  final String? note;
 
-  const _BytesCode({required this.bytes, required this.caption});
+  const _PairingCode({required this.code, required this.caption, this.note});
 
   @override
   Widget build(BuildContext context) {
-    final b64 = base64Encode(bytes);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -137,14 +126,22 @@ class _BytesCode extends StatelessWidget {
         Container(
           padding: const EdgeInsets.all(16),
           color: Colors.white,
-          child: QrImageView(data: b64, size: 220),
+          child: QrImageView(data: code, size: 240),
         ),
+        if (note != null) ...[
+          const SizedBox(height: 8),
+          Text(note!, textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
+        ],
         const SizedBox(height: 12),
-        SelectableText(b64, textAlign: TextAlign.center, style: const TextStyle(fontFamily: 'monospace', fontSize: 11)),
+        SelectableText(
+          code,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+        ),
         const SizedBox(height: 8),
         TextButton.icon(
           onPressed: () async {
-            await Clipboard.setData(ClipboardData(text: b64));
+            await Clipboard.setData(ClipboardData(text: code));
             if (context.mounted) {
               ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Copied to clipboard')));
             }
@@ -157,15 +154,41 @@ class _BytesCode extends StatelessWidget {
   }
 }
 
+/// A short status line under pairing UI: neutral, warning or error.
+class _Notice extends StatelessWidget {
+  final String text;
+  final bool isError;
+
+  const _Notice(this.text, {this.isError = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isError ? scheme.errorContainer : scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        text,
+        textAlign: TextAlign.center,
+        style: TextStyle(color: isError ? scheme.onErrorContainer : scheme.onSecondaryContainer),
+      ),
+    );
+  }
+}
+
 /// Scan-first, paste-as-fallback: when camera scanning is available, "Scan
 /// QR code" is the prominent primary action and the paste textbox starts
 /// collapsed behind an "enter manually" toggle — scanning a QR someone is
 /// physically holding up is faster and less error-prone than transcribing a
-/// base64 blob. On a platform with no camera support at all (desktop other
+/// long code. On a platform with no camera support at all (desktop other
 /// than macOS), the textbox is the only option, so it's simply always shown.
 class _PasteField extends StatefulWidget {
   final String label;
-  final Future<void> Function(Uint8List bytes) onSubmit;
+  final Future<void> Function(PairEnvelope envelope) onSubmit;
 
   const _PasteField({required this.label, required this.onSubmit});
 
@@ -185,33 +208,28 @@ class _PasteFieldState extends State<_PasteField> {
     super.dispose();
   }
 
-  Future<void> _submitBytes(Uint8List bytes) async {
+  Future<void> _submitText(String text) async {
+    final envelope = PairEnvelope.tryParse(text);
+    if (envelope == null) {
+      setState(() => _error = "That doesn't look like a pairing code.");
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      await widget.onSubmit(bytes);
+      await widget.onSubmit(envelope);
     } catch (e) {
-      setState(() => _error = describeError(e));
+      if (mounted) setState(() => _error = describeError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _submitPasted() async {
-    try {
-      await _submitBytes(base64Decode(_controller.text.trim()));
-    } catch (e) {
-      // base64Decode itself can throw before _submitBytes's try/catch is
-      // reached — still needs to land in the same error slot.
-      if (mounted) setState(() => _error = describeError(e));
-    }
-  }
-
   Future<void> _scan() async {
-    final bytes = await Navigator.of(context).push<Uint8List>(MaterialPageRoute(builder: (_) => const QrScannerPage()));
-    if (bytes != null) await _submitBytes(bytes);
+    final text = await Navigator.of(context).push<String>(MaterialPageRoute(builder: (_) => const QrScannerPage()));
+    if (text != null) await _submitText(text);
   }
 
   Widget get _manualField => Column(
@@ -227,7 +245,7 @@ class _PasteFieldState extends State<_PasteField> {
       SizedBox(
         width: double.infinity,
         child: FilledButton(
-          onPressed: _busy ? null : _submitPasted,
+          onPressed: _busy ? null : () => _submitText(_controller.text),
           child: _busy ? const CircularProgressIndicator() : const Text('Submit'),
         ),
       ),
@@ -278,36 +296,71 @@ class _InviteTab extends StatefulWidget {
 }
 
 class _InviteTabState extends State<_InviteTab> {
-  Uint8List? _responseBytes;
+  String? _responseCode;
+  PairAcceptResult? _result;
+
+  /// Set when the new device's request says it's on a different relay (or
+  /// none) — automatic delivery can't reach it, so it must scan the code.
+  String? _relayMismatch;
+
+  Future<void> _accept(StashService service, PairEnvelope request) async {
+    final result = await service.pairingAccept(request.bytes);
+    final ownUrl = await service.relayUrl();
+    final ownPassphrase = await service.relayPassphrase();
+    String? mismatch;
+    if (request.carriesRelayInfo && request.relayUrl != ownUrl) {
+      mismatch = request.relayUrl == null
+          ? 'The new device has no relay configured.'
+          : 'The new device is using a different relay (${request.relayUrl}).';
+      mismatch += ' Scan the code below on it — it will switch to this stash\'s relay automatically.';
+    }
+    setState(() {
+      _result = result;
+      _relayMismatch = mismatch;
+      _responseCode = PairEnvelope(
+        kind: PairEnvelopeKind.response,
+        bytes: result.responseBytes,
+        relayUrl: ownUrl,
+        relayPassphrase: ownPassphrase,
+      ).encode();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final service = context.read<StashService>();
+    final result = _result;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
           const Text(
-            "Paste the request bytes shown on the new device's \"Join a stash\" tab.",
+            "Scan or paste the code shown on the new device's \"Join a stash\" screen.",
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 16),
-          _PasteField(
-            label: 'Request bytes',
-            onSubmit: (bytes) async {
-              final response = await service.pairingAccept(bytes);
-              setState(() => _responseBytes = response);
-            },
-          ),
-          if (_responseBytes != null) ...[
-            const SizedBox(height: 32),
-            const Text(
-              "Sent automatically - the new device should finish on its own. "
-              "If it doesn't, send it this manually:",
-              textAlign: TextAlign.center,
+          _PasteField(label: 'Request code', onSubmit: (envelope) => _accept(service, envelope)),
+          if (result != null && _responseCode != null) ...[
+            const SizedBox(height: 24),
+            if (_relayMismatch != null)
+              _Notice(_relayMismatch!, isError: true)
+            else if (result.relayDelivered)
+              const _Notice(
+                'Sent via the relay — the new device should finish on its own. '
+                'If it doesn\'t within a few seconds, scan the code below on it.',
+              )
+            else
+              _Notice(
+                'Automatic delivery failed: ${result.relayError ?? 'unknown error'}\n'
+                'Scan the code below on the new device instead.',
+                isError: true,
+              ),
+            const SizedBox(height: 16),
+            _PairingCode(
+              code: _responseCode!,
+              caption: 'Response code',
+              note: 'Includes this stash\'s relay settings (and passphrase) — only show it to your own devices.',
             ),
-            const SizedBox(height: 12),
-            _BytesCode(bytes: _responseBytes!, caption: 'Response bytes'),
           ],
         ],
       ),
@@ -316,14 +369,7 @@ class _InviteTabState extends State<_InviteTab> {
 }
 
 class _JoinTab extends StatefulWidget {
-  /// Called once pairing actually succeeds — `null` when this tab is shown
-  /// alongside "Invite a device" (an already-paired device has somewhere
-  /// real to go already; nothing to navigate to). When set, the caller owns
-  /// navigating away — see `PairingPage`'s `joiningFresh` branch, which
-  /// replaces the whole route with [HomePage].
-  final VoidCallback? onPaired;
-
-  const _JoinTab({this.onPaired});
+  const _JoinTab();
 
   @override
   State<_JoinTab> createState() => _JoinTabState();
@@ -332,9 +378,19 @@ class _JoinTab extends StatefulWidget {
 class _JoinTabState extends State<_JoinTab> {
   static const _pollInterval = Duration(seconds: 2);
 
-  Uint8List? _requestBytes;
+  String? _requestCode;
+  String? _loadError;
   bool _done = false;
   Timer? _pollTimer;
+
+  /// The most recent failure checking the relay for a response — shown
+  /// rather than swallowed, so a wrong passphrase/URL doesn't look like an
+  /// endless "waiting". Cleared by the next successful poll.
+  String? _pollError;
+
+  /// Set when an automatically delivered response arrived but couldn't be
+  /// applied (e.g. a stale one from an earlier attempt).
+  String? _applyError;
 
   /// Only consulted when `_hasRelay` — whether the manual scan/paste
   /// fallback section is shown. Starts collapsed: with a relay configured,
@@ -342,14 +398,9 @@ class _JoinTabState extends State<_JoinTab> {
   bool _showManualResponse = false;
 
   /// `null` while loading, then whether this device has a relay configured
-  /// at all. Drives two things: whether polling for an automatically
-  /// delivered response is worth starting in the first place (with
-  /// `MailboxClient::disabled()` on the Rust side, every poll would just
-  /// fail immediately — see `docs/roadmap.md`'s "Relay choice" item), and
-  /// whether the manual scan/paste section defaults to a collapsed
-  /// fallback (relay configured: auto-delivery is the expected path) or
-  /// shown directly (no relay: it's the *only* path, scanning the other
-  /// device's QR still works with no network at all).
+  /// at all. Without one there's no automatic delivery to poll for, and
+  /// scanning the other device's response code is the only path (which
+  /// also hands this device the group's relay settings).
   bool? _hasRelay;
 
   @override
@@ -366,43 +417,47 @@ class _JoinTabState extends State<_JoinTab> {
 
   Future<void> _load() async {
     final service = context.read<StashService>();
-    final bytesFuture = service.pairingRequestBytes();
-    final relayUrlFuture = service.relayUrl();
-    final bytes = await bytesFuture;
-    final relayUrl = await relayUrlFuture;
-    if (!mounted) return;
-    setState(() {
-      _requestBytes = bytes;
-      _hasRelay = relayUrl != null;
-    });
-    if (_hasRelay!) _pollTimer = Timer.periodic(_pollInterval, (_) => _poll());
+    try {
+      final bytes = await service.pairingRequestBytes();
+      final relayUrl = await service.relayUrl();
+      if (!mounted) return;
+      setState(() {
+        _requestCode = PairEnvelope(kind: PairEnvelopeKind.request, bytes: bytes, relayUrl: relayUrl).encode();
+        _hasRelay = relayUrl != null;
+      });
+      if (_hasRelay!) _pollTimer = Timer.periodic(_pollInterval, (_) => _poll());
+    } catch (e) {
+      if (mounted) setState(() => _loadError = describeError(e));
+    }
   }
 
   /// Checks whether an accepting device has already delivered a response via
-  /// the relay (see `StashService.pairingPollResponse`'s doc). Failures here
-  /// (relay unreachable, offline) are expected and transient during
-  /// background polling — swallowed rather than surfaced, since the manual
-  /// paste field below is always right there as a fallback either way.
+  /// the relay (see `StashService.pairingPollResponse`'s doc). Keeps polling
+  /// through failures (could be transient), but shows the latest one.
   Future<void> _poll() async {
     final service = context.read<StashService>();
     Uint8List? bytes;
     try {
       bytes = await service.pairingPollResponse();
-    } catch (_) {
+      if (mounted && _pollError != null) setState(() => _pollError = null);
+    } catch (e) {
+      if (mounted) setState(() => _pollError = describeError(e));
       return;
     }
     if (bytes == null || !mounted) return;
     _pollTimer?.cancel();
     try {
       await service.pairingApplyResponse(bytes);
+      if (mounted) setState(() => _done = true);
+    } catch (e) {
+      // Polling stays stopped so it doesn't retry the same bad bytes; the
+      // manual scan/paste path below is the way forward.
       if (mounted) {
-        setState(() => _done = true);
-        widget.onPaired?.call();
+        setState(() {
+          _applyError = "Received a response but couldn't apply it: ${describeError(e)}";
+          _showManualResponse = true;
+        });
       }
-    } catch (_) {
-      // Leave the paste field as the fallback if this specific response
-      // somehow didn't apply (e.g. a stale one from a previous attempt) —
-      // polling stays stopped so it doesn't retry the same bad bytes.
     }
   }
 
@@ -410,50 +465,59 @@ class _JoinTabState extends State<_JoinTab> {
   Widget build(BuildContext context) {
     final service = context.read<StashService>();
     if (_done) {
+      // Only visible for the "Join" tab on an already-open stash; a fresh
+      // join switches straight to Home via the lifecycle.
       return const Center(
         child: Padding(
           padding: EdgeInsets.all(24),
-          child: Text('Paired! Pull to sync on the home page to fetch the group\'s existing items.'),
+          child: Text('Paired! Existing items will arrive with the next sync.'),
         ),
+      );
+    }
+    if (_loadError != null) {
+      return Padding(
+        padding: const EdgeInsets.all(24),
+        child: _Notice("Couldn't prepare a pairing request: $_loadError", isError: true),
       );
     }
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
-          if (_requestBytes == null)
+          if (_requestCode == null)
             const CircularProgressIndicator()
           else
-            _BytesCode(bytes: _requestBytes!, caption: 'Show this to an existing device'),
+            _PairingCode(code: _requestCode!, caption: 'Show this to a device already in the stash'),
           const SizedBox(height: 24),
-          if (_requestBytes != null) ...[
+          if (_hasRelay == true) ...[
             const Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
                 SizedBox(width: 12),
-                Text('Waiting for a device to accept...'),
+                Flexible(child: Text('Waiting for the other device to accept...')),
               ],
             ),
-            const SizedBox(height: 16),
-          ],
-          if (_hasRelay == true) ...[
-            const Text('Waiting for automatic response...'),
+            if (_pollError != null) ...[
+              const SizedBox(height: 12),
+              _Notice("Can't reach the relay: $_pollError", isError: true),
+            ],
+            if (_applyError != null) ...[const SizedBox(height: 12), _Notice(_applyError!, isError: true)],
             const SizedBox(height: 12),
             TextButton(
               onPressed: () => setState(() => _showManualResponse = !_showManualResponse),
-              child: Text(_showManualResponse ? 'Hide manual entry' : 'Having trouble? Provide it manually'),
+              child: Text(_showManualResponse ? 'Hide manual entry' : 'Having trouble? Scan the response code instead'),
             ),
-            if (_showManualResponse) ...[
-              const SizedBox(height: 8),
-              _joinPasteField(service),
-            ],
+            if (_showManualResponse) ...[const SizedBox(height: 8), _joinPasteField(service)],
           ] else if (_hasRelay == false) ...[
             // No relay configured — there's no automatic delivery to wait
-            // for at all, so the scan/paste step isn't an optional
-            // fallback, it's the only path. Scanning the other device's QR
-            // still needs no network, only paste does.
-            const Text('No relay configured — scan the response QR shown on the other device, or paste it below.'),
+            // for, so scanning the response is the only path. It also
+            // carries the group's relay settings, which this device adopts.
+            const Text(
+              'After the other device accepts, scan the response code it shows. '
+              "This device will pick up the stash's relay settings from it.",
+              textAlign: TextAlign.center,
+            ),
             const SizedBox(height: 16),
             _joinPasteField(service),
           ],
@@ -463,12 +527,15 @@ class _JoinTabState extends State<_JoinTab> {
   }
 
   Widget _joinPasteField(StashService service) => _PasteField(
-    label: 'Response bytes',
-    onSubmit: (bytes) async {
+    label: 'Response code',
+    onSubmit: (envelope) async {
       _pollTimer?.cancel();
-      await service.pairingApplyResponse(bytes);
-      setState(() => _done = true);
-      widget.onPaired?.call();
+      await service.pairingApplyResponse(
+        envelope.bytes,
+        relayUrl: envelope.relayUrl,
+        relayPassphrase: envelope.relayPassphrase,
+      );
+      if (mounted) setState(() => _done = true);
     },
   );
 }

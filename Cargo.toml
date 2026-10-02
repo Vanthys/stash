@@ -15,3 +15,14 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+
+# The relay passphrase KDF (`stash_crypto::derive_relay_token`, 600k
+# PBKDF2-HMAC-SHA256 rounds) runs on every app start; unoptimised debug
+# builds (Linux `flutter run` builds the bridge in debug) made that take
+# many seconds. Optimising just the hash crates keeps debug builds fast
+# to compile while making the KDF bearable.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.hmac]
+opt-level = 3

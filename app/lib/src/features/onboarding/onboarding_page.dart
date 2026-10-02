@@ -4,13 +4,14 @@ import 'package:provider/provider.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/looks_like_url.dart';
-import '../pairing/pairing_page.dart';
 
 /// First-launch screen: optionally pick a relay — no default (see
 /// docs/roadmap.md's "Relay choice" item), and no *requirement* either,
 /// since a relay-less stash is a legitimate choice for purely local,
 /// single-device use — then either start a brand-new, single-device stash
-/// or start unpaired and join an existing one via [PairingPage].
+/// or start unpaired and join an existing one (`StashLifecycle.joining`,
+/// which the root swaps to the pairing flow; joining can also leave the
+/// relay blank and take it from the other device's response code).
 class OnboardingPage extends StatefulWidget {
   const OnboardingPage({super.key});
 
@@ -37,8 +38,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
   /// Blank is valid (means "no relay") — only a non-empty value that
   /// doesn't parse as a URL blocks continuing.
   bool get _relayUrlIsValid {
-    final text = _relayUrlController.text.trim();
-    return text.isEmpty || looksLikeUrl(text);
+    final url = normalizeRelayUrl(_relayUrlController.text);
+    return url == null || looksLikeUrl(url);
   }
 
   @override
@@ -64,9 +65,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
   @override
   Widget build(BuildContext context) {
     final service = context.read<StashService>();
-    final relayUrlText = _relayUrlController.text.trim();
-    final relayUrl = relayUrlText.isEmpty ? null : relayUrlText;
-    final relayPassphrase = _relayPassphraseController.text.isEmpty ? null : _relayPassphraseController.text;
+    final relayUrl = normalizeRelayUrl(_relayUrlController.text);
+    final relayPassphrase = normalizeRelayPassphrase(_relayPassphraseController.text);
 
     return Scaffold(
       body: Center(
@@ -94,10 +94,17 @@ class _OnboardingPageState extends State<OnboardingPage> {
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      "Couldn't open your existing stash on this device: "
-                      '(${service.bootstrapError}).',
+                      "Couldn't open your existing stash on this device:\n${service.bootstrapError}\n\n"
+                      'Starting a new stash or joining one below replaces it; your other devices still have '
+                      'your synced items. Or reset now to clear it out first.',
                       style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer, fontSize: 12),
                     ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton.icon(
+                    onPressed: _busy ? null : () => _run(service.resetLocalData),
+                    icon: const Icon(Icons.restart_alt),
+                    label: const Text('Reset local data'),
                   ),
                 ],
                 const SizedBox(height: 32),
@@ -112,7 +119,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   const Align(
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      'Leave blank to use Stash locally on this device only. Relay is currently needed for core functionality.',
+                      'Needed to sync between devices. Leave blank to use Stash on this device only — or, when '
+                      "joining an existing stash, to take the relay from the other device's pairing code.",
                       style: TextStyle(fontSize: 12),
                     ),
                   ),
@@ -144,9 +152,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   FilledButton.icon(
                     onPressed: !_relayUrlIsValid
                         ? null
-                        : () => _run(
-                            () => service.createNewStash(relayUrl: relayUrl, relayPassphrase: relayPassphrase),
-                          ),
+                        : () =>
+                              _run(() => service.createNewStash(relayUrl: relayUrl, relayPassphrase: relayPassphrase)),
                     icon: const Icon(Icons.add_circle_outline),
                     label: const Text('Start a new stash'),
                   ),
@@ -154,13 +161,9 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   OutlinedButton.icon(
                     onPressed: !_relayUrlIsValid
                         ? null
-                        : () => _run(() async {
-                            await service.startUnpairedStash(relayUrl: relayUrl, relayPassphrase: relayPassphrase);
-                            if (!mounted) return;
-                            Navigator.of(
-                              context,
-                            ).pushReplacement(MaterialPageRoute(builder: (_) => const PairingPage(joiningFresh: true)));
-                          }),
+                        : () => _run(
+                            () => service.startUnpairedStash(relayUrl: relayUrl, relayPassphrase: relayPassphrase),
+                          ),
                     icon: const Icon(Icons.qr_code_scanner),
                     label: const Text('Join an existing stash'),
                   ),
@@ -174,7 +177,10 @@ class _OnboardingPageState extends State<OnboardingPage> {
                         foregroundColor: Theme.of(context).colorScheme.outline,
                       ),
                       onPressed: () => setState(() => _devShortcutExpanded = !_devShortcutExpanded),
-                      child: Text(_devShortcutExpanded ? 'Hide' : 'Development shortcut', style: const TextStyle(fontSize: 11)),
+                      child: Text(
+                        _devShortcutExpanded ? 'Hide' : 'Development shortcut',
+                        style: const TextStyle(fontSize: 11),
+                      ),
                     ),
                   ),
                   if (_devShortcutExpanded) ...[

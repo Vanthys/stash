@@ -36,6 +36,11 @@ pub enum SyncTick {
     MailboxPolled(SyncSummary),
     ControlPolled(SyncSummary),
     DirectReceived(SyncSummary),
+    /// A mailbox or control-channel poll failed for a reason other than
+    /// "no relay configured" (that's a deliberate, steady state — see the
+    /// poll loop). Carries the error's display text so a UI can show it
+    /// instead of failures only ever reaching stderr.
+    PollFailed(String),
 }
 
 /// Owns the spawned tasks; dropping it stops them (see `Drop`). Cloning the
@@ -80,14 +85,20 @@ impl BackgroundSync {
                         // loop ticks forever, so logging it every interval
                         // would just be noise, not a real recurring failure.
                         Err(SyncError::Transport(TransportError::NoRelayConfigured)) => {}
-                        Err(e) => eprintln!("stash-engine: mailbox poll failed: {e}"),
+                        Err(e) => {
+                            eprintln!("stash-engine: mailbox poll failed: {e}");
+                            let _ = ticks.send(SyncTick::PollFailed(e.to_string()));
+                        }
                     }
                     match sync::pull_and_apply_control(&mut guard, &mailbox_client, now).await {
                         Ok(summary) => {
                             let _ = ticks.send(SyncTick::ControlPolled(summary));
                         }
                         Err(SyncError::Transport(TransportError::NoRelayConfigured)) => {}
-                        Err(e) => eprintln!("stash-engine: control-channel poll failed: {e}"),
+                        Err(e) => {
+                            eprintln!("stash-engine: control-channel poll failed: {e}");
+                            let _ = ticks.send(SyncTick::PollFailed(e.to_string()));
+                        }
                     }
                 }
             })

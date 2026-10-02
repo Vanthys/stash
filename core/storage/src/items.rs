@@ -19,7 +19,7 @@
 //! `ItemOp` — `content_type`, `inline_payload`, and (for an attachment)
 //! `attachment_blob_key`, the symmetric key that opens that attachment's
 //! ciphertext on disk — is `wire::encode`d and AEAD-sealed as one blob under
-//! the caller-supplied `StorageKey` (ROADMAP.md's "desktop-only local
+//! the caller-supplied `StorageKey` (docs/roadmap.md's "desktop-only local
 //! encryption at rest"). Only `seq` (an opaque, meaningless row order) stays
 //! outside the ciphertext; nothing content-bearing is queryable in plaintext
 //! SQL, so there's no per-field schema to keep in sync with `StashItem`.
@@ -55,6 +55,7 @@ impl ItemOpStore {
     }
 
     fn init(conn: Connection, key: StorageKey) -> Result<Self, StorageError> {
+        crate::ensure_columns(&conn, "item_ops", &["seq", "nonce", "ciphertext"])?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS item_ops (
                 seq        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -131,6 +132,36 @@ mod tests {
             inline_payload: text.as_bytes().to_vec(),
             attachment: None,
         }
+    }
+
+    /// A database from before local encryption at rest (plaintext columns,
+    /// no `nonce`/`ciphertext`) must fail clearly on open, not later with an
+    /// opaque "no such column".
+    #[test]
+    fn opening_a_pre_encryption_database_is_an_incompatible_schema_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("items.sqlite3");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE item_ops (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind INTEGER NOT NULL,
+                    item_id BLOB NOT NULL
+                );",
+            )
+            .unwrap();
+
+        let err = ItemOpStore::open(&path, KEY).err().expect("old layout must be rejected");
+        assert!(matches!(err, StorageError::IncompatibleSchema { table: "item_ops" }));
+    }
+
+    #[test]
+    fn reopening_a_current_database_is_fine() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("items.sqlite3");
+        ItemOpStore::open(&path, KEY).unwrap();
+        ItemOpStore::open(&path, KEY).unwrap();
     }
 
     #[test]

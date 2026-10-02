@@ -50,6 +50,13 @@ pub enum StorageError {
     /// not feasible, but a schema/version mismatch after a future format
     /// change is a real possible cause).
     Malformed,
+    /// An existing database file has a table in an older, incompatible
+    /// layout (e.g. the plaintext columns from before local encryption at
+    /// rest) — `CREATE TABLE IF NOT EXISTS` would leave it as-is and every
+    /// later query would fail with an opaque "no such column". There's no
+    /// in-place migration; the app offers "Reset local data" instead, since
+    /// a paired device gets its items back from the rest of its group.
+    IncompatibleSchema { table: &'static str },
 }
 
 impl From<rusqlite::Error> for StorageError {
@@ -70,11 +77,32 @@ impl std::fmt::Display for StorageError {
             StorageError::Sqlite(e) => write!(f, "storage error: {e}"),
             StorageError::Crypto(e) => write!(f, "storage decryption error: {e}"),
             StorageError::Malformed => write!(f, "decrypted storage row did not decode as expected"),
+            StorageError::IncompatibleSchema { table } => write!(
+                f,
+                "local data was created by an older, incompatible version of Stash (table `{table}`); reset local data on this device to continue"
+            ),
         }
     }
 }
 
 impl std::error::Error for StorageError {}
+
+/// Fails with `IncompatibleSchema` if `table` already exists but is missing
+/// any of `required` columns; a missing table is fine (it's about to be
+/// created). Run before each store's `CREATE TABLE IF NOT EXISTS`.
+pub(crate) fn ensure_columns(
+    conn: &rusqlite::Connection,
+    table: &'static str,
+    required: &[&str],
+) -> Result<(), StorageError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let existing: Vec<String> = stmt.query_map([], |row| row.get::<_, String>(1))?.collect::<Result<_, _>>()?;
+    if existing.is_empty() || required.iter().all(|c| existing.iter().any(|e| e == c)) {
+        Ok(())
+    } else {
+        Err(StorageError::IncompatibleSchema { table })
+    }
+}
 
 /// Encrypts `plaintext` (the `wire::encode`d form of whatever's being
 /// stored) under `key` with a fresh random nonce, returning `(nonce,

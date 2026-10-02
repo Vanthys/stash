@@ -280,8 +280,12 @@ pub fn derive_relay_token(passphrase: &[u8]) -> [u8; 32] {
 /// ~hundred-ms production cost on every `cargo test` — `derive_relay_token`
 /// itself always calls this with the real constant.
 fn pbkdf2_hmac_sha256_single_block(passphrase: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
+    // Key the HMAC once and clone the keyed state per round: re-keying
+    // (hashing the padded key) on every one of 600k rounds roughly doubled
+    // the derivation's cost for nothing.
+    let keyed = Hmac::<Sha256>::new_from_slice(passphrase).expect("HMAC accepts any key length");
     let hmac_with = |data: &[u8]| -> [u8; 32] {
-        let mut mac = Hmac::<Sha256>::new_from_slice(passphrase).expect("HMAC accepts any key length");
+        let mut mac = keyed.clone();
         mac.update(data);
         mac.finalize().into_bytes().into()
     };

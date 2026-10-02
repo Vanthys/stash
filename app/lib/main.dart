@@ -13,6 +13,7 @@ import 'src/core/theme.dart';
 import 'src/core/utils/looks_like_url.dart';
 import 'src/features/home/home_page.dart';
 import 'src/features/onboarding/onboarding_page.dart';
+import 'src/features/pairing/pairing_page.dart';
 import 'src/rust/frb_generated.dart';
 
 Future<void> main() async {
@@ -103,6 +104,8 @@ class _RootState extends State<_Root> {
         );
       case StashLifecycle.needsOnboarding:
         return const OnboardingPage();
+      case StashLifecycle.joining:
+        return const PairingPage(joiningFresh: true);
       case StashLifecycle.ready:
         return const HomePage();
     }

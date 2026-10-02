@@ -106,7 +106,7 @@ async fn item_add_against_a_private_relay_syncs_with_the_right_passphrase() {
     let (b, _b_dir) = new_unpaired_handle(&relay_url).await; // no passphrase — never needs one here
 
     let request_bytes = b.pairing_request_bytes().await.unwrap();
-    let response_bytes = a.pairing_accept(request_bytes).await.unwrap();
+    let response_bytes = a.pairing_accept(request_bytes).await.unwrap().response_bytes;
     b.pairing_apply_response(response_bytes).await.unwrap();
 
     // A now has a real fellow member (B), so broadcasting actually reaches
@@ -184,8 +184,10 @@ async fn item_add_with_no_relay_against_a_real_group_marks_the_item_unsynced_not
     let (relay_url, _relay_dir) = spawn_test_relay().await;
     let (b, _b_dir) = new_unpaired_handle(&relay_url).await;
     let request_bytes = b.pairing_request_bytes().await.unwrap();
-    let response_bytes = a.pairing_accept(request_bytes).await.unwrap();
-    b.pairing_apply_response(response_bytes).await.unwrap();
+    let accepted = a.pairing_accept(request_bytes).await.unwrap();
+    assert!(!accepted.relay_delivered, "A has no relay, so automatic delivery can't have happened");
+    assert!(accepted.relay_error.is_some());
+    b.pairing_apply_response(accepted.response_bytes).await.unwrap();
 
     let view = a.item_add("text/plain".to_string(), b"no relay".to_vec()).await.unwrap();
     assert!(!view.synced, "no relay configured means broadcasting to a real fellow member fails");
@@ -223,7 +225,7 @@ async fn pairing_then_sync_now_converges_two_handles() {
     let (b, _b_dir) = new_unpaired_handle(&relay_url).await;
 
     let request_bytes = b.pairing_request_bytes().await.unwrap();
-    let response_bytes = a.pairing_accept(request_bytes).await.unwrap();
+    let response_bytes = a.pairing_accept(request_bytes).await.unwrap().response_bytes;
     b.pairing_apply_response(response_bytes).await.unwrap();
 
     let view = a.item_add("text/plain".to_string(), b"via bridge".to_vec()).await.unwrap();
@@ -253,7 +255,8 @@ async fn pairing_accept_auto_delivers_a_response_the_new_device_can_poll_for() {
     assert_eq!(b.pairing_poll_response().await.unwrap(), None);
 
     let request_bytes = b.pairing_request_bytes().await.unwrap();
-    a.pairing_accept(request_bytes).await.unwrap();
+    let accepted = a.pairing_accept(request_bytes).await.unwrap();
+    assert!(accepted.relay_delivered, "relay delivery should succeed: {:?}", accepted.relay_error);
 
     let response_bytes = b.pairing_poll_response().await.unwrap().expect("accept should have delivered a response");
     b.pairing_apply_response(response_bytes).await.unwrap();
@@ -293,7 +296,7 @@ async fn a_synced_peer_can_fetch_an_attachment_it_never_uploaded() {
     let (b, _b_dir) = new_unpaired_handle(&relay_url).await;
 
     let request_bytes = b.pairing_request_bytes().await.unwrap();
-    let response_bytes = a.pairing_accept(request_bytes).await.unwrap();
+    let response_bytes = a.pairing_accept(request_bytes).await.unwrap().response_bytes;
     b.pairing_apply_response(response_bytes).await.unwrap();
 
     let view = a
@@ -409,7 +412,7 @@ async fn member_remove_broadcasts_leave_and_rotation_to_the_third_member() {
 
     for target in [&c, &d] {
         let request_bytes = target.pairing_request_bytes().await.unwrap();
-        let response_bytes = a.pairing_accept(request_bytes).await.unwrap();
+        let response_bytes = a.pairing_accept(request_bytes).await.unwrap().response_bytes;
         target.pairing_apply_response(response_bytes).await.unwrap();
     }
     // D needs to learn about C too, and vice versa — pairing only tells
@@ -441,7 +444,7 @@ async fn resync_all_lets_a_late_joining_member_see_a_pre_existing_item() {
 
     let (c, _c_dir) = new_unpaired_handle(&relay_url).await;
     let request_bytes = c.pairing_request_bytes().await.unwrap();
-    let response_bytes = a.pairing_accept(request_bytes).await.unwrap();
+    let response_bytes = a.pairing_accept(request_bytes).await.unwrap().response_bytes;
     c.pairing_apply_response(response_bytes).await.unwrap();
 
     // Without a resync, C's mailbox has nothing item-related waiting —
@@ -471,6 +474,39 @@ async fn subscribe_events_observes_an_item_upsert() {
         .unwrap()
         .unwrap();
     assert!(matches!(event, StashEvent::ItemUpsert(v) if v == view));
+}
+
+/// A wrong passphrase used to fail silently in the background loop (stderr
+/// only) — it must now surface as a `SyncError` event naming the cause.
+#[tokio::test]
+async fn background_sync_with_a_wrong_passphrase_emits_a_sync_error() {
+    let (relay_url, _relay_dir) = spawn_test_relay_private("right").await;
+    let dir = tempfile::tempdir().unwrap();
+    let identity = StashHandle::generate_identity();
+    let handle = StashHandle::create_new(
+        identity.ed25519_seed,
+        identity.x25519_secret,
+        dir.path().to_string_lossy().to_string(),
+        TEST_STORAGE_KEY.to_vec(),
+        Some(relay_url),
+        Some("wrong".to_string()),
+    )
+    .await
+    .unwrap();
+
+    let mut events = Box::pin(handle.events_stream());
+    handle.sync_start(None).await.unwrap();
+    let message = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(StashEvent::SyncError { message }) = events.next().await {
+                break message;
+            }
+        }
+    })
+    .await
+    .expect("expected a SyncError event");
+    assert!(message.contains("401"), "unexpected message: {message}");
+    handle.sync_stop().await;
 }
 
 #[tokio::test]

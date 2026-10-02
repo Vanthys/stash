@@ -79,6 +79,14 @@ impl std::fmt::Display for TransportError {
                 }
                 Ok(())
             }
+            TransportError::Server(401) => write!(
+                f,
+                "relay rejected this device's credentials (401): the relay passphrase is missing or doesn't match the relay's"
+            ),
+            TransportError::Server(404) => write!(
+                f,
+                "relay endpoint not found (404): check the relay URL points at a Stash relay (no extra path)"
+            ),
             TransportError::Server(status) => write!(f, "relay returned status {status}"),
             TransportError::Malformed => write!(f, "malformed response body"),
             TransportError::Stalled => {
@@ -143,6 +151,10 @@ impl MailboxClient {
     }
 
     fn build(base_url: Option<String>, auth_token: Option<[u8; 32]>) -> Self {
+        // Every endpoint is built as `format!("{base_url}/...")`, so a
+        // trailing slash (easy to paste in) would yield `//mailbox/...`,
+        // which matches no relay route and fails every call with a 404.
+        let base_url = base_url.map(|u| u.trim().trim_end_matches('/').to_string());
         Self {
             base_url,
             http: reqwest::Client::builder()
@@ -422,6 +434,16 @@ mod tests {
         client.push(&a, b"for a".to_vec()).await.unwrap();
         assert!(client.pull(&b).await.unwrap().is_empty());
         assert_eq!(client.pull(&a).await.unwrap(), vec![b"for a".to_vec()]);
+    }
+
+    #[tokio::test]
+    async fn trailing_slash_in_base_url_still_reaches_the_relay() {
+        let (base_url, _dir) = spawn_test_relay().await;
+        let client = MailboxClient::new(format!(" {base_url}// "));
+        let token = [3u8; 32];
+
+        client.push(&token, b"hi".to_vec()).await.unwrap();
+        assert_eq!(client.pull(&token).await.unwrap(), vec![b"hi".to_vec()]);
     }
 
     #[tokio::test]

@@ -38,6 +38,7 @@ impl EpochStore {
     }
 
     fn init(conn: Connection, key: StorageKey) -> Result<Self, StorageError> {
+        crate::ensure_columns(&conn, "epoch_state", &["id", "epoch", "nonce", "ciphertext"])?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS epoch_state (
                 id         INTEGER PRIMARY KEY CHECK (id = 0),

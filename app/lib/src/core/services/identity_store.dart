@@ -32,10 +32,7 @@ class IdentityStore {
     final seedB64 = await _secure.read(key: _seedKey);
     final secretB64 = await _secure.read(key: _secretKey);
     if (seedB64 == null || secretB64 == null) return null;
-    return StoredIdentity(
-      base64Decode(seedB64),
-      base64Decode(secretB64),
-    );
+    return StoredIdentity(base64Decode(seedB64), base64Decode(secretB64));
   }
 
   Future<void> save(StoredIdentity identity) async {
@@ -51,19 +48,16 @@ class IdentityStore {
     await _secure.delete(key: _secretKey);
   }
 
-  /// Undoes everything `StashService.startUnpairedStash()` +
-  /// `_identityStore.save`/`saveRelayUrl`/`saveRelayPassphrase` set up —
-  /// identity, storage key, relay config, *and* the on-disk `dataDir`
-  /// (unlike plain `clear()`, which deliberately leaves `dataDir` alone).
-  /// Only ever safe to call on a stash that was never actually paired: for
-  /// anything with real group membership/items, deleting `dataDir` would be
-  /// real, unrecoverable data loss — this exists specifically for
-  /// abandoning a "join a stash" attempt that didn't finish (see
-  /// `PairingPage`'s `joiningFresh` handling), where by construction
-  /// nothing of value has been created yet. This is *not* the general
-  /// "reset local data" feature docs/roadmap.md still lists as unbuilt —
-  /// that one needs to also handle a stash that *does* have real state.
-  Future<void> wipeUnpairedAttempt() async {
+  /// Wipes everything this device has set up for its stash: identity,
+  /// storage key, relay config, and the stash's own files under `dataDir()`
+  /// (app preferences elsewhere in the app support directory are left
+  /// alone). Used both for abandoning an unfinished "join a stash" attempt
+  /// (nothing of value exists yet) and for the explicit "Reset local data"
+  /// action, where a paired device gets its items back from the rest of its
+  /// group after re-pairing. Delete failures (e.g. a file still locked on
+  /// Windows) are rethrown only after every secret is already gone, so the
+  /// next launch starts at onboarding either way.
+  Future<void> wipeAll() async {
     await clear();
     await _secure.delete(key: _storageKeyKey);
     await _secure.delete(key: _relayUrlKey);
@@ -72,25 +66,70 @@ class IdentityStore {
     if (await dir.exists()) await dir.delete(recursive: true);
   }
 
+  /// The stash's own files (`StashHandle`'s SQLite stores + `blobs/`).
+  static const _stashFiles = ['items.sqlite3', 'membership.sqlite3', 'epoch.sqlite3'];
+
   /// The directory `StashHandle` persists its SQLite/blob store under —
-  /// stable across launches, one per app install.
+  /// stable across launches, one per app install. A dedicated `stash/`
+  /// subdirectory of the app support dir, so wiping it can't take app
+  /// preferences (on Linux/Windows `shared_preferences.json` lives in the
+  /// support dir itself) down with it. Installs from before this layout kept
+  /// the files directly in the support dir; they're moved over once here.
   Future<String> dataDir() async {
-    final dir = await getApplicationSupportDirectory();
+    final support = await getApplicationSupportDirectory();
+    final dir = Directory('${support.path}${Platform.pathSeparator}stash');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+      await _migrateLegacyLayout(support, dir);
+    }
     return dir.path;
+  }
+
+  Future<void> _migrateLegacyLayout(Directory support, Directory target) async {
+    String join(Directory d, String name) => '${d.path}${Platform.pathSeparator}$name';
+    for (final name in _stashFiles) {
+      // SQLite sidecars (`-wal`/`-shm`/`-journal`) must travel with their
+      // database or the moved copy could be missing committed data.
+      for (final suffix in ['', '-wal', '-shm', '-journal']) {
+        final file = File(join(support, '$name$suffix'));
+        if (await file.exists()) await file.rename(join(target, '$name$suffix'));
+      }
+    }
+    final blobs = Directory(join(support, 'blobs'));
+    if (await blobs.exists()) await blobs.rename(join(target, 'blobs'));
+  }
+
+  /// Whether a stash database already exists on disk — i.e. whether a
+  /// storage key *must* already exist for it (see `storageKey`).
+  Future<bool> _hasStashData() async {
+    final dir = await dataDir();
+    return File('$dir${Platform.pathSeparator}${_stashFiles.first}').exists();
   }
 
   static const _storageKeyKey = 'stash.storage_key';
 
   /// The local-only AEAD key that encrypts the item log and epoch store at
   /// rest (`StashHandle.createNew`/`startUnpaired`/`open`'s `storageKey`
-  /// parameter — see `stash_storage`'s crate doc and ROADMAP.md's
+  /// parameter — see `stash_storage`'s crate doc and docs/roadmap.md's
   /// "desktop-only local encryption at rest"). Generated once per install
   /// and persisted the same way as the identity secrets above — this key
   /// has nothing to do with any device or group identity, it only ever
   /// protects this one device's local SQLite files.
+  ///
+  /// Only ever generated when there's no encrypted data yet: if a database
+  /// exists but its key is gone (keyring reset, secure storage cleared),
+  /// silently minting a new key would make that data permanently unreadable
+  /// *and* hide why — throw instead, so the user sees the real cause and can
+  /// choose "Reset local data".
   Future<List<int>> storageKey() async {
     final existing = await _secure.read(key: _storageKeyKey);
     if (existing != null) return base64Decode(existing);
+    if (await _hasStashData()) {
+      throw StateError(
+        'The key that encrypts this device\'s local data is missing from the system keyring, '
+        'so the existing local data can\'t be opened.',
+      );
+    }
 
     final rng = Random.secure();
     final key = Uint8List.fromList(List.generate(32, (_) => rng.nextInt(256)));

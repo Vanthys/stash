@@ -277,7 +277,7 @@ impl Engine {
     /// `storage_key` encrypts the item log and epoch store at rest (see
     /// `stash_storage`'s crate doc) — unrelated to any epoch secret or the
     /// device's own identity keys; the caller sources it from wherever it
-    /// already keeps other local-only secrets (ROADMAP.md's "desktop-only
+    /// already keeps other local-only secrets (docs/roadmap.md's "desktop-only
     /// local encryption at rest").
     fn attach_storage(&mut self, data_dir: &Path, storage_key: StorageKey) -> Result<(), OpenError> {
         let item_store = ItemOpStore::open(data_dir.join("items.sqlite3"), storage_key)?;

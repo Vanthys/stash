@@ -8,6 +8,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -37,6 +38,12 @@ enum StashLifecycle {
   /// No identity yet: show onboarding (create new / join existing).
   needsOnboarding,
 
+  /// A stash is open but unpaired, created specifically to join an existing
+  /// group: show the "Join a stash" flow until pairing succeeds (or is
+  /// cancelled). Persisted (see `_joinPendingKey`), so an app killed mid-join
+  /// comes back here rather than into a lone, never-syncing stash.
+  joining,
+
   /// A stash is open and `handle` is usable.
   ready,
 }
@@ -45,6 +52,7 @@ class StashService extends ChangeNotifier {
   final IdentityStore _identityStore = IdentityStore();
 
   static const _backgroundSyncKey = 'stash.background_sync_enabled';
+  static const _joinPendingKey = 'stash.join_pending';
 
   StashLifecycle lifecycle = StashLifecycle.loading;
   StashHandle? _handle;
@@ -60,14 +68,22 @@ class StashService extends ChangeNotifier {
   bool syncing = false;
   String? lastError;
 
+  /// Whether this device has a relay configured at all. Without one, nothing
+  /// syncs — Home shows a persistent banner rather than leaving every
+  /// failure silent.
+  bool hasRelay = false;
+
+  /// The last background-poll failure (`StashEvent.syncError`), kept apart
+  /// from `lastError` so a later successful poll can clear exactly it.
+  String? syncError;
+
   /// Set when `bootstrap()` found a stored identity but failed to actually
   /// open the stash (e.g. a local store from before an incompatible format
-  /// change — see docs/roadmap.md's "reset local data" item, which doesn't
-  /// exist yet: there is currently no in-app recovery from this beyond
-  /// clearing the app's data directory/secure storage by hand). `null` in
-  /// every other case, including a completely fresh install. Surfaced by
-  /// [OnboardingPage] so a failure here reads as an explained fallback
-  /// rather than the app silently forgetting an existing stash.
+  /// change, a missing storage key, or an unavailable system keyring).
+  /// `null` in every other case, including a completely fresh install.
+  /// Surfaced by [OnboardingPage] together with "Reset local data" (see
+  /// `resetLocalData`), so a failure here reads as an explained, recoverable
+  /// fallback rather than the app silently forgetting an existing stash.
   String? bootstrapError;
 
   StreamSubscription<StashEvent>? _eventSub;
@@ -108,36 +124,52 @@ class StashService extends ChangeNotifier {
   /// use — see `createNewStash`'s doc comment), not a reason to redirect to
   /// onboarding on its own.
   Future<void> bootstrap() async {
-    final identity = await _identityStore.read();
-    if (identity == null) {
-      lifecycle = StashLifecycle.needsOnboarding;
-      notifyListeners();
-      return;
-    }
     try {
-      final dataDir = await _identityStore.dataDir();
-      final storageKey = await _identityStore.storageKey();
-      final relayUrl = await _identityStore.relayUrl();
-      final relayPassphrase = await _identityStore.relayPassphrase();
-      final handle = await StashHandle.open(
-        ed25519Seed: identity.ed25519Seed,
-        x25519Secret: identity.x25519Secret,
-        dataDir: dataDir,
-        storageKey: storageKey,
-        relayUrl: relayUrl,
-        relayPassphrase: relayPassphrase,
-      );
-      await _attach(handle);
+      final identity = await _identityStore.read();
+      if (identity == null) {
+        lifecycle = StashLifecycle.needsOnboarding;
+        notifyListeners();
+        return;
+      }
+      final handle = await _openExisting(identity);
+      final prefs = await SharedPreferences.getInstance();
+      await _attach(handle, joining: prefs.getBool(_joinPendingKey) ?? false);
     } catch (e) {
       // A stored identity that fails to actually open (corrupt/incompatible
-      // local store, wrong storage key, ...) must not crash the whole app
-      // on launch — fall back to onboarding with the reason attached
-      // (see `bootstrapError`'s doc) rather than an unhandled exception.
+      // local store, wrong or missing storage key, keyring unavailable, ...)
+      // must not crash or hang the app on launch — fall back to onboarding
+      // with the reason attached (see `bootstrapError`'s doc).
       debugPrint('StashService.bootstrap: failed to open existing stash: $e');
-      bootstrapError = describeError(e);
+      bootstrapError = e is PlatformException
+          ? "Couldn't access the system keyring (${e.message ?? e.code}). Stash keeps its keys in the "
+                'Secret Service: on KDE enable KWallet\'s Secret Service integration, or install and unlock '
+                'gnome-keyring, then restart the app.'
+          : describeError(e);
       lifecycle = StashLifecycle.needsOnboarding;
       notifyListeners();
     }
+  }
+
+  Future<StashHandle> _openExisting(StoredIdentity identity) async {
+    return StashHandle.open(
+      ed25519Seed: identity.ed25519Seed,
+      x25519Secret: identity.x25519Secret,
+      dataDir: await _identityStore.dataDir(),
+      storageKey: await _identityStore.storageKey(),
+      relayUrl: await _identityStore.relayUrl(),
+      relayPassphrase: await _identityStore.relayPassphrase(),
+    );
+  }
+
+  /// Closes the running handle and opens the same stash again — so relay
+  /// settings changes take effect immediately instead of on next launch
+  /// (a `StashHandle`'s relay client is fixed at construction).
+  Future<void> reopen() async {
+    final identity = await _identityStore.read();
+    if (identity == null || _handle == null) return;
+    final wasJoining = lifecycle == StashLifecycle.joining;
+    await _detach();
+    await _attach(await _openExisting(identity), joining: wasJoining);
   }
 
   /// `relayUrl`/`relayPassphrase` are whatever the onboarding relay-setup
@@ -150,8 +182,10 @@ class StashService extends ChangeNotifier {
   Future<void> createNewStash({String? relayUrl, String? relayPassphrase}) =>
       _bootstrapFresh(StashHandle.createNew, relayUrl: relayUrl, relayPassphrase: relayPassphrase);
 
+  /// Starts an unpaired stash to join an existing group — lands in
+  /// `StashLifecycle.joining` (the pairing flow) rather than Home.
   Future<void> startUnpairedStash({String? relayUrl, String? relayPassphrase}) =>
-      _bootstrapFresh(StashHandle.startUnpaired, relayUrl: relayUrl, relayPassphrase: relayPassphrase);
+      _bootstrapFresh(StashHandle.startUnpaired, relayUrl: relayUrl, relayPassphrase: relayPassphrase, joining: true);
 
   Future<void> _bootstrapFresh(
     Future<StashHandle> Function({
@@ -165,36 +199,74 @@ class StashService extends ChangeNotifier {
     constructor, {
     String? relayUrl,
     String? relayPassphrase,
+    bool joining = false,
   }) async {
+    // Whatever was there before (a failed earlier attempt, an incompatible
+    // old store) must not leak into the new stash — e.g. a stale
+    // `membership.sqlite3` would carry a previous identity in as a ghost
+    // member. Only ever reached from onboarding, i.e. with no usable stash.
+    await _identityStore.wipeAll();
     final generated = await StashHandle.generateIdentity();
-    await _identityStore.save(StoredIdentity(generated.ed25519Seed, generated.x25519Secret));
-    await _identityStore.saveRelayUrl(relayUrl);
-    await _identityStore.saveRelayPassphrase(relayPassphrase);
-    final dataDir = await _identityStore.dataDir();
-    final storageKey = await _identityStore.storageKey();
     final handle = await constructor(
       ed25519Seed: generated.ed25519Seed,
       x25519Secret: generated.x25519Secret,
-      dataDir: dataDir,
-      storageKey: storageKey,
+      dataDir: await _identityStore.dataDir(),
+      storageKey: await _identityStore.storageKey(),
       relayUrl: relayUrl,
       relayPassphrase: relayPassphrase,
     );
-    await _attach(handle);
+    // Persisted only once the stash actually exists, so a failed create
+    // doesn't leave an identity behind that the next launch tries to open.
+    await _identityStore.save(StoredIdentity(generated.ed25519Seed, generated.x25519Secret));
+    await _identityStore.saveRelayUrl(relayUrl);
+    await _identityStore.saveRelayPassphrase(relayPassphrase);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_joinPendingKey, joining);
+    bootstrapError = null;
+    await _attach(handle, joining: joining);
   }
 
-  /// Abandons an in-progress "join a stash" attempt (see `PairingPage`'s
-  /// `joiningFresh` handling) — undoes the local single-device setup
-  /// `startUnpairedStash()` just created, so backing out of pairing before
-  /// it actually succeeds doesn't leave a lone, ungrouped stash behind that
-  /// a future launch would silently reopen as if it were a deliberate
-  /// choice. Only meaningful before pairing succeeds; once
-  /// `pairingApplyResponse` has run, this device has a real group and
-  /// there's nothing left to "abandon".
-  Future<void> cancelJoinAttempt() async {
+  /// Abandons an in-progress "join a stash" attempt (`lifecycle ==
+  /// joining`) — undoes the local single-device setup `startUnpairedStash()`
+  /// created, so backing out of pairing doesn't leave a lone, ungrouped
+  /// stash behind. Only meaningful before pairing succeeds.
+  Future<void> cancelJoinAttempt() => resetLocalData();
+
+  /// Wipes this device's stash entirely — identity, keys, relay settings,
+  /// local items — and returns to onboarding. For a paired device, items
+  /// come back from the rest of the group after pairing again; for an
+  /// unpaired or unopenable one, it's the only way forward.
+  Future<void> resetLocalData() async {
+    await _detach();
+    bootstrapError = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_joinPendingKey);
+    await prefs.remove(_backgroundSyncKey);
+    try {
+      await _identityStore.wipeAll();
+    } catch (e) {
+      // Secrets are already gone at this point (see `wipeAll`), so the next
+      // launch starts clean regardless; just say what couldn't be deleted.
+      bootstrapError = 'Some local files could not be deleted: ${describeError(e)}';
+    }
+    lifecycle = StashLifecycle.needsOnboarding;
+    notifyListeners();
+  }
+
+  /// Stops and drops the running handle and every bit of state derived from
+  /// it. Background sync must be stopped explicitly — merely dropping the
+  /// Dart reference leaves the Rust loop polling until finalization.
+  Future<void> _detach() async {
+    final handle = _handle;
+    _handle = null;
     await _eventSub?.cancel();
     _eventSub = null;
-    _handle = null;
+    if (handle != null) {
+      try {
+        await handle.syncStop();
+      } catch (_) {}
+      handle.dispose();
+    }
     ownDeviceId = null;
     items = [];
     members = [];
@@ -204,18 +276,16 @@ class StashService extends ChangeNotifier {
     backgroundSyncOn = false;
     syncing = false;
     lastError = null;
-    bootstrapError = null;
+    syncError = null;
     _attachmentCache.clear();
     _thumbnailCache.clear();
     _deviceNicknames.clear();
     transferProgress.clear();
-    await _identityStore.wipeUnpairedAttempt();
-    lifecycle = StashLifecycle.needsOnboarding;
-    notifyListeners();
   }
 
-  Future<void> _attach(StashHandle handle) async {
+  Future<void> _attach(StashHandle handle, {bool joining = false}) async {
     _handle = handle;
+    hasRelay = await _identityStore.relayUrl() != null;
     ownDeviceId = await handle.ownDeviceId();
     _deviceNicknames
       ..clear()
@@ -236,8 +306,25 @@ class StashService extends ChangeNotifier {
         lastError = e.message;
       }
     }
+    lifecycle = joining ? StashLifecycle.joining : StashLifecycle.ready;
+    notifyListeners();
+  }
+
+  /// Leaves `StashLifecycle.joining` once pairing has succeeded: turns on
+  /// background sync (a freshly joined device otherwise receives nothing
+  /// until someone remembers to pull) and kicks off a first sync to fetch
+  /// what the group re-announced on accept.
+  Future<void> _completeJoin() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_joinPendingKey);
     lifecycle = StashLifecycle.ready;
     notifyListeners();
+    if (hasRelay) {
+      try {
+        await setBackgroundSync(true);
+      } catch (_) {}
+      unawaited(syncNow().then((_) {}, onError: (_) {}));
+    }
   }
 
   void _onEvent(StashEvent event) {
@@ -275,7 +362,12 @@ class StashService extends ChangeNotifier {
         // Nothing to show for this on its own — it always rides alongside a
         // MemberLeft the UI already reacted to (see `member_remove`).
         break;
+      case StashEvent_SyncError(:final message):
+        // The same failure repeats on every poll; only rebuild on a change.
+        if (message == syncError) return;
+        syncError = message;
       case StashEvent_SyncCompleted(:final path, :final summary):
+        syncError = null;
         lastSyncPath = path;
         lastSyncSummary = summary;
         lastSyncAt = DateTime.now();
@@ -461,19 +553,41 @@ class StashService extends ChangeNotifier {
   Future<Uint8List> pairingRequestBytes() => _guarded(() => handle.pairingRequestBytes());
 
   /// Existing-device side of pairing — accepts a scanned/pasted request and
-  /// returns the response bytes to hand back to the new device.
-  Future<Uint8List> pairingAccept(Uint8List requestBytes) => _guarded(() async {
-    final response = await handle.pairingAccept(requestBytes: requestBytes);
+  /// returns the response bytes plus whether relay delivery worked. Also
+  /// re-announces every existing item in the background: the relay only
+  /// keeps a short ring buffer, so without this the new device would never
+  /// see anything added before it joined.
+  Future<PairAcceptResult> pairingAccept(Uint8List requestBytes) => _guarded(() async {
+    final result = await handle.pairingAccept(requestBytes: requestBytes);
     await _refreshMembers();
-    return response;
+    notifyListeners();
+    if (hasRelay) unawaited(resyncAll().then((_) {}, onError: (_) {}));
+    return result;
   });
 
   /// New-device side of pairing — adopts the response's membership + epoch.
-  Future<void> pairingApplyResponse(Uint8List responseBytes) => _guarded(() async {
-    await handle.pairingApplyResponse(responseBytes: responseBytes);
-    await Future.wait([_refreshItems(), _refreshMembers()]);
-    notifyListeners();
-  });
+  /// `relayUrl`/`relayPassphrase` come from the response envelope (see
+  /// `PairEnvelope`): when they differ from this device's own settings, the
+  /// group's relay is adopted, since a device on a different relay can never
+  /// sync with the group.
+  Future<void> pairingApplyResponse(Uint8List responseBytes, {String? relayUrl, String? relayPassphrase}) => _guarded(
+    () async {
+      await handle.pairingApplyResponse(responseBytes: responseBytes);
+      if (relayUrl != null &&
+          (relayUrl != await _identityStore.relayUrl() || relayPassphrase != await _identityStore.relayPassphrase())) {
+        await _identityStore.saveRelayUrl(relayUrl);
+        await _identityStore.saveRelayPassphrase(relayPassphrase);
+        await reopen();
+      } else {
+        await Future.wait([_refreshItems(), _refreshMembers()]);
+      }
+      if (lifecycle == StashLifecycle.joining) {
+        await _completeJoin();
+      } else {
+        notifyListeners();
+      }
+    },
+  );
 
   /// Checks whether `pairingAccept` on some other device has already
   /// delivered a response for us via the relay (see `pairing_accept`'s doc
@@ -541,17 +655,15 @@ class StashService extends ChangeNotifier {
 
   Future<String?> relayUrl() => _identityStore.relayUrl();
 
-  /// Persists a new relay URL, or `null`/empty to go back to purely local
-  /// use. Takes effect the next time the stash is opened (the running
-  /// `StashHandle` already has its `MailboxClient` fixed) — deliberately
-  /// not a live-reconnect, to keep this simple.
-  Future<void> setRelayUrl(String? url) => _identityStore.saveRelayUrl(url);
-
-  /// `null` means the relay is public (no auth sent). See `setRelayUrl`'s
-  /// doc — takes effect next launch, same non-live-reconnect trade-off.
   Future<String?> relayPassphrase() => _identityStore.relayPassphrase();
 
-  Future<void> setRelayPassphrase(String? passphrase) => _identityStore.saveRelayPassphrase(passphrase);
+  /// Saves new relay settings (`null` URL = purely local use, `null`
+  /// passphrase = public relay) and reopens the stash so they apply now.
+  Future<void> setRelay({required String? url, required String? passphrase}) async {
+    await _identityStore.saveRelayUrl(url);
+    await _identityStore.saveRelayPassphrase(passphrase);
+    await reopen();
+  }
 
   @override
   void dispose() {

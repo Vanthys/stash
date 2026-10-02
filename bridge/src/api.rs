@@ -213,6 +213,22 @@ pub enum StashEvent {
         sent_bytes: u64,
         total_bytes: u64,
     },
+    /// A background poll failed (relay unreachable, wrong passphrase, bad
+    /// URL, ...) — see `SyncTick::PollFailed`. Without this, background
+    /// failures only ever reached stderr and sync just silently stopped.
+    SyncError { message: String },
+}
+
+/// What `pairing_accept` hands back: the response bytes (for the manual
+/// QR/paste fallback) plus whether the automatic relay delivery to the new
+/// device actually went out, so the UI can say which path to use instead
+/// of always claiming "sent automatically".
+#[derive(Debug, Clone)]
+pub struct PairAcceptResult {
+    pub response_bytes: Vec<u8>,
+    pub relay_delivered: bool,
+    /// `None` when `relay_delivered` is true.
+    pub relay_error: Option<String>,
 }
 
 /// The opaque handle Dart holds. All state actually lives here on the Rust
@@ -237,15 +253,23 @@ impl StashHandle {
     /// always exists (see `MailboxClient::disabled`); every sync path
     /// already treats a sync failure as best-effort, so nothing here needs
     /// to special-case "no relay" beyond picking which constructor to call.
-    fn from_engine(engine: Engine, relay_url: Option<String>, relay_passphrase: Option<String>) -> Self {
+    async fn from_engine(engine: Engine, relay_url: Option<String>, relay_passphrase: Option<String>) -> Self {
         let (events, _) = broadcast::channel(256);
         // Empty string counts the same as `None` — a passphrase field left
         // blank in the app's relay-setup UI shouldn't derive a (weak, empty)
         // token and silently start sending real auth headers to a relay
         // that was never meant to require any.
-        let auth_token = relay_passphrase
-            .filter(|p| !p.is_empty())
-            .map(|p| stash_crypto::derive_relay_token(p.as_bytes()));
+        //
+        // The KDF is deliberately slow (600k PBKDF2 rounds), so it runs on
+        // tokio's blocking pool rather than stalling an async worker.
+        let auth_token = match relay_passphrase.filter(|p| !p.is_empty()) {
+            Some(p) => Some(
+                tokio::task::spawn_blocking(move || stash_crypto::derive_relay_token(p.as_bytes()))
+                    .await
+                    .expect("relay token derivation never panics"),
+            ),
+            None => None,
+        };
         let mailbox_client = match relay_url {
             Some(url) => MailboxClient::with_auth(url, auth_token),
             None => MailboxClient::disabled(),
@@ -297,7 +321,7 @@ impl StashHandle {
     /// local item log and epoch store at rest — 32 bytes, caller-generated
     /// and persisted wherever it already keeps other local secrets (the
     /// platform keychain, same as `ed25519_seed`/`x25519_secret`); see
-    /// `stash_storage`'s crate doc and ROADMAP.md's "desktop-only local
+    /// `stash_storage`'s crate doc and docs/roadmap.md's "desktop-only local
     /// encryption at rest". `relay_url: None` means this device has no
     /// relay at all — fine for purely local, single-device use; pairing a
     /// second device without ever configuring one on either side means
@@ -317,7 +341,7 @@ impl StashHandle {
         let identity = build_identity(ed25519_seed, x25519_secret)?;
         let storage_key = build_storage_key(storage_key)?;
         let engine = Engine::new_genesis_with_storage(identity, Path::new(&data_dir), storage_key).map_err(err)?;
-        Ok(Self::from_engine(engine, relay_url, relay_passphrase))
+        Ok(Self::from_engine(engine, relay_url, relay_passphrase).await)
     }
 
     /// Starts a fresh device that hasn't joined any group yet — pair it
@@ -334,7 +358,7 @@ impl StashHandle {
         let identity = build_identity(ed25519_seed, x25519_secret)?;
         let storage_key = build_storage_key(storage_key)?;
         let engine = Engine::new_unpaired_with_storage(identity, Path::new(&data_dir), storage_key).map_err(err)?;
-        Ok(Self::from_engine(engine, relay_url, relay_passphrase))
+        Ok(Self::from_engine(engine, relay_url, relay_passphrase).await)
     }
 
     /// Resumes a previously-created stash from `data_dir`. `storage_key`
@@ -356,7 +380,7 @@ impl StashHandle {
         let identity = build_identity(ed25519_seed, x25519_secret)?;
         let storage_key = build_storage_key(storage_key)?;
         let engine = Engine::open(identity, Path::new(&data_dir), storage_key).map_err(err)?;
-        Ok(Self::from_engine(engine, relay_url, relay_passphrase))
+        Ok(Self::from_engine(engine, relay_url, relay_passphrase).await)
     }
 
     // --- Pairing ----------------------------------------------------------
@@ -375,7 +399,7 @@ impl StashHandle {
     /// and also returns the response bytes to show/send back manually (a QR
     /// code, typically) as a fallback for when the new device isn't polling
     /// or the relay push above didn't make it.
-    pub async fn pairing_accept(&self, request_bytes: Vec<u8>) -> Result<Vec<u8>, ApiError> {
+    pub async fn pairing_accept(&self, request_bytes: Vec<u8>) -> Result<PairAcceptResult, ApiError> {
         let request: MembershipOp = wire::decode(&request_bytes).map_err(err)?;
         let mut engine = self.engine.lock().await;
         let response = engine.accept_pair_request(&request).map_err(err)?;
@@ -384,16 +408,22 @@ impl StashHandle {
             eprintln!("stash-bridge: failed to broadcast new member join: {e}");
         }
         drop(engine);
+        let mut relay_error = None;
         if let MembershipOp::Join { device, .. } = &request {
             if let Err(e) = sync::deliver_pair_response(&self.mailbox_client, &device.device_id, &response).await {
                 eprintln!("stash-bridge: failed to deliver pair response via relay (manual QR/paste still works): {e}");
+                relay_error = Some(e.to_string());
             }
             self.emit(StashEvent::MemberJoined(DeviceView {
                 device_id: device.device_id.to_vec(),
                 is_self: false,
             }));
         }
-        wire::encode(&response).map_err(err)
+        Ok(PairAcceptResult {
+            response_bytes: wire::encode(&response).map_err(err)?,
+            relay_delivered: relay_error.is_none(),
+            relay_error,
+        })
     }
 
     /// The new-device side: verifies `response_bytes` (scanned from the
@@ -751,6 +781,10 @@ impl StashHandle {
                     SyncTick::MailboxPolled(s) => (SyncPathView::Relay, s),
                     SyncTick::ControlPolled(s) => (SyncPathView::Relay, s),
                     SyncTick::DirectReceived(s) => (SyncPathView::Direct, s),
+                    SyncTick::PollFailed(message) => {
+                        let _ = events.send(StashEvent::SyncError { message });
+                        continue;
+                    }
                 };
                 let _ = events.send(StashEvent::SyncCompleted {
                     path,
