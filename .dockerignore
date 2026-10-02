@@ -1,0 +1,8 @@
+# Build context for server/Dockerfile (`docker build -f server/Dockerfile .`)
+# only needs Cargo.toml/.lock, core/, server/ and bridge/.
+target/
+.git/
+app/
+docs/
+server/data/
+server/.env

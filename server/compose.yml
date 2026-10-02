@@ -1,5 +1,13 @@
+# Run from this directory:
+#   mkdir -p data && sudo chown 10001:10001 data   # the container's fixed uid/gid
+#   docker compose up -d --build
+# For a private relay, put STASH_RELAY_ACCESS_TOKENS=<token> into ./.env
+# (see DEPLOY.md, "Private relay").
 services:
   stash-relay:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
     image: stash-relay
     container_name: stash-relay
     restart: unless-stopped
@@ -7,10 +15,14 @@ services:
       - "127.0.0.1:7420:7420"
     volumes:
       - ./data:/var/lib/stash-relay/data
-    networks:
-      - proxy
+    env_file:
+      - path: .env
+        required: false
+    # If your reverse proxy reaches containers over a shared Docker network
+    # instead of 127.0.0.1, uncomment this and the block below.
+    # networks:
+    #   - proxy
 
-networks:
-  proxy:
-    external: true
-
+# networks:
+#   proxy:
+#     external: true

@@ -6,7 +6,7 @@ use std::time::Duration;
 use stash_server::AppState;
 use tracing::{error, info};
 
-/// `stash-server derive-token <passphrase>`: prints the hex token
+/// `stash-server derive-token [passphrase]`: prints the hex token
 /// `STASH_RELAY_ACCESS_TOKENS` expects for that passphrase, then exits —
 /// doesn't start the relay. The relay itself never sees or handles a
 /// passphrase, only this already-derived value (see `main`'s doc comment
@@ -18,11 +18,23 @@ fn maybe_derive_token() {
     if args.get(1).map(String::as_str) != Some("derive-token") {
         return;
     }
-    let Some(passphrase) = args.get(2) else {
-        eprintln!("usage: stash-server derive-token <passphrase>");
-        std::process::exit(2);
+    // Without an argument the passphrase is read from stdin, which keeps it
+    // out of shell history and the process list.
+    let passphrase = match args.get(2) {
+        Some(p) => p.clone(),
+        None => {
+            let mut line = String::new();
+            if std::io::stdin().read_line(&mut line).is_err() || line.trim().is_empty() {
+                eprintln!("usage: stash-server derive-token [passphrase]   (or pipe the passphrase on stdin)");
+                std::process::exit(2);
+            }
+            line
+        }
     };
-    let token = stash_crypto::derive_relay_token(passphrase.as_bytes());
+    // Trimmed exactly like the app trims what's typed into its relay fields
+    // (`normalizeRelayPassphrase`), so a stray space or newline on either
+    // side can't produce mismatched tokens.
+    let token = stash_crypto::derive_relay_token(passphrase.trim().as_bytes());
     println!("{}", stash_schema::hex::encode(&token));
     std::process::exit(0);
 }
@@ -54,10 +66,10 @@ async fn main() {
                 .filter(|s| !s.is_empty())
                 .map(|hex_token| stash_schema::hex::decode(hex_token)?.try_into().ok())
                 .collect();
+            // Deliberately doesn't echo `raw`: these are secrets, and the
+            // panic message lands in logs.
             Some(tokens.unwrap_or_else(|| {
-                panic!(
-                    "STASH_RELAY_ACCESS_TOKENS: every entry must be 64 hex characters (32 bytes) - got {raw:?}"
-                )
+                panic!("STASH_RELAY_ACCESS_TOKENS: every entry must be 64 hex characters (32 bytes)")
             }))
         }
         _ => None,

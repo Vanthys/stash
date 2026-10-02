@@ -21,13 +21,22 @@ docker run -d --name stash-relay --restart unless-stopped \
   stash-relay
 ```
 
+Or with docker compose (builds the image too):
+
+```sh
+cd stash/server
+mkdir -p data && sudo chown 10001:10001 data   # the container runs as uid/gid 10001
+docker compose up -d --build
+```
+
 Binding to `127.0.0.1` keeps it off the public interface — only your
 reverse proxy (running on the same host, or reachable over its own private
 network) talks to it directly.
 
-Point every device's `relay_url` (the argument to
-`StashHandle::create_new`/`start_unpaired`/`open` — see `bridge/src/api.rs`)
-at wherever your reverse proxy exposes it, e.g. `https://relay.example.com`.
+In the app, enter wherever your reverse proxy exposes it (e.g.
+`https://relay.example.com`, no path) as the relay URL — during onboarding on
+the first device, or under Settings → Relay. Devices that join later pick up
+the URL and passphrase from the pairing code, so you only type it once.
 
 ## Reverse-proxying it (Caddy example)
 
@@ -48,14 +57,23 @@ choice" item for why this app doesn't plan to run one of these for
 strangers). To require a passphrase instead:
 
 ```sh
-docker exec stash-relay stash-server derive-token 'your passphrase here'
+# Derive the token. Reading the passphrase from stdin keeps it out of your
+# shell history and the process list; surrounding whitespace is ignored
+# (the app trims it the same way).
+read -rs PASS && echo "$PASS" | docker run --rm -i stash-relay derive-token; unset PASS
 # prints a 64-hex-character token
+
+# Recreate the container with it:
+docker rm -f stash-relay
 docker run -d --name stash-relay --restart unless-stopped \
   -p 127.0.0.1:7420:7420 \
   -v stash-relay-data:/var/lib/stash-relay/data \
   -e STASH_RELAY_ACCESS_TOKENS=<the token from above> \
   stash-relay
 ```
+
+With compose, put `STASH_RELAY_ACCESS_TOKENS=<token>` into `server/.env`
+instead and run `docker compose up -d`.
 
 `STASH_RELAY_ACCESS_TOKENS` takes a comma-separated list if you want several
 independently-revocable passphrases accepted at once. The relay never sees
@@ -76,8 +94,8 @@ behavior.
   durable queue. Losing it just means already-online devices catch up via
   their own item logs on next sync, same as any missed delivery window.
 - **Updating**: `git pull`, rebuild the image, then
-  `docker rm -f stash-relay` and re-run the `docker run` command above —
-  the volume persists across that.
+  `docker rm -f stash-relay` and re-run the `docker run` command above (or
+  just `docker compose up -d --build`) — the data persists across that.
 - **Logs**: `docker logs -f stash-relay`.
 - **Scaling beyond one host**: out of scope for now — the mailbox's
   in-memory ring buffer means multiple relay replicas wouldn't share state.
@@ -88,5 +106,15 @@ behavior.
 
 ```sh
 curl -I http://127.0.0.1:7420/mailbox/$(printf '%064x' 1)
+# HTTP/1.1 200 OK   (public relay)
+# HTTP/1.1 401 ...  (private relay: it's up, and rejecting unauthenticated requests)
+
+# Private relay, with a token:
+curl -I -H "Authorization: Bearer <token>" http://127.0.0.1:7420/mailbox/$(printf '%064x' 1)
 # HTTP/1.1 200 OK
 ```
+
+In the app, a relay problem shows up as a banner on the home screen
+("Background sync is failing: ...") or on the pairing screen: a 401 means the
+passphrase doesn't match, a 404 means the URL doesn't point at the relay's
+root.
