@@ -16,7 +16,7 @@ stash/
 │   │       ├── pairing.rs            # PAIR_REQUEST/PAIR_RESPONSE bootstrap (technical.md §7)
 │   │       └── control.rs            # Stable control-channel (technical.md §9.6)
 │   ├── storage/                     # stash-storage (SQLite metadata + local blob disk store)
-│   ├── transport/                   # stash-transport (mDNS, rustls, WS client)
+│   ├── transport/                   # stash-transport (relay HTTP client via reqwest, direct TCP framing; no mDNS yet)
 │   └── engine/                      # stash-engine (Actor event loop, sync coordinator)
 │       └── src/
 │           ├── lib.rs               # Engine struct; unit tests split out to lib_tests.rs
@@ -35,10 +35,13 @@ stash/
 ├── server/                          # Standalone Cloud Mailbox / Relay daemon
 │   ├── Cargo.toml                   # Binary crate (Axum / Tokio)
 │   ├── Dockerfile                   # Deployment container for blind relay
+│   ├── compose.yml                  # docker compose deployment (see DEPLOY.md)
+│   ├── DEPLOY.md
 │   └── src/
+│       ├── lib.rs                   # Router, access-token middleware
 │       ├── mailbox.rs               # Ephemeral ring-buffer queue
 │       ├── blobs.rs                 # 7-day TTL blob store & ACK handler
-│       └── main.rs
+│       └── main.rs                  # Config from env, `derive-token` subcommand
 │
 └── app/                             # Flutter frontend
     ├── pubspec.yaml
@@ -50,18 +53,18 @@ stash/
     └── lib/
         ├── main.dart
         ├── src/
-        │   ├── rust/                # Auto-generated Dart bindings (from FRB)
-        │   │   ├── api.dart
-        │   │   └── frb_generated.dart
+        │   ├── rust/                # FRB-generated Dart bindings (gitignored; `just codegen`)
         │   ├── core/                # App services, themes, router
         │   │   └── services/
         │   │       └── stash_service.dart  # Wraps the FRB Rust runtime & streams
         │   └── features/            # Feature-first UI
-        │       ├── inbox/           # Atomic items list & detail views
-        │       ├── compose/         # Text / Link / File drop composer
-        │       ├── pairing/         # QR code scanning & key exchange UI
-        │       └── devices/         # Connected LAN peers & sync status
-        └── test/
+        │       ├── home/            # Item grid, cards & viewer
+        │       ├── compose/         # Text / Link / File composer
+        │       ├── onboarding/      # First launch: relay setup, create / join
+        │       ├── pairing/         # Pairing codes (QR), scanning, envelopes
+        │       ├── devices/         # Group members & re-announce
+        │       └── settings/        # Appearance, sync, relay, reset
+    └── test/
 
 ## Test placement convention
 

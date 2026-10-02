@@ -12,3 +12,7 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
+
+# Gradle writes reports (e.g. build/reports/problems/) here regardless of
+# the relocated buildDir in build.gradle.kts.
+/build/
