@@ -14,13 +14,18 @@ import '../pairing/pairing_page.dart';
 import 'readvert.dart';
 
 class DevicesPage extends StatelessWidget {
-  const DevicesPage({super.key});
+  /// True when shown as a pane inside the wide Settings layout, which
+  /// already provides the title.
+  final bool embedded;
+
+  const DevicesPage({super.key, this.embedded = false});
 
   @override
   Widget build(BuildContext context) {
     final service = context.watch<StashService>();
     return Scaffold(
-      appBar: AppBar(title: const Text('Devices')),
+      appBar: embedded ? null : AppBar(title: const Text('Devices')),
+      backgroundColor: embedded ? Colors.transparent : null,
       body: ListView(
         children: [
           for (final member in service.members) _DeviceTile(member: member),

@@ -1,8 +1,10 @@
-// Persisted appearance preferences — mode (system/light/dark/amoled) and
-// accent color. Deliberately its own small `ChangeNotifier` rather than
-// folded into `StashService`: it has to be readable before/independent of a
-// stash even existing (onboarding screens should already respect it),
-// whereas `StashService` only becomes meaningful once a stash is open.
+// Persisted appearance preferences — light/dark/system, an independent
+// "pure black" switch, and the accent (a curated seed color, or the system's
+// own palette where the platform has one). Deliberately its own small
+// `ChangeNotifier` rather than folded into `StashService`: it has to be
+// readable before/independent of a stash even existing (onboarding screens
+// should already respect it), whereas `StashService` only becomes meaningful
+// once a stash is open.
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -25,56 +27,50 @@ enum AccentColor {
   const AccentColor(this.label, this.seed);
 }
 
-/// The four appearance choices shown in Settings. `dark` and `amoled` both
-/// resolve to Flutter's `ThemeMode.dark` (see `flutterThemeMode`) — they
-/// only differ in which `ThemeData` `stashTheme` builds for it (see
-/// `theme.dart`'s `amoled` parameter). Amoled isn't its own `ThemeMode`
-/// because Flutter's `MaterialApp` only has one; that distinction lives
-/// entirely on this app's side.
-enum AppThemeMode {
-  system('System', Icons.brightness_auto),
-  light('Light', Icons.light_mode),
-  dark('Dark', Icons.dark_mode),
-  amoled('Amoled', Icons.mode_night);
-
-  final String label;
-  final IconData icon;
-  const AppThemeMode(this.label, this.icon);
-}
-
 class ThemeSettings extends ChangeNotifier {
-  static const _appThemeModeKey = 'stash.app_theme_mode';
+  static const _themeModeKey = 'stash.app_theme_mode';
+  static const _amoledKey = 'stash.amoled';
   static const _accentKey = 'stash.accent_color';
+  static const _systemColorsKey = 'stash.system_colors';
 
-  // Superseded by `_appThemeModeKey`, kept only to migrate a value saved by
-  // an older version of the app (which stored `ThemeMode.index` directly —
+  // Superseded by `_themeModeKey`, kept only to migrate a value saved by an
+  // older version of the app (which stored `ThemeMode.index` directly —
   // 0/1/2 for system/light/dark, matching `ThemeMode.values`' order).
   static const _legacyThemeModeKey = 'stash.theme_mode';
 
-  AppThemeMode appThemeMode = AppThemeMode.system;
+  /// The user's light/dark/system choice. Ignored while [amoled] is on.
+  ThemeMode themeMode = ThemeMode.system;
+
+  /// True-black surfaces for OLED screens. Implies the dark theme.
+  bool amoled = false;
+
   AccentColor accent = AccentColor.teal;
 
-  /// What actually gets passed to `MaterialApp.themeMode` — `amoled` isn't a
-  /// real `ThemeMode`, it's still just "dark" as far as Flutter's concerned.
-  ThemeMode get flutterThemeMode => switch (appThemeMode) {
-    AppThemeMode.system => ThemeMode.system,
-    AppThemeMode.light => ThemeMode.light,
-    AppThemeMode.dark || AppThemeMode.amoled => ThemeMode.dark,
-  };
+  /// Prefer the platform's own palette (Material You on Android 12+, the
+  /// accent color on some desktops) over [accent]. Only has an effect where
+  /// the platform provides one; the Settings UI offers it only there.
+  bool useSystemColors = false;
 
-  bool get isAmoled => appThemeMode == AppThemeMode.amoled;
+  /// What actually gets passed to `MaterialApp.themeMode`.
+  ThemeMode get effectiveThemeMode => amoled ? ThemeMode.dark : themeMode;
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
-    final modeName = prefs.getString(_appThemeModeKey);
-    if (modeName != null) {
-      appThemeMode = AppThemeMode.values.firstWhere((m) => m.name == modeName, orElse: () => AppThemeMode.system);
+    final modeName = prefs.getString(_themeModeKey);
+    if (modeName == 'amoled') {
+      // Older versions had "amoled" as a fourth mode instead of a switch.
+      themeMode = ThemeMode.dark;
+      amoled = true;
+    } else if (modeName != null) {
+      themeMode = ThemeMode.values.firstWhere((m) => m.name == modeName, orElse: () => ThemeMode.system);
     } else {
       final legacyIndex = prefs.getInt(_legacyThemeModeKey);
       if (legacyIndex != null && legacyIndex >= 0 && legacyIndex < ThemeMode.values.length) {
-        appThemeMode = AppThemeMode.values[legacyIndex]; // system/light/dark share the same 0/1/2 order
+        themeMode = ThemeMode.values[legacyIndex];
       }
     }
+    amoled = prefs.getBool(_amoledKey) ?? amoled;
+    useSystemColors = prefs.getBool(_systemColorsKey) ?? false;
     final accentName = prefs.getString(_accentKey);
     if (accentName != null) {
       accent = AccentColor.values.firstWhere((a) => a.name == accentName, orElse: () => AccentColor.teal);
@@ -82,20 +78,41 @@ class ThemeSettings extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setAppThemeMode(AppThemeMode mode) async {
-    if (mode == appThemeMode) return;
-    appThemeMode = mode;
+  Future<void> setThemeMode(ThemeMode mode) async {
+    if (mode == themeMode) return;
+    themeMode = mode;
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_appThemeModeKey, mode.name);
+    await prefs.setString(_themeModeKey, mode.name);
     await prefs.remove(_legacyThemeModeKey);
   }
 
+  Future<void> setAmoled(bool on) async {
+    if (on == amoled) return;
+    amoled = on;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_amoledKey, on);
+    // An old "amoled" mode value must not resurrect the switch after it's
+    // been turned off.
+    if (prefs.getString(_themeModeKey) == 'amoled') await prefs.setString(_themeModeKey, ThemeMode.dark.name);
+  }
+
   Future<void> setAccent(AccentColor accent) async {
-    if (accent == this.accent) return;
+    if (accent == this.accent && !useSystemColors) return;
     this.accent = accent;
+    useSystemColors = false;
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_accentKey, accent.name);
+    await prefs.setBool(_systemColorsKey, false);
+  }
+
+  Future<void> setUseSystemColors(bool on) async {
+    if (on == useSystemColors) return;
+    useSystemColors = on;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_systemColorsKey, on);
   }
 }

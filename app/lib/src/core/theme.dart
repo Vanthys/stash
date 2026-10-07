@@ -8,8 +8,16 @@ import 'package:flutter/material.dart';
 /// still visually distinguishable from the background without needing a
 /// border; ignored outside `Brightness.dark` — there's no such thing as an
 /// "amoled light" theme.
-ThemeData stashTheme(Brightness brightness, Color seedColor, {bool amoled = false}) {
-  var scheme = ColorScheme.fromSeed(seedColor: seedColor, brightness: brightness);
+///
+/// `systemScheme`, when given (the platform's own palette — see
+/// `dynamic_color`), is used instead of a scheme generated from `seedColor`.
+ThemeData stashTheme(
+  Brightness brightness,
+  Color seedColor, {
+  bool amoled = false,
+  ColorScheme? systemScheme,
+}) {
+  var scheme = systemScheme ?? ColorScheme.fromSeed(seedColor: seedColor, brightness: brightness);
   if (amoled && brightness == Brightness.dark) {
     scheme = scheme.copyWith(
       surface: Colors.black,

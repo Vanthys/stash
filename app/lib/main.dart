@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
+import 'src/core/services/app_log.dart';
 import 'src/core/services/link_preview.dart';
 import 'src/core/services/share_intent_service.dart';
 import 'src/core/services/stash_service.dart';
@@ -18,6 +20,7 @@ import 'src/rust/frb_generated.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  AppLog.install();
   await RustLib.init();
   runApp(const StashApp());
 }
@@ -36,12 +39,28 @@ class StashApp extends StatelessWidget {
       child: Builder(
         builder: (context) {
           final themeSettings = context.watch<ThemeSettings>();
-          return MaterialApp(
-            title: 'Stash',
-            theme: stashTheme(Brightness.light, themeSettings.accent.seed),
-            darkTheme: stashTheme(Brightness.dark, themeSettings.accent.seed, amoled: themeSettings.isAmoled),
-            themeMode: themeSettings.flutterThemeMode,
-            home: const _Root(),
+          return DynamicColorBuilder(
+            builder: (lightDynamic, darkDynamic) {
+              // Null on platforms with no system palette, in which case the
+              // chosen accent applies regardless of the preference.
+              final system = themeSettings.useSystemColors;
+              return MaterialApp(
+                title: 'Stash',
+                theme: stashTheme(
+                  Brightness.light,
+                  themeSettings.accent.seed,
+                  systemScheme: system ? lightDynamic : null,
+                ),
+                darkTheme: stashTheme(
+                  Brightness.dark,
+                  themeSettings.accent.seed,
+                  amoled: themeSettings.amoled,
+                  systemScheme: system ? darkDynamic : null,
+                ),
+                themeMode: themeSettings.effectiveThemeMode,
+                home: const _Root(),
+              );
+            },
           );
         },
       ),

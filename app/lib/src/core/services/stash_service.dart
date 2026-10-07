@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../rust/api.dart';
 import '../utils/describe_error.dart';
+import 'app_log.dart';
 import '../utils/looks_like_url.dart';
 import 'identity_store.dart';
 
@@ -58,6 +59,9 @@ class StashService extends ChangeNotifier {
   StashLifecycle lifecycle = StashLifecycle.loading;
   StashHandle? _handle;
   StashHandle get handle => _handle!;
+
+  /// Where this device's stash files live — for the Debug screen.
+  Future<String> dataDirPath() => _identityStore.dataDir();
 
   /// False while detached (reset/cancelled join) — timers that outlive their
   /// screen for a frame must check this instead of touching [handle].
@@ -267,6 +271,7 @@ class StashService extends ChangeNotifier {
       }
     }
 
+    AppLog.instance.info('leaving stash: resetting local data');
     await step('detach', _detach);
     await step('clear prefs', () async {
       final prefs = await SharedPreferences.getInstance();
@@ -397,10 +402,12 @@ class StashService extends ChangeNotifier {
           totalBytes: totalBytes.toInt(),
         );
       case StashEvent_MemberJoined(:final field0):
+        AppLog.instance.info('member joined: ${_cacheKey(Uint8List.fromList(field0.deviceId)).substring(0, 8)}');
         if (!members.any((m) => _bytesEqual(m.deviceId, field0.deviceId))) {
           members.add(field0);
         }
       case StashEvent_MemberLeft(:final deviceId):
+        AppLog.instance.info('member left: ${_cacheKey(Uint8List.fromList(deviceId)).substring(0, 8)}');
         members.removeWhere((m) => _bytesEqual(m.deviceId, deviceId));
       case StashEvent_EpochChanged():
         // Nothing to show for this on its own — it always rides alongside a
@@ -410,6 +417,7 @@ class StashService extends ChangeNotifier {
         // The same failure repeats on every poll; only rebuild on a change.
         if (message == syncError) return;
         syncError = message;
+        AppLog.instance.warning('sync error: $message');
       case StashEvent_SyncCompleted(:final path, :final summary):
         syncError = null;
         lastSyncPath = path;
