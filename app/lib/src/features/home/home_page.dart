@@ -20,6 +20,11 @@ class HomePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final service = context.watch<StashService>();
+    final notice = service.takeNotice();
+    if (notice != null) {
+      final messenger = ScaffoldMessenger.of(context);
+      WidgetsBinding.instance.addPostFrameCallback((_) => messenger.showSnackBar(SnackBar(content: Text(notice))));
+    }
     return Scaffold(
       appBar: AppBar(
         title: const Text('Stash'),

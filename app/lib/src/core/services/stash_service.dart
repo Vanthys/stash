@@ -53,6 +53,7 @@ class StashService extends ChangeNotifier {
 
   static const _backgroundSyncKey = 'stash.background_sync_enabled';
   static const _joinPendingKey = 'stash.join_pending';
+  static const _pendingMembersKey = 'stash.pending_members';
 
   StashLifecycle lifecycle = StashLifecycle.loading;
   StashHandle? _handle;
@@ -97,6 +98,17 @@ class StashService extends ChangeNotifier {
   /// re-pulling (and re-decrypting) the whole file from disk every time.
   /// Unbounded: fine for a personal stash's item count, not for a huge one.
   final Map<String, Uint8List> _attachmentCache = {};
+  /// A one-shot message for the next screen to show as a toast (see
+  /// `takeNotice`) — for outcomes that happen while the screen that caused
+  /// them is being swapped out, like finishing a join.
+  String? pendingNotice;
+
+  String? takeNotice() {
+    final notice = pendingNotice;
+    pendingNotice = null;
+    return notice;
+  }
+
   static String _cacheKey(Uint8List id) => base64Encode(id);
 
   /// Downscaled preview bytes for image/video items, keyed like
@@ -260,6 +272,8 @@ class StashService extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_joinPendingKey);
       await prefs.remove(_backgroundSyncKey);
+      await prefs.remove(_pendingMembersKey);
+      _pendingMembers = null;
     });
     // Secrets are deleted first inside `wipeAll`, so even if it fails the
     // next launch starts clean; just say what couldn't be deleted.
@@ -275,6 +289,9 @@ class StashService extends ChangeNotifier {
   Future<void> _detach() async {
     final handle = _handle;
     _handle = null;
+    _pendingTimer?.cancel();
+    _pendingTimer = null;
+    _pendingMembers = null;
     // Not awaited: cancelling the Rust-backed event stream's subscription
     // has been seen never completing (reset stuck on "Join a stash"), and
     // nothing here depends on it finishing — the listener is dropped and the
@@ -317,6 +334,7 @@ class StashService extends ChangeNotifier {
       ..addAll(await _identityStore.allDeviceNicknames());
     _thumbnailCacheDir = await _initThumbnailCacheDir();
     await Future.wait([_refreshItems(), _refreshMembers()]);
+    _watchPending();
     _eventSub = handle.subscribeEvents().listen(_onEvent);
     // Restore the background-sync preference — merely remembering the
     // toggle's last position without this would be actively misleading
@@ -342,6 +360,7 @@ class StashService extends ChangeNotifier {
   Future<void> _completeJoin() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_joinPendingKey);
+    pendingNotice = 'Joined the stash. Existing items will arrive shortly.';
     lifecycle = StashLifecycle.ready;
     notifyListeners();
     if (hasRelay) {
@@ -413,6 +432,71 @@ class StashService extends ChangeNotifier {
 
   Future<void> _refreshMembers() async {
     members = await handle.membersList();
+    await _reconcilePending();
+  }
+
+  /// Devices this one accepted that haven't made contact yet (base64 ids).
+  /// Accepting adds a device to the group immediately, so a join that never
+  /// completes would otherwise look identical to a working one. Persisted so
+  /// the badge survives a restart; a device leaves the set once it's been
+  /// heard from (it announces itself right after joining) or was removed.
+  Set<String>? _pendingMembers;
+
+  bool isPendingMember(Uint8List deviceId) => _pendingMembers?.contains(_cacheKey(deviceId)) ?? false;
+
+  Future<Set<String>> _loadPending() async {
+    final cached = _pendingMembers;
+    if (cached != null) return cached;
+    final prefs = await SharedPreferences.getInstance();
+    return _pendingMembers = (prefs.getStringList(_pendingMembersKey) ?? const []).toSet();
+  }
+
+  Future<void> _savePending() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_pendingMembersKey, (_pendingMembers ?? {}).toList());
+  }
+
+  Future<void> _reconcilePending() async {
+    final pending = await _loadPending();
+    if (pending.isEmpty) return;
+    final before = pending.length;
+    final present = {for (final m in members) _cacheKey(m.deviceId): m.deviceId};
+    for (final key in pending.toList()) {
+      final id = present[key];
+      if (id == null || await handle.memberHeardFrom(deviceId: id)) pending.remove(key);
+    }
+    if (pending.length != before) await _savePending();
+  }
+
+  Future<void> _markPending(Uint8List deviceId) async {
+    (await _loadPending()).add(_cacheKey(deviceId));
+    await _savePending();
+    _watchPending();
+  }
+
+  Timer? _pendingTimer;
+
+  /// While any accepted device hasn't been heard from, pull the mailbox
+  /// ourselves every few seconds — the announcement is just another mailbox
+  /// message, and without this it would sit unread whenever background sync
+  /// is off (the default), leaving the device "pending" for good.
+  void _watchPending() {
+    if (_pendingTimer != null || !(_pendingMembers?.isNotEmpty ?? false)) return;
+    _pendingTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      final pending = _pendingMembers;
+      if (_handle == null || pending == null || pending.isEmpty) {
+        _pendingTimer?.cancel();
+        _pendingTimer = null;
+        return;
+      }
+      try {
+        await _handle!.syncNow();
+        await _refreshMembers();
+      } catch (_) {
+        return; // Relay trouble shows up elsewhere; keep trying.
+      }
+      notifyListeners();
+    });
   }
 
   Future<T> _guarded<T>(Future<T> Function() action) async {
@@ -584,6 +668,7 @@ class StashService extends ChangeNotifier {
   /// see anything added before it joined.
   Future<PairAcceptResult> pairingAccept(Uint8List requestBytes) => _guarded(() async {
     final result = await handle.pairingAccept(requestBytes: requestBytes);
+    if (result.deviceId.isNotEmpty) await _markPending(Uint8List.fromList(result.deviceId));
     await _refreshMembers();
     notifyListeners();
     if (hasRelay) unawaited(resyncAll().then((_) {}, onError: (_) {}));
@@ -606,6 +691,10 @@ class StashService extends ChangeNotifier {
       } else {
         await Future.wait([_refreshItems(), _refreshMembers()]);
       }
+      // After any relay switch above, so it goes out on the group's relay.
+      try {
+        await handle.pairingAnnounce();
+      } catch (_) {}
       if (lifecycle == StashLifecycle.joining) {
         await _completeJoin();
       } else {

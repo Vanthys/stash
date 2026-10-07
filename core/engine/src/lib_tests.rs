@@ -121,6 +121,21 @@ fn pairing_then_item_sync_converges_two_engines() {
 }
 
 #[test]
+fn a_freshly_paired_device_is_heard_from_once_it_announces_itself() {
+    let mut existing = Engine::new_genesis(DeviceIdentity::generate());
+    let mut new_device = Engine::new_unpaired(DeviceIdentity::generate());
+    let response = existing.accept_pair_request(&new_device.pair_request()).unwrap();
+    new_device.apply_pair_response(&response).unwrap();
+    assert!(!existing.heard_from(&new_device.device_id()));
+
+    let hello = LogEntry::Membership(new_device.own_join_op());
+    let (_token, envelope) = new_device.seal_for(existing.device_id(), &hello).unwrap();
+    // The join itself may be redundant to the receiver; contact is what counts.
+    let _ = existing.open_from_mailbox(now(), &envelope);
+    assert!(existing.heard_from(&new_device.device_id()));
+}
+
+#[test]
 fn accepting_a_pair_request_broadcasts_the_new_member_like_any_join() {
     // `accept_pair_request` only updates the accepting device's own
     // membership; propagating to a third device happens through the

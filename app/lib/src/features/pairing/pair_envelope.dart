@@ -5,7 +5,9 @@
 //
 //  - a *request* (new device -> existing device) carries the new device's
 //    relay URL — no passphrase — so the accepting side can warn up front
-//    that automatic delivery won't reach it;
+//    that automatic delivery won't reach it, and a suggested display name
+//    for the new device (purely a convenience; the accepting side may edit
+//    it, and it's never part of the signed pairing bytes);
 //  - a *response* (existing device -> new device) carries the accepting
 //    device's relay URL *and* passphrase, so the new device can adopt them
 //    without anyone retyping. Only ever shown as a QR / paste text between
@@ -26,8 +28,15 @@ class PairEnvelope {
   final Uint8List bytes;
   final String? relayUrl;
   final String? relayPassphrase;
+  final String? deviceName;
 
-  const PairEnvelope({required this.kind, required this.bytes, this.relayUrl, this.relayPassphrase});
+  const PairEnvelope({
+    required this.kind,
+    required this.bytes,
+    this.relayUrl,
+    this.relayPassphrase,
+    this.deviceName,
+  });
 
   /// `true` for an envelope produced by this format (as opposed to legacy
   /// bare base64) — only then does a missing `relayUrl` actually mean
@@ -35,7 +44,7 @@ class PairEnvelope {
   bool get carriesRelayInfo => kind != null;
 
   String encode() {
-    final params = <String, String>{'d': base64UrlEncode(bytes), 'relay': ?relayUrl, 'pass': ?relayPassphrase};
+    final params = <String, String>{'d': base64UrlEncode(bytes), 'relay': ?relayUrl, 'pass': ?relayPassphrase, 'n': ?deviceName};
     return Uri(scheme: _scheme, host: kind!.name, queryParameters: params).toString();
   }
 
@@ -54,6 +63,7 @@ class PairEnvelope {
           bytes: base64Url.decode(base64Url.normalize(data)),
           relayUrl: uri.queryParameters['relay'],
           relayPassphrase: uri.queryParameters['pass'],
+          deviceName: uri.queryParameters['n'],
         );
       } on FormatException {
         return null;

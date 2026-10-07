@@ -122,6 +122,7 @@ dependencies:
   # `_supportsDrop`) — see the `dependency_overrides` below for why this
   # also isn't *built* for Android.
   desktop_drop: ^0.8.3
+  device_info_plus: ^13.3.0
 
 dev_dependencies:
   flutter_test:

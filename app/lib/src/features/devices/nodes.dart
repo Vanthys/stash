@@ -51,10 +51,12 @@ class _DeviceTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final service = context.watch<StashService>();
     final nickname = member.isSelf ? null : service.nicknameFor(member.deviceId);
+    final pending = !member.isSelf && service.isPendingMember(member.deviceId);
+    final scheme = Theme.of(context).colorScheme;
     return ListTile(
-      leading: const Icon(Icons.devices_other),
+      leading: Icon(pending ? Icons.hourglass_empty : Icons.devices_other, color: pending ? scheme.tertiary : null),
       title: Text(member.isSelf ? 'This device' : (nickname ?? 'Device $_fingerprint')),
-      subtitle: Text(_fingerprint),
+      subtitle: Text(pending ? 'Waiting to connect · $_fingerprint' : _fingerprint),
       onTap: member.isSelf ? null : () => _editNickname(context),
       trailing: member.isSelf
           ? null
@@ -99,8 +101,10 @@ class _DeviceTile extends StatelessWidget {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Remove device?'),
-        content: const Text(
-          'This device will lose access to the group. The group\'s encryption key rotates immediately.',
+        content: Text(
+          service.isPendingMember(member.deviceId)
+              ? 'This device never finished joining. Removing it also rotates the group\'s encryption key.'
+              : 'This device will lose access to the group. The group\'s encryption key rotates immediately.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),

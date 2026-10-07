@@ -14,6 +14,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -43,28 +44,7 @@ class PairingPage extends StatefulWidget {
   State<PairingPage> createState() => _PairingPageState();
 }
 
-class _PairingPageState extends State<PairingPage> with SingleTickerProviderStateMixin {
-  TabController? _tab;
-
-  @override
-  void initState() {
-    super.initState();
-    // `joiningFresh` means this device just called `startUnpairedStash()`
-    // specifically to join someone else's stash — it has nothing of its own
-    // to invite anyone into, so "Invite a device" doesn't make sense here
-    // and is dropped entirely rather than just defaulted away from (no tab
-    // bar at all, not a two-tab bar pre-selected to the second tab).
-    if (!widget.joiningFresh) {
-      _tab = TabController(length: 2, vsync: this);
-    }
-  }
-
-  @override
-  void dispose() {
-    _tab?.dispose();
-    super.dispose();
-  }
-
+class _PairingPageState extends State<PairingPage> {
   /// Undoes the local single-device setup `startUnpairedStash()` just
   /// created (see `StashService.cancelJoinAttempt`'s doc). The lifecycle
   /// switching to `needsOnboarding` is what takes this screen away.
@@ -72,71 +52,78 @@ class _PairingPageState extends State<PairingPage> with SingleTickerProviderStat
 
   @override
   Widget build(BuildContext context) {
-    if (widget.joiningFresh) {
-      return PopScope(
-        canPop: false,
-        onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) _cancelJoin(context);
-        },
-        child: Scaffold(
-          appBar: AppBar(
-            title: const Text('Join a stash'),
-            leading: IconButton(
-              icon: const Icon(Icons.arrow_back),
-              tooltip: 'Cancel',
-              onPressed: () => _cancelJoin(context),
-            ),
-          ),
-          body: const _JoinTab(),
-        ),
-      );
+    // Only a device with no stash of its own can join one: joining replaces
+    // the group, so an already-set-up device shows just the invite side (to
+    // join elsewhere, reset first — see Settings).
+    if (!widget.joiningFresh) {
+      return Scaffold(appBar: AppBar(title: const Text('Invite a device')), body: const _InviteTab());
     }
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Pairing'),
-        bottom: TabBar(
-          controller: _tab,
-          tabs: const [
-            Tab(text: 'Invite a device'),
-            Tab(text: 'Join a stash'),
-          ],
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _cancelJoin(context);
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Join a stash'),
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back),
+            tooltip: 'Cancel',
+            onPressed: () => _cancelJoin(context),
+          ),
         ),
+        body: const _JoinTab(),
       ),
-      body: TabBarView(controller: _tab, children: const [_InviteTab(), _JoinTab()]),
     );
   }
 }
 
-/// Shows a pairing code (see `PairEnvelope`) as both a QR code and
-/// selectable text.
+/// Name this device offers to whoever accepts it, taken from the OS: the
+/// computer name on desktop, manufacturer + model on Android (the
+/// user-chosen device name isn't readable without a permission), the device
+/// name on iOS (which Apple may report generically, e.g. "iPhone").
+Future<String> suggestedDeviceName() async {
+  const fallback = 'Unknown device';
+  if (kIsWeb) return fallback;
+  try {
+    final info = DeviceInfoPlugin();
+    String? name;
+    if (Platform.isAndroid) {
+      final a = await info.androidInfo;
+      final maker = a.manufacturer.isEmpty ? '' : a.manufacturer[0].toUpperCase() + a.manufacturer.substring(1);
+      name = a.model.toLowerCase().startsWith(maker.toLowerCase()) ? a.model : '$maker ${a.model}';
+    } else if (Platform.isIOS) {
+      name = (await info.iosInfo).name;
+    } else if (Platform.isMacOS) {
+      name = (await info.macOsInfo).computerName;
+    } else if (Platform.isWindows) {
+      name = (await info.windowsInfo).computerName;
+    } else {
+      name = Platform.localHostname;
+    }
+    name = name.trim();
+    return name.isEmpty || name == 'localhost' ? fallback : name;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+/// A pairing code as a QR code plus a Copy button (the raw text is only ever
+/// needed pasted somewhere, which Copy covers).
 class _PairingCode extends StatelessWidget {
   final String code;
-  final String caption;
-  final String? note;
 
-  const _PairingCode({required this.code, required this.caption, this.note});
+  const _PairingCode({required this.code});
 
   @override
   Widget build(BuildContext context) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(caption, style: Theme.of(context).textTheme.labelLarge),
-        const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(16),
           color: Colors.white,
           child: QrImageView(data: code, size: 240),
-        ),
-        if (note != null) ...[
-          const SizedBox(height: 8),
-          Text(note!, textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
-        ],
-        const SizedBox(height: 12),
-        SelectableText(
-          code,
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
         ),
         const SizedBox(height: 8),
         TextButton.icon(
@@ -147,7 +134,7 @@ class _PairingCode extends StatelessWidget {
             }
           },
           icon: const Icon(Icons.copy, size: 16),
-          label: const Text('Copy'),
+          label: const Text('Copy code'),
         ),
       ],
     );
@@ -296,12 +283,21 @@ class _InviteTab extends StatefulWidget {
 }
 
 class _InviteTabState extends State<_InviteTab> {
+  final _name = TextEditingController();
+  Uint8List? _deviceId;
   String? _responseCode;
   PairAcceptResult? _result;
+  bool _finished = false;
 
   /// Set when the new device's request says it's on a different relay (or
   /// none) — automatic delivery can't reach it, so it must scan the code.
   String? _relayMismatch;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
 
   Future<void> _accept(StashService service, PairEnvelope request) async {
     final result = await service.pairingAccept(request.bytes);
@@ -312,9 +308,14 @@ class _InviteTabState extends State<_InviteTab> {
       mismatch = request.relayUrl == null
           ? 'The new device has no relay configured.'
           : 'The new device is using a different relay (${request.relayUrl}).';
-      mismatch += ' Scan the code below on it — it will switch to this stash\'s relay automatically.';
+      mismatch += ' Scan the code below on it.';
     }
+    final deviceId = Uint8List.fromList(result.deviceId);
+    final suggested = (request.deviceName ?? '').trim();
+    _name.text = suggested.isEmpty ? 'Unknown device' : suggested;
+    await service.setNickname(deviceId, _name.text);
     setState(() {
+      _deviceId = deviceId;
       _result = result;
       _relayMismatch = mismatch;
       _responseCode = PairEnvelope(
@@ -330,37 +331,49 @@ class _InviteTabState extends State<_InviteTab> {
   Widget build(BuildContext context) {
     final service = context.read<StashService>();
     final result = _result;
+    // The new device announced itself (no longer pending): the join worked,
+    // so go back to the device list with a confirmation.
+    final deviceId = _deviceId;
+    if (deviceId != null && !_finished && !context.watch<StashService>().isPendingMember(deviceId)) {
+      _finished = true;
+      final name = _name.text.trim().isEmpty ? 'New device' : _name.text.trim();
+      final navigator = Navigator.of(context);
+      final messenger = ScaffoldMessenger.of(context);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        navigator.pop();
+        messenger.showSnackBar(SnackBar(content: Text('$name joined the stash.')));
+      });
+    }
+    final needsCode = _relayMismatch != null || (result != null && !result.relayDelivered);
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
-          const Text(
-            "Scan or paste the code shown on the new device's \"Join a stash\" screen.",
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 16),
-          _PasteField(label: 'Request code', onSubmit: (envelope) => _accept(service, envelope)),
+          _PasteField(label: 'Code from the new device', onSubmit: (envelope) => _accept(service, envelope)),
           if (result != null && _responseCode != null) ...[
             const SizedBox(height: 24),
+            TextField(
+              controller: _name,
+              decoration: const InputDecoration(labelText: 'Device name', border: OutlineInputBorder()),
+              onChanged: (value) => service.setNickname(_deviceId!, value),
+            ),
+            const SizedBox(height: 16),
             if (_relayMismatch != null)
               _Notice(_relayMismatch!, isError: true)
-            else if (result.relayDelivered)
-              const _Notice(
-                'Sent via the relay — the new device should finish on its own. '
-                'If it doesn\'t within a few seconds, scan the code below on it.',
-              )
+            else if (!result.relayDelivered)
+              _Notice('Couldn\'t send automatically: ${result.relayError ?? 'unknown error'}', isError: true)
             else
-              _Notice(
-                'Automatic delivery failed: ${result.relayError ?? 'unknown error'}\n'
-                'Scan the code below on the new device instead.',
-                isError: true,
+              const _Notice('Sent. The new device will finish on its own.'),
+            const SizedBox(height: 8),
+            if (needsCode)
+              _PairingCode(code: _responseCode!)
+            else
+              ExpansionTile(
+                title: const Text('Show code instead'),
+                shape: const Border(),
+                collapsedShape: const Border(),
+                children: [_PairingCode(code: _responseCode!)],
               ),
-            const SizedBox(height: 16),
-            _PairingCode(
-              code: _responseCode!,
-              caption: 'Response code',
-              note: 'Includes this stash\'s relay settings (and passphrase) — only show it to your own devices.',
-            ),
           ],
         ],
       ),
@@ -420,9 +433,15 @@ class _JoinTabState extends State<_JoinTab> {
     try {
       final bytes = await service.pairingRequestBytes();
       final relayUrl = await service.relayUrl();
+      final deviceName = await suggestedDeviceName();
       if (!mounted) return;
       setState(() {
-        _requestCode = PairEnvelope(kind: PairEnvelopeKind.request, bytes: bytes, relayUrl: relayUrl).encode();
+        _requestCode = PairEnvelope(
+          kind: PairEnvelopeKind.request,
+          bytes: bytes,
+          relayUrl: relayUrl,
+          deviceName: deviceName,
+        ).encode();
         _hasRelay = relayUrl != null;
       });
       if (_hasRelay!) _pollTimer = Timer.periodic(_pollInterval, (_) => _poll());
@@ -487,18 +506,15 @@ class _JoinTabState extends State<_JoinTab> {
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
-          if (_requestCode == null)
-            const CircularProgressIndicator()
-          else
-            _PairingCode(code: _requestCode!, caption: 'Show this to a device already in the stash'),
-          const SizedBox(height: 24),
+          if (_requestCode == null) const CircularProgressIndicator() else _PairingCode(code: _requestCode!),
+          const SizedBox(height: 16),
           if (_hasRelay == true) ...[
             const Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
                 SizedBox(width: 12),
-                Flexible(child: Text('Waiting for the other device to accept...')),
+                Flexible(child: Text('Waiting for another device to scan this...')),
               ],
             ),
             if (_pollError != null) ...[
@@ -506,22 +522,19 @@ class _JoinTabState extends State<_JoinTab> {
               _Notice("Can't reach the relay: $_pollError", isError: true),
             ],
             if (_applyError != null) ...[const SizedBox(height: 12), _Notice(_applyError!, isError: true)],
-            const SizedBox(height: 12),
-            TextButton(
-              onPressed: () => setState(() => _showManualResponse = !_showManualResponse),
-              child: Text(_showManualResponse ? 'Hide manual entry' : 'Having trouble? Scan the response code instead'),
+            ExpansionTile(
+              title: const Text('Other ways to join'),
+              shape: const Border(),
+              collapsedShape: const Border(),
+              initiallyExpanded: _showManualResponse,
+              children: [_joinPasteField(service)],
             ),
-            if (_showManualResponse) ...[const SizedBox(height: 8), _joinPasteField(service)],
           ] else if (_hasRelay == false) ...[
             // No relay configured — there's no automatic delivery to wait
             // for, so scanning the response is the only path. It also
             // carries the group's relay settings, which this device adopts.
-            const Text(
-              'After the other device accepts, scan the response code it shows. '
-              "This device will pick up the stash's relay settings from it.",
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 16),
+            const Text('Then scan the code the other device shows.', textAlign: TextAlign.center),
+            const SizedBox(height: 12),
             _joinPasteField(service),
           ],
         ],
@@ -530,7 +543,7 @@ class _JoinTabState extends State<_JoinTab> {
   }
 
   Widget _joinPasteField(StashService service) => _PasteField(
-    label: 'Response code',
+    label: 'Code from the other device',
     onSubmit: (envelope) async {
       _pollTimer?.cancel();
       await service.pairingApplyResponse(

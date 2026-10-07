@@ -26,6 +26,7 @@
 //! real now, not a test-only shortcut, and (per the above) it survives
 //! restart too.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use stash_crdt::{
@@ -73,6 +74,10 @@ pub struct Engine {
     membership_store: Option<MembershipOpStore>,
     /// Same lifecycle as `item_store`.
     epoch_store: Option<EpochStore>,
+    /// Devices that have sent us a verified, decryptable message since this
+    /// process started. Session-local on purpose: it only answers "has a
+    /// freshly paired device made contact yet?" (see `heard_from`).
+    heard_from: HashSet<DeviceId>,
 }
 
 /// Failure opening a persisted `Engine` — wraps both the SQLite-backed
@@ -238,6 +243,7 @@ impl Engine {
             membership,
             items: ItemLog::new(),
             clock,
+            heard_from: HashSet::new(),
             item_store: None,
             blob_store: None,
             membership_store: None,
@@ -365,6 +371,7 @@ impl Engine {
             epoch,
             items,
             clock,
+            heard_from: HashSet::new(),
             item_store: Some(item_store),
             blob_store: Some(blob_store),
             membership_store: Some(membership_store),
@@ -471,6 +478,13 @@ impl Engine {
         self.membership.apply(op)?;
         self.persist_membership_op(op);
         Ok(())
+    }
+
+    /// Whether `device_id` has sent us anything valid since this process
+    /// started — how an accepting device notices that a freshly paired
+    /// device actually made it in (it announces itself right after joining).
+    pub fn heard_from(&self, device_id: &DeviceId) -> bool {
+        self.heard_from.contains(device_id)
     }
 
     pub fn is_active_member(&self, device_id: &DeviceId) -> bool {
@@ -745,6 +759,7 @@ impl Engine {
         let epoch = self.epoch.clone().ok_or(EngineError::NoEpoch)?;
         let sender_id = envelope.sender_id;
         let entry = open_log_entry(&epoch, &self.membership, envelope)?;
+        self.heard_from.insert(sender_id);
         self.dispatch_log_entry(now_ms, sender_id, entry)
     }
 
@@ -789,6 +804,7 @@ impl Engine {
     ) -> Result<InboundEvent, EngineError> {
         let sender_id = envelope.sender_id;
         let entry = stash_crdt::open_control_entry(&self.identity, &self.membership, envelope)?;
+        self.heard_from.insert(sender_id);
         self.dispatch_log_entry(now_ms, sender_id, entry)
     }
 

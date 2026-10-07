@@ -225,6 +225,9 @@ pub enum StashEvent {
 /// of always claiming "sent automatically".
 #[derive(Debug, Clone)]
 pub struct PairAcceptResult {
+    /// The device that was just added — so the UI can name it and track
+    /// whether it ever actually completes joining.
+    pub device_id: Vec<u8>,
     pub response_bytes: Vec<u8>,
     pub relay_delivered: bool,
     /// `None` when `relay_delivered` is true.
@@ -401,6 +404,10 @@ impl StashHandle {
     /// or the relay push above didn't make it.
     pub async fn pairing_accept(&self, request_bytes: Vec<u8>) -> Result<PairAcceptResult, ApiError> {
         let request: MembershipOp = wire::decode(&request_bytes).map_err(err)?;
+        let new_device_id = match &request {
+            MembershipOp::Join { device, .. } => device.device_id.to_vec(),
+            _ => Vec::new(),
+        };
         let mut engine = self.engine.lock().await;
         let response = engine.accept_pair_request(&request).map_err(err)?;
 
@@ -420,6 +427,7 @@ impl StashHandle {
             }));
         }
         Ok(PairAcceptResult {
+            device_id: new_device_id,
             response_bytes: wire::encode(&response).map_err(err)?,
             relay_delivered: relay_error.is_none(),
             relay_error,
@@ -432,6 +440,28 @@ impl StashHandle {
         let response: PairResponse = wire::decode(&response_bytes).map_err(err)?;
         let mut engine = self.engine.lock().await;
         engine.apply_pair_response(&response).map_err(err)
+    }
+
+    /// Tells the group this device is in, so the accepting device (which
+    /// lists us as pending until it hears from us) can tell the join really
+    /// completed. Call once pairing is applied *and* the relay settings are
+    /// final — the response may have switched this device to another relay.
+    /// Best effort: with no relay, or an unreachable one, the accepting
+    /// device keeps showing us as pending until our first real message.
+    pub async fn pairing_announce(&self) -> Result<(), ApiError> {
+        let engine = self.engine.lock().await;
+        sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Membership(engine.own_join_op()))
+            .await
+            .map_err(err)
+    }
+
+    /// Whether `device_id` has sent this device anything valid since the
+    /// process started — see `Engine::heard_from`.
+    pub async fn member_heard_from(&self, device_id: Vec<u8>) -> bool {
+        let Ok(id) = <DeviceId>::try_from(device_id.as_slice()) else {
+            return false;
+        };
+        self.engine.lock().await.heard_from(&id)
     }
 
     /// Best-effort check of this device's own stable control token for a

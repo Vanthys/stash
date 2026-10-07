@@ -418,12 +418,12 @@ class _ResetSectionState extends State<_ResetSection> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Reset', style: TextStyle(fontWeight: FontWeight.bold)),
+          const Text('Leave stash', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
           const Text(
-            'Deletes this device\'s identity, keys, relay settings and local items, then starts over. '
-            'Items come back from your other devices after pairing again; items that exist only on '
-            'this device are lost.',
+            'Removes this device from its stash and deletes its identity, keys, relay settings and local items. '
+            'Items that exist only on this device are lost; your other devices keep theirs. '
+            'Afterwards you can create a new stash or join a different one.',
             style: TextStyle(fontSize: 12),
           ),
           const SizedBox(height: 8),
@@ -431,14 +431,14 @@ class _ResetSectionState extends State<_ResetSection> {
             OutlinedButton(
               style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
               onPressed: () => setState(() => _expanded = true),
-              child: const Text('Reset local data...'),
+              child: const Text('Leave stash and start over...'),
             )
           else ...[
             TextField(
               controller: _controller,
               onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
-                labelText: 'Type "$_confirmWord" to confirm',
+                labelText: 'Type "$_confirmWord" to leave this stash',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -465,7 +465,7 @@ class _ResetSectionState extends State<_ResetSection> {
                           // (and anything else pushed above the root).
                           navigator.popUntil((route) => route.isFirst);
                         },
-                  child: const Text('Delete everything'),
+                  child: const Text('Leave and delete'),
                 ),
               ],
             ),
