@@ -436,15 +436,18 @@ class _JoinTabState extends State<_JoinTab> {
   /// through failures (could be transient), but shows the latest one.
   Future<void> _poll() async {
     final service = context.read<StashService>();
+    // Backing out detaches the handle before this screen is torn down; a tick
+    // landing in that gap isn't a relay failure.
+    if (!service.hasHandle) return;
     Uint8List? bytes;
     try {
       bytes = await service.pairingPollResponse();
       if (mounted && _pollError != null) setState(() => _pollError = null);
     } catch (e) {
-      if (mounted) setState(() => _pollError = describeError(e));
+      if (mounted && service.hasHandle) setState(() => _pollError = describeError(e));
       return;
     }
-    if (bytes == null || !mounted) return;
+    if (bytes == null || !mounted || !service.hasHandle) return;
     _pollTimer?.cancel();
     try {
       await service.pairingApplyResponse(bytes);

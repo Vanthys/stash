@@ -58,6 +58,10 @@ class StashService extends ChangeNotifier {
   StashHandle? _handle;
   StashHandle get handle => _handle!;
 
+  /// False while detached (reset/cancelled join) — timers that outlive their
+  /// screen for a frame must check this instead of touching [handle].
+  bool get hasHandle => _handle != null;
+
   Uint8List? ownDeviceId;
   List<ItemView> items = [];
   List<DeviceView> members = [];
@@ -237,18 +241,30 @@ class StashService extends ChangeNotifier {
   /// come back from the rest of the group after pairing again; for an
   /// unpaired or unopenable one, it's the only way forward.
   Future<void> resetLocalData() async {
-    await _detach();
-    bootstrapError = null;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_joinPendingKey);
-    await prefs.remove(_backgroundSyncKey);
-    try {
-      await _identityStore.wipeAll();
-    } catch (e) {
-      // Secrets are already gone at this point (see `wipeAll`), so the next
-      // launch starts clean regardless; just say what couldn't be deleted.
-      bootstrapError = 'Some local files could not be deleted: ${describeError(e)}';
+    String? failure;
+    // Nothing below may stop the reset from reaching onboarding — a stuck
+    // join screen with no way out is worse than a leftover file. Each step
+    // is bounded too, so a hang (locked keyring, wedged FFI call) can't
+    // block it either; the step name is logged to show where one stalls.
+    Future<void> step(String name, Future<void> Function() body) async {
+      try {
+        await body().timeout(const Duration(seconds: 10));
+      } catch (e) {
+        debugPrint('resetLocalData: $name failed: $e');
+        failure ??= describeError(e);
+      }
     }
+
+    await step('detach', _detach);
+    await step('clear prefs', () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_joinPendingKey);
+      await prefs.remove(_backgroundSyncKey);
+    });
+    // Secrets are deleted first inside `wipeAll`, so even if it fails the
+    // next launch starts clean; just say what couldn't be deleted.
+    await step('wipe', _identityStore.wipeAll);
+    bootstrapError = failure == null ? null : 'Some local files could not be deleted: $failure';
     lifecycle = StashLifecycle.needsOnboarding;
     notifyListeners();
   }
@@ -259,12 +275,21 @@ class StashService extends ChangeNotifier {
   Future<void> _detach() async {
     final handle = _handle;
     _handle = null;
-    await _eventSub?.cancel();
+    // Not awaited: cancelling the Rust-backed event stream's subscription
+    // has been seen never completing (reset stuck on "Join a stash"), and
+    // nothing here depends on it finishing — the listener is dropped and the
+    // handle below is disposed regardless.
+    final sub = _eventSub;
     _eventSub = null;
+    if (sub != null) {
+      unawaited(sub.cancel().then((_) {}, onError: (Object e) => debugPrint('_detach: event cancel failed: $e')));
+    }
     if (handle != null) {
       try {
-        await handle.syncStop();
-      } catch (_) {}
+        await handle.syncStop().timeout(const Duration(seconds: 2));
+      } catch (e) {
+        debugPrint('_detach: syncStop failed: $e');
+      }
       handle.dispose();
     }
     ownDeviceId = null;
