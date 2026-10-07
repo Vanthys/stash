@@ -125,6 +125,7 @@ dependencies:
   device_info_plus: ^13.3.0
   dynamic_color: ^1.8.1
   package_info_plus: ^10.2.2
+  pdfrx: ^2.6.5
 
 dev_dependencies:
   flutter_test:

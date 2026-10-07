@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:pdfrx/pdfrx.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -58,6 +59,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
           setState(() => _videoController = controller);
           return path;
         });
+      case ItemKind.pdf:
       case ItemKind.file:
         _filePath = service.attachmentTempFilePath(widget.item);
       case ItemKind.text:
@@ -151,6 +153,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
           ItemKind.link => 'Link',
           ItemKind.image => 'Image',
           ItemKind.video => 'Video',
+          ItemKind.pdf => item.contentType,
           ItemKind.file => item.contentType,
         }),
         actions: [
@@ -158,7 +161,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
             IconButton(tooltip: 'Copy', icon: const Icon(Icons.copy), onPressed: _copy),
           if (_kind == ItemKind.link)
             IconButton(tooltip: 'Open', icon: const Icon(Icons.open_in_new), onPressed: _openLink),
-          if (_kind == ItemKind.image || _kind == ItemKind.video || _kind == ItemKind.file)
+          if (_kind == ItemKind.image || _kind == ItemKind.video || _kind == ItemKind.pdf || _kind == ItemKind.file)
             IconButton(tooltip: 'Save', icon: const Icon(Icons.ios_share), onPressed: _save),
         ],
       ),
@@ -278,6 +281,27 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
                     ],
                   ),
                 ),
+              ),
+            );
+          },
+        );
+      case ItemKind.pdf:
+        return FutureBuilder<String?>(
+          future: _filePath,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snapshot.hasError) return Center(child: Text(_errorMessage(snapshot.error)));
+            final path = snapshot.data;
+            if (path == null) return const Center(child: Text('PDF unavailable'));
+            return PdfViewer.file(
+              path,
+              params: PdfViewerParams(
+                // Rendering failed (corrupt or unsupported file): say so and
+                // keep the Save action as the way out.
+                errorBannerBuilder: (context, error, stackTrace, documentRef) =>
+                    Center(child: Text("Couldn't open this PDF: ${describeError(error)}")),
               ),
             );
           },

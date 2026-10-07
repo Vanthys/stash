@@ -6,10 +6,12 @@
 // the footer's dedicated open button is the one-tap-to-browser shortcut.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:pdfrx/pdfrx.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
@@ -41,7 +43,10 @@ class _ItemCardState extends State<ItemCard> {
   // there's no preview image), so the outer icon/spacing this flag
   // otherwise adds above `_preview()` would just duplicate it.
   bool get _showsThumbnail =>
-      _kind == ItemKind.image || (_kind == ItemKind.video && _supportsVideoThumbnail) || _kind == ItemKind.link;
+      _kind == ItemKind.image ||
+      (_kind == ItemKind.video && _supportsVideoThumbnail) ||
+      _kind == ItemKind.pdf ||
+      _kind == ItemKind.link;
 
   @override
   void initState() {
@@ -50,6 +55,44 @@ class _ItemCardState extends State<ItemCard> {
       _thumbnailBytes = context.read<StashService>().thumbnailBytes(widget.item.id);
     } else if (_kind == ItemKind.video && _supportsVideoThumbnail) {
       _thumbnailBytes = _loadVideoThumbnail();
+    } else if (_kind == ItemKind.pdf) {
+      _thumbnailBytes = _loadPdfThumbnail();
+    }
+  }
+
+  /// Renders the first page, white background, as a PNG — same shape as
+  /// the video path: decrypt to the cached temp file, produce a small
+  /// image once, cache it via `StashService.cacheThumbnail`. `null` (corrupt
+  /// or password-protected PDF) falls back to the plain file icon.
+  Future<Uint8List?> _loadPdfThumbnail() async {
+    final service = context.read<StashService>();
+    final cached = await service.cachedThumbnail(widget.item.id);
+    if (cached != null) return cached;
+    final path = await service.attachmentTempFilePath(widget.item);
+    if (path == null) return null;
+    PdfDocument? document;
+    try {
+      document = await PdfDocument.openFile(path);
+      if (document.pages.isEmpty) return null;
+      final page = document.pages.first;
+      const width = 400.0;
+      final rendered = await page.render(
+        fullWidth: width,
+        fullHeight: width * page.height / page.width,
+        backgroundColor: 0xFFFFFFFF,
+      );
+      if (rendered == null) return null;
+      final image = await rendered.createImage();
+      rendered.dispose();
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      final bytes = data?.buffer.asUint8List();
+      if (bytes != null) await service.cacheThumbnail(widget.item.id, bytes);
+      return bytes;
+    } catch (_) {
+      return null;
+    } finally {
+      await document?.dispose();
     }
   }
 
@@ -99,6 +142,7 @@ class _ItemCardState extends State<ItemCard> {
     ItemKind.link => Icons.link,
     ItemKind.image => Icons.image_outlined,
     ItemKind.video => Icons.videocam_outlined,
+    ItemKind.pdf => Icons.picture_as_pdf_outlined,
     ItemKind.file => Icons.attach_file,
     ItemKind.text => Icons.notes,
   };
@@ -108,7 +152,7 @@ class _ItemCardState extends State<ItemCard> {
     // doc), but `_thumbnailBytes` is only ever populated for image/video
     // (in `initState`, under this same condition); the link case is handled
     // separately below.
-    if (_kind == ItemKind.image || (_kind == ItemKind.video && _supportsVideoThumbnail)) {
+    if (_kind == ItemKind.image || _kind == ItemKind.pdf || (_kind == ItemKind.video && _supportsVideoThumbnail)) {
       return FutureBuilder<Uint8List?>(
         future: _thumbnailBytes,
         builder: (context, snapshot) {
@@ -120,7 +164,14 @@ class _ItemCardState extends State<ItemCard> {
           }
           final image = ClipRRect(
             borderRadius: BorderRadius.circular(4),
-            child: Image.memory(bytes, fit: BoxFit.cover, width: double.infinity, height: double.infinity),
+            // A page is taller than the tile: show its top, not its middle.
+            child: Image.memory(
+              bytes,
+              fit: BoxFit.cover,
+              alignment: _kind == ItemKind.pdf ? Alignment.topCenter : Alignment.center,
+              width: double.infinity,
+              height: double.infinity,
+            ),
           );
           if (_kind != ItemKind.video) return image;
           return Stack(
