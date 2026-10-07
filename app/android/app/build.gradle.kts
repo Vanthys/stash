@@ -13,29 +13,28 @@ plugins {
 // Always built in `--release` mode regardless of the Flutter build type: a
 // debug cargo build is enormous and slow to load on-device, and there's
 // nothing Android-debugger-relevant inside the Rust side to step through.
+// ABIs to build, comma-separated. Defaults to all four; for a quick build on
+// a modern phone: `-Pstash.abis=arm64-v8a` (or set it in ~/.gradle/gradle.properties).
+val stashAbis = (findProperty("stash.abis") as String? ?: "arm64-v8a,armeabi-v7a,x86_64,x86")
+    .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
 val cargoNdkBuildStashBridge = tasks.register<Exec>("cargoNdkBuildStashBridge") {
     val workspaceDir = rootProject.projectDir.resolve("../..")
     workingDir = workspaceDir
     commandLine(
-        "cargo",
-        "ndk",
-        "-t",
-        "arm64-v8a",
-        "-t",
-        "armeabi-v7a",
-        "-t",
-        "x86_64",
-        "-t",
-        "x86",
-        "-o",
-        "app/android/app/src/main/jniLibs",
-        "-P",
-        "24", // matches flutter.minSdkVersion
-        "--",
-        "build",
-        "--release",
-        "-p",
-        "stash-bridge",
+        listOf("cargo", "ndk") +
+            stashAbis.flatMap { listOf("-t", it) } +
+            listOf(
+                "-o",
+                "app/android/app/src/main/jniLibs",
+                "-P",
+                "24", // matches flutter.minSdkVersion
+                "--",
+                "build",
+                "--release",
+                "-p",
+                "stash-bridge",
+            ),
     )
 }
 
