@@ -1,47 +1,19 @@
-# Deploying the relay
+# Running the relay
 
-The relay (`stash-server`) is a blind mailbox/blob store — see docs/technical.md
-section 4/7. It holds no encryption keys and never sees plaintext; TLS in
-front of it is about hiding metadata (mailbox tokens, blob IDs, timing) from
-network observers, not about protecting payload content, which is already
-sealed before it ever reaches this server.
+The relay is a blind mailbox: it stores encrypted messages and blobs and
+never sees plaintext or keys. TLS in front of it only hides metadata.
 
-This assumes you're reverse-proxying it through your own existing setup
-(homelab Caddy, nginx, Tailscale, whatever) rather than standing up a
-dedicated TLS terminator — so this is just the container itself.
-
-## Build and run
+## Quickstart
 
 ```sh
-cd stash
-docker build -f server/Dockerfile -t stash-relay .
-docker run -d --name stash-relay --restart unless-stopped \
-  -p 127.0.0.1:7420:7420 \
-  -v stash-relay-data:/var/lib/stash-relay/data \
-  stash-relay
-```
-
-Or with docker compose (builds the image too):
-
-```sh
-cd stash/server
-mkdir -p data && sudo chown 10001:10001 data   # the container runs as uid/gid 10001
+cd server
+mkdir -p data && sudo chown 10001:10001 data   # the container runs as uid 10001
+cp .env.example .env                           # optional: only for a private relay
 docker compose up -d --build
 ```
 
-Binding to `127.0.0.1` keeps it off the public interface — only your
-reverse proxy (running on the same host, or reachable over its own private
-network) talks to it directly.
-
-In the app, enter wherever your reverse proxy exposes it (e.g.
-`https://relay.example.com`, no path) as the relay URL — during onboarding on
-the first device, or under Settings → Relay. Devices that join later pick up
-the URL and passphrase from the pairing code, so you only type it once.
-
-## Reverse-proxying it (Caddy example)
-
-Whatever your existing Caddyfile already looks like, this is the one block
-this needs:
+It listens on `127.0.0.1:7420`. Put your reverse proxy in front of it, for
+example with Caddy:
 
 ```
 relay.example.com {
@@ -49,72 +21,45 @@ relay.example.com {
 }
 ```
 
-## Private relay (optional)
+In the app, enter `https://relay.example.com` (no path) as the relay URL.
+Devices that join later pick it up from the pairing code.
 
-By default the relay is public: anyone with a mailbox token or blob id can
-use it (technical.md's "blind relay" model — see docs/roadmap.md's "Relay
-choice" item for why this app doesn't plan to run one of these for
-strangers). To require a passphrase instead:
+## Private relay
+
+By default anyone can use the relay. To require a passphrase:
 
 ```sh
-# Derive the token. Reading the passphrase from stdin keeps it out of your
-# shell history and the process list; surrounding whitespace is ignored
-# (the app trims it the same way).
-read -rs PASS && echo "$PASS" | docker run --rm -i stash-relay derive-token; unset PASS
-# prints a 64-hex-character token
-
-# Recreate the container with it:
-docker rm -f stash-relay
-docker run -d --name stash-relay --restart unless-stopped \
-  -p 127.0.0.1:7420:7420 \
-  -v stash-relay-data:/var/lib/stash-relay/data \
-  -e STASH_RELAY_ACCESS_TOKENS=<the token from above> \
-  stash-relay
+docker compose run --rm stash-relay derive-token 'your passphrase'
+# prints a 64-character token
 ```
 
-With compose, put `STASH_RELAY_ACCESS_TOKENS=<token>` into `server/.env`
-instead and run `docker compose up -d`.
+Put it in `.env` as `STASH_RELAY_ACCESS_TOKENS=<token>`, run
+`docker compose up -d`, and enter the same passphrase in the app. The relay
+only stores the token, never the passphrase. For several independent
+passphrases, list several tokens separated by commas.
 
-`STASH_RELAY_ACCESS_TOKENS` takes a comma-separated list if you want several
-independently-revocable passphrases accepted at once. The relay never sees
-or stores the passphrase itself, only the derived token — the same
-derivation (`stash_crypto::derive_relay_token`, PBKDF2-HMAC-SHA256, 600k
-rounds) runs client-side from whatever passphrase gets typed into the app's
-onboarding/settings relay fields, so as long as both sides start from the
-same passphrase they agree on the same token without it ever crossing the
-wire. Unset (or empty) `STASH_RELAY_ACCESS_TOKENS` keeps today's public
-behavior.
-
-## Operating notes
-
-- **Storage**: blobs live in the `stash-relay-data` Docker volume, swept on
-  a 7-day TTL (`BLOB_TTL` in `server/src/lib.rs`) if never ACKed. Mailbox
-  entries are purely in-memory and vanish on restart — by design; that's
-  the "blind, always-available fallback" the protocol expects, not a
-  durable queue. Losing it just means already-online devices catch up via
-  their own item logs on next sync, same as any missed delivery window.
-- **Updating**: `git pull`, rebuild the image, then
-  `docker rm -f stash-relay` and re-run the `docker run` command above (or
-  just `docker compose up -d --build`) — the data persists across that.
-- **Logs**: `docker logs -f stash-relay`.
-- **Scaling beyond one host**: out of scope for now — the mailbox's
-  in-memory ring buffer means multiple relay replicas wouldn't share state.
-  A single small VPS/homelab box comfortably serves a personal
-  (single-user, multi-device) deployment; revisit if that stops being true.
-
-## Verifying it's alive
+## Check that it works
 
 ```sh
 curl -I http://127.0.0.1:7420/mailbox/$(printf '%064x' 1)
-# HTTP/1.1 200 OK   (public relay)
-# HTTP/1.1 401 ...  (private relay: it's up, and rejecting unauthenticated requests)
-
-# Private relay, with a token:
-curl -I -H "Authorization: Bearer <token>" http://127.0.0.1:7420/mailbox/$(printf '%064x' 1)
-# HTTP/1.1 200 OK
 ```
 
-In the app, a relay problem shows up as a banner on the home screen
-("Background sync is failing: ...") or on the pairing screen: a 401 means the
-passphrase doesn't match, a 404 means the URL doesn't point at the relay's
-root.
+`200` means it's up (public relay). `401` means it's up and private: add
+`-H "Authorization: Bearer <token>"` to get `200`.
+
+## Troubleshooting
+
+| Symptom in the app | Cause |
+|---|---|
+| `502` | The proxy is up but the container isn't: `docker compose ps`, `docker compose logs`. Also check `data/` ownership. |
+| `401` | Passphrase doesn't match the relay's token. |
+| `404` | The URL has a path; it must point at the relay's root. |
+
+## Notes
+
+- Blobs live in `data/` and expire after 7 days if never fetched. Mailbox
+  entries are in memory only and vanish on restart; devices catch up from
+  their own logs on the next sync.
+- Update: `git pull && docker compose up -d --build`. Logs:
+  `docker compose logs -f`.
+- One instance only: the in-memory mailbox isn't shared between replicas.
