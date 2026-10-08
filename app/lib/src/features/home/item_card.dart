@@ -134,8 +134,12 @@ class _ItemCardState extends State<ItemCard> {
     }
   }
 
-  void _openViewer(BuildContext context) {
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => ItemViewerPage(item: widget.item)));
+  void _openViewer(BuildContext context, {bool edit = false}) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ItemViewerPage(item: widget.item, startEditing: edit),
+      ),
+    );
   }
 
   IconData get _icon => switch (_kind) {
@@ -242,7 +246,7 @@ class _ItemCardState extends State<ItemCard> {
     );
   }
 
-  /// A single overflow menu for copy/open/delete instead of a row of icons —
+  /// A single overflow menu for edit/copy/open/delete instead of a row of icons —
   /// a link card was up to three (copy, open, delete) on top of the status
   /// icon and timestamp, which crowded the footer. Delete is still also
   /// reachable via long-press on the whole card, same as before.
@@ -253,6 +257,15 @@ class _ItemCardState extends State<ItemCard> {
       tooltip: 'More',
       onSelected: (action) => action(),
       itemBuilder: (context) => [
+        if (_kind == ItemKind.text)
+          PopupMenuItem(
+            value: () => _openViewer(context, edit: true),
+            child: const ListTile(
+              leading: Icon(Icons.edit_outlined),
+              title: Text('Edit'),
+              contentPadding: EdgeInsets.zero,
+            ),
+          ),
         if (_kind == ItemKind.text || _kind == ItemKind.link)
           PopupMenuItem(
             value: () => _copy(context),

@@ -69,6 +69,17 @@ class StashService extends ChangeNotifier {
 
   Uint8List? ownDeviceId;
   List<ItemView> items = [];
+
+  /// The current version of item `id`, or `null` if it's no longer in the
+  /// list — for screens that hold an `ItemView` snapshot but need to follow
+  /// edits and removals (local or from another device).
+  ItemView? itemById(Uint8List id) {
+    for (final item in items) {
+      if (_bytesEqual(item.id, id)) return item;
+    }
+    return null;
+  }
+
   List<DeviceView> members = [];
   SyncSummaryView? lastSyncSummary;
   SyncPathView? lastSyncPath;
@@ -541,6 +552,15 @@ class StashService extends ChangeNotifier {
       _guarded(() async {
         await handle.itemAddAttachment(contentType: fileName, mimeType: mimeType, plaintext: bytes);
       });
+
+  /// Replaces a note's text in place (same id, so every device converges on
+  /// the newest version — last write wins, no merging). Unlike `addTextItem`
+  /// this never reclassifies: the item keeps its content type. Returns
+  /// `false` if the item is gone (e.g. removed on another device meanwhile).
+  Future<bool> editTextItem(Uint8List id, String text) => _guarded(() async {
+    final view = await handle.itemEdit(id: id, payload: Uint8List.fromList(utf8.encode(text)));
+    return view != null;
+  });
 
   Future<void> removeItem(Uint8List id) => _guarded(() => handle.itemRemove(id: id));
 

@@ -27,7 +27,11 @@ import 'link_preview_card.dart';
 
 class ItemViewerPage extends StatefulWidget {
   final ItemView item;
-  const ItemViewerPage({super.key, required this.item});
+
+  /// Open straight into the note editor (the card's "Edit" action). Ignored
+  /// for anything that isn't a note.
+  final bool startEditing;
+  const ItemViewerPage({super.key, required this.item, this.startEditing = false});
 
   @override
   State<ItemViewerPage> createState() => _ItemViewerPageState();
@@ -39,9 +43,28 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   Future<String?>? _filePath;
   VideoPlayerController? _videoController;
 
+  /// Non-null while the note editor is open.
+  TextEditingController? _editController;
+
+  /// The note's text when editing started — compared against the live text
+  /// on save to notice an edit from another device that landed meanwhile.
+  String _editBase = '';
+  bool _saving = false;
+
+  bool get _editing => _editController != null;
+  bool get _dirty => _editing && _editController!.text != _editBase;
+
+  /// The live version of the item: `widget.item` is only the snapshot this
+  /// page was opened with, which goes stale on an edit (ours or a peer's).
+  /// Falls back to that snapshot once the item has been removed.
+  ItemView get _item => context.read<StashService>().itemById(widget.item.id) ?? widget.item;
+
+  bool get _removed => context.read<StashService>().itemById(widget.item.id) == null;
+
   @override
   void initState() {
     super.initState();
+    if (widget.startEditing && _kind == ItemKind.text) _startEditing();
     final service = context.read<StashService>();
     switch (_kind) {
       case ItemKind.image:
@@ -71,10 +94,81 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   @override
   void dispose() {
     _videoController?.dispose();
+    _editController?.dispose();
     super.dispose();
   }
 
-  String get _text => utf8.decode(widget.item.inlinePayload, allowMalformed: true);
+  String get _text => utf8.decode(_item.inlinePayload, allowMalformed: true);
+
+  void _startEditing() {
+    _editBase = _text;
+    // Rebuild on every keystroke so the Save button and the pop guard track
+    // whether there's anything unsaved.
+    _editController = TextEditingController(text: _editBase)..addListener(() => setState(() {}));
+  }
+
+  void _stopEditing() {
+    final controller = _editController;
+    setState(() => _editController = null);
+    // After this frame, once the TextField holding it is gone.
+    WidgetsBinding.instance.addPostFrameCallback((_) => controller?.dispose());
+  }
+
+  Future<bool> _confirm(String title, String content, String confirmLabel) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(content),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: Text(confirmLabel)),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  Future<void> _cancelEditing() async {
+    if (_dirty && !await _confirm('Discard changes?', 'Your edits to this note will be lost.', 'Discard')) return;
+    if (mounted) _stopEditing();
+  }
+
+  Future<void> _saveEdit() async {
+    final text = _editController!.text;
+    if (!_dirty) {
+      _stopEditing();
+      return;
+    }
+    // Saving is last-write-wins on the whole note, so an edit from another
+    // device that arrived while this editor was open would be silently
+    // overwritten — ask first instead.
+    if (!_removed &&
+        _text != _editBase &&
+        !await _confirm(
+          'Note changed elsewhere',
+          'This note was edited on another device while you were editing. Saving replaces that version with yours.',
+          'Overwrite',
+        )) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _saving = true);
+    try {
+      final saved = await context.read<StashService>().editTextItem(widget.item.id, text);
+      if (!mounted) return;
+      if (saved) {
+        _stopEditing();
+      } else {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('This note was deleted, so your changes could not be saved')));
+      }
+    } on ApiError catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
 
   String _errorMessage(Object? error) => error == null ? 'Unavailable' : 'Unavailable: ${describeError(error)}';
 
@@ -141,11 +235,82 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
 
   @override
   Widget build(BuildContext context) {
-    final item = widget.item;
     // `watch`, not `read` — this page needs to redraw live as
-    // `TransferProgress` events land, not just once at open.
+    // `TransferProgress` events land (and as the item itself is edited or
+    // removed), not just once at open.
     final service = context.watch<StashService>();
+    final item = _item;
+    final removed = _removed;
     final progress = service.transferProgress[base64Encode(item.id)];
+    return PopScope(
+      canPop: !_dirty,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        if (await _confirm('Discard changes?', 'Your edits to this note will be lost.', 'Discard') && context.mounted) {
+          _stopEditing();
+          Navigator.of(context).pop();
+        }
+      },
+      child: _editing
+          ? _editorScaffold(context, item, progress)
+          : _viewerScaffold(context, service, item, removed, progress),
+    );
+  }
+
+  Widget _editorScaffold(BuildContext context, ItemView item, TransferProgressInfo? progress) {
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
+          if (!_saving) _saveEdit();
+        },
+        const SingleActivator(LogicalKeyboardKey.keyS, meta: true): () {
+          if (!_saving) _saveEdit();
+        },
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+            tooltip: 'Cancel',
+            icon: const Icon(Icons.close),
+            onPressed: _saving ? null : _cancelEditing,
+          ),
+          title: const Text('Edit note'),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: _saving
+                  ? const Padding(
+                      padding: EdgeInsets.all(12),
+                      child: SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                    )
+                  : TextButton(onPressed: _dirty ? _saveEdit : null, child: const Text('Save')),
+            ),
+          ],
+        ),
+        body: Padding(
+          padding: const EdgeInsets.all(16),
+          child: TextField(
+            controller: _editController,
+            autofocus: true,
+            enabled: !_saving,
+            expands: true,
+            maxLines: null,
+            keyboardType: TextInputType.multiline,
+            textAlignVertical: TextAlignVertical.top,
+            decoration: const InputDecoration.collapsed(hintText: 'Write a note'),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _viewerScaffold(
+    BuildContext context,
+    StashService service,
+    ItemView item,
+    bool removed,
+    TransferProgressInfo? progress,
+  ) {
     return Scaffold(
       appBar: AppBar(
         title: Text(switch (_kind) {
@@ -157,6 +322,12 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
           ItemKind.file => item.contentType,
         }),
         actions: [
+          if (_kind == ItemKind.text && !removed)
+            IconButton(
+              tooltip: 'Edit',
+              icon: const Icon(Icons.edit_outlined),
+              onPressed: () => setState(_startEditing),
+            ),
           if (_kind == ItemKind.text || _kind == ItemKind.link)
             IconButton(tooltip: 'Copy', icon: const Icon(Icons.copy), onPressed: _copy),
           if (_kind == ItemKind.link)
@@ -195,14 +366,18 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
             ),
           ),
           const Divider(height: 1),
-          Expanded(child: _body(context)),
+          if (removed)
+            MaterialBanner(
+              content: const Text('This item was deleted.'),
+              actions: [TextButton(onPressed: () => Navigator.of(context).maybePop(), child: const Text('Close'))],
+            ),
+          Expanded(child: _body(context, item)),
         ],
       ),
     );
   }
 
-  Widget _body(BuildContext context) {
-    final item = widget.item;
+  Widget _body(BuildContext context, ItemView item) {
     switch (_kind) {
       case ItemKind.text:
         return SingleChildScrollView(
