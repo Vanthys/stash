@@ -115,6 +115,14 @@ dependencies:
   # dependency — the plain `markdown` parser, no syntax-highlighting/TOC
   # machinery this app doesn't need).
   flutter_markdown_plus: ^1.0.12
+  # The parser under flutter_markdown_plus, imported directly for the
+  # custom math syntaxes in `note_markdown.dart`.
+  markdown: ^7.3.0
+  # Native TeX math rendering for notes (`$…$`, `$$…$$`) — a Flutter port
+  # of KaTeX, no WebView. (Not `flutter_markdown_plus_latex`: its `$`
+  # rules match prices like "$5 and $10", and it treats any `( … )` or
+  # `[ … ]` as math.)
+  flutter_math_fork: ^0.7.4
   # Drag-and-drop file upload on Windows/Linux/macOS — the desktop
   # counterpart to the compose sheet's file picker and mobile's share-intent
   # target. Never used on Android/iOS (dropping a file onto a window isn't a

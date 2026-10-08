@@ -22,6 +22,7 @@ import '../../rust/api.dart';
 import 'item_kind.dart';
 import 'item_viewer.dart';
 import 'link_preview_card.dart';
+import 'note_markdown.dart';
 
 class ItemCard extends StatefulWidget {
   final ItemView item;
@@ -218,8 +219,28 @@ class _ItemCardState extends State<ItemCard> {
         ],
       );
     }
-    // Plain text note.
-    return Text(_text, maxLines: 6, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13));
+    // Text note: rendered Markdown, cut off at the tile's height with a fade
+    // rather than an ellipsis (a rendered note has no "line" to ellipsize).
+    // Laid out at its natural height and clipped, so a long note doesn't
+    // overflow the tile; touch-transparent, so a tap still opens the viewer.
+    return IgnorePointer(
+      child: ShaderMask(
+        blendMode: BlendMode.dstIn,
+        shaderCallback: (bounds) => const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          stops: [0.75, 1],
+          colors: [Colors.black, Colors.transparent],
+        ).createShader(bounds),
+        child: ClipRect(
+          child: OverflowBox(
+            alignment: Alignment.topLeft,
+            maxHeight: double.infinity,
+            child: NoteMarkdown(data: _text, compact: true),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _statusIcon(BuildContext context, StashService service, TransferProgressInfo? progress) {
