@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:mime/mime.dart';
 import 'package:provider/provider.dart';
 
@@ -13,9 +14,41 @@ import '../../rust/api.dart';
 import '../compose/compose.dart';
 import '../settings/settings_page.dart';
 import 'item_card.dart';
+import 'item_search_bar.dart';
 
-class HomePage extends StatelessWidget {
+class HomePage extends StatefulWidget {
   const HomePage({super.key});
+
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  /// Search lives behind an app-bar icon (or Ctrl/Cmd+F) and takes over the
+  /// title while open. Closing it clears the filters too, so a closed bar
+  /// never hides items.
+  bool _searching = false;
+  final _searchFocus = FocusNode();
+
+  @override
+  void dispose() {
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
+  void _openSearch() {
+    if (_searching) {
+      _searchFocus.requestFocus();
+    } else {
+      setState(() => _searching = true);
+    }
+  }
+
+  void _closeSearch() {
+    final service = context.read<StashService>();
+    setState(() => _searching = false);
+    service.setQuery(service.query.cleared());
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -25,55 +58,106 @@ class HomePage extends StatelessWidget {
       final messenger = ScaffoldMessenger.of(context);
       WidgetsBinding.instance.addPostFrameCallback((_) => messenger.showSnackBar(SnackBar(content: Text(notice))));
     }
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Stash'),
-        actions: [
-          IconButton(
-            tooltip: 'Sync now',
-            icon: service.syncing
-                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.sync),
-            onPressed: service.syncing ? null : () => _syncNow(context),
-          ),
-          IconButton(
-            tooltip: 'Settings',
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsPage())),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          if (!service.hasRelay)
-            _StatusBanner(
-              icon: Icons.cloud_off_outlined,
-              text: 'No relay configured — items stay on this device and nothing syncs.',
-              actionLabel: 'Set up relay',
-              onAction: () =>
-                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
-            )
-          else if (service.syncError != null)
-            _StatusBanner(
-              icon: Icons.sync_problem_outlined,
-              text: 'Background sync is failing: ${service.syncError}',
-              actionLabel: 'Relay settings',
-              isError: true,
-              onAction: () =>
-                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
+    final hasItems = service.items.isNotEmpty;
+    return PopScope(
+      canPop: !_searching,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _closeSearch();
+      },
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.keyF, control: true): _openSearch,
+          const SingleActivator(LogicalKeyboardKey.keyF, meta: true): _openSearch,
+        },
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
+            appBar: _searching ? _searchAppBar() : _defaultAppBar(context, service, hasItems),
+            body: Column(
+              children: [
+                if (!service.hasRelay)
+                  _StatusBanner(
+                    icon: Icons.cloud_off_outlined,
+                    text: 'No relay configured — items stay on this device and nothing syncs.',
+                    actionLabel: 'Set up relay',
+                    onAction: () => Navigator.of(context)
+                        .push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
+                  )
+                else if (service.syncError != null)
+                  _StatusBanner(
+                    icon: Icons.sync_problem_outlined,
+                    text: 'Background sync is failing: ${service.syncError}',
+                    actionLabel: 'Relay settings',
+                    isError: true,
+                    onAction: () => Navigator.of(context)
+                        .push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
+                  ),
+                Expanded(
+                  child: RefreshIndicator(
+                    onRefresh: () => _syncNow(context),
+                    child: _HomeDropTarget(
+                      child: _ItemGrid(
+                        groups: service.results,
+                        stashEmpty: !hasItems,
+                        filtering: service.isFiltering,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
-          Expanded(
-            child: RefreshIndicator(
-              onRefresh: () => _syncNow(context),
-              child: _HomeDropTarget(child: _ItemGrid(items: service.items)),
+            floatingActionButton: FloatingActionButton(
+              onPressed: () => showComposeSheet(context),
+              child: const Icon(Icons.add),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  AppBar _defaultAppBar(BuildContext context, StashService service, bool hasItems) {
+    return AppBar(
+      title: const Text('Stash'),
+      actions: [
+        if (hasItems) ...[
+          IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: _openSearch),
+          const ViewMenu(),
         ],
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => showComposeSheet(context),
-        child: const Icon(Icons.add),
-      ),
+        IconButton(
+          tooltip: 'Sync now',
+          icon: service.syncing
+              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.sync),
+          onPressed: service.syncing ? null : () => _syncNow(context),
+        ),
+        IconButton(
+          tooltip: 'Settings',
+          icon: const Icon(Icons.settings_outlined),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsPage())),
+        ),
+      ],
+    );
+  }
+
+  AppBar _searchAppBar() {
+    final service = context.read<StashService>();
+    return AppBar(
+      leading: IconButton(tooltip: 'Close search', icon: const Icon(Icons.arrow_back), onPressed: _closeSearch),
+      title: SearchField(focusNode: _searchFocus, onClose: _closeSearch),
+      actions: [
+        if (service.query.text.isNotEmpty)
+          IconButton(
+            tooltip: 'Clear search',
+            icon: const Icon(Icons.close),
+            onPressed: () {
+              service.setQuery(service.query.copyWith(text: ''));
+              _searchFocus.requestFocus();
+            },
+          ),
+        const ViewMenu(),
+      ],
+      bottom: const SearchFilterChips(),
     );
   }
 
@@ -219,42 +303,92 @@ class _HomeDropTargetState extends State<_HomeDropTarget> {
 }
 
 class _ItemGrid extends StatelessWidget {
-  final List<ItemView> items;
+  final List<ItemGroup> groups;
+  final bool stashEmpty;
+  final bool filtering;
 
-  const _ItemGrid({required this.items});
+  const _ItemGrid({required this.groups, required this.stashEmpty, required this.filtering});
+
+  static const _gridDelegate = SliverGridDelegateWithMaxCrossAxisExtent(
+    maxCrossAxisExtent: 220,
+    mainAxisSpacing: 12,
+    crossAxisSpacing: 12,
+    childAspectRatio: 0.85,
+  );
 
   @override
   Widget build(BuildContext context) {
-    if (items.isEmpty) {
-      return LayoutBuilder(
-        builder: (context, constraints) => SingleChildScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          child: SizedBox(
-            height: constraints.maxHeight,
-            child: const Center(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Text('Nothing here yet. Tap + to add a note, link, or file.', textAlign: TextAlign.center),
-              ),
+    if (stashEmpty) {
+      return const _EmptyState(child: Text('Nothing here yet. Tap + to add a note, link, or file.', textAlign: TextAlign.center));
+    }
+    if (groups.isEmpty && filtering) {
+      final service = context.read<StashService>();
+      return _EmptyState(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('No matching items.', textAlign: TextAlign.center),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () => service.setQuery(service.query.cleared()),
+              child: const Text('Clear filters'),
             ),
-          ),
+          ],
         ),
       );
     }
-    return GridView.builder(
-      padding: const EdgeInsets.all(12),
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 220,
-        mainAxisSpacing: 12,
-        crossAxisSpacing: 12,
-        childAspectRatio: 0.85,
+    final headerStyle = Theme.of(context).textTheme.titleSmall;
+    return CustomScrollView(
+      // Always scrollable so pull-to-refresh works even with few items.
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        for (final group in groups) ...[
+          if (group.label.isNotEmpty)
+            SliverToBoxAdapter(
+              key: ValueKey('header:${group.key}'),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                child: Text('${group.label} · ${group.items.length}', style: headerStyle),
+              ),
+            ),
+          SliverPadding(
+            key: ValueKey('grid:${group.key}'),
+            padding: const EdgeInsets.all(12),
+            sliver: SliverGrid.builder(
+              gridDelegate: _gridDelegate,
+              itemCount: group.items.length,
+              // Keyed by id (not index) — items get reordered (new/edited
+              // ones jump to the front, and every query change reshuffles),
+              // and each card carries its own fetched-thumbnail state that
+              // must not get reused across a reorder.
+              itemBuilder: (context, index) =>
+                  ItemCard(key: ValueKey(base64Encode(group.items[index].id)), item: group.items[index]),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// A centered message that still supports pull-to-refresh.
+class _EmptyState extends StatelessWidget {
+  final Widget child;
+
+  const _EmptyState({required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        child: SizedBox(
+          height: constraints.maxHeight,
+          child: Center(
+            child: Padding(padding: const EdgeInsets.all(24), child: child),
+          ),
+        ),
       ),
-      itemCount: items.length,
-      // Keyed by id (not index) — items get reordered (new/edited ones jump
-      // to the front, see `StashService._onEvent`), and each card carries
-      // its own fetched-thumbnail state that must not get reused across a
-      // reorder.
-      itemBuilder: (context, index) => ItemCard(key: ValueKey(base64Encode(items[index].id)), item: items[index]),
     );
   }
 }

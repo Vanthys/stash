@@ -15,6 +15,12 @@ stash/
 │   │       ├── envelope.rs           # Seals/opens WireEnvelope frames using EpochState
 │   │       ├── pairing.rs            # PAIR_REQUEST/PAIR_RESPONSE bootstrap (technical.md §7)
 │   │       └── control.rs            # Stable control-channel (technical.md §9.6)
+│   ├── search/                      # stash-search (in-memory inverted index, item kinds, filter/sort/group queries)
+│   │   └── src/
+│   │       ├── index.rs             # SearchIndex: prefix-matched postings + query evaluation
+│   │       ├── query.rs             # Query/SortOrder/GroupBy, local-time date buckets
+│   │       ├── kind.rs              # ItemKind + classify (the app reads ItemView.kind)
+│   │       └── tokenize.rs          # Lowercase/diacritic-folding tokenizer
 │   ├── storage/                     # stash-storage (SQLite metadata + local blob disk store)
 │   ├── transport/                   # stash-transport (relay HTTP client via reqwest, direct TCP framing; no mDNS yet)
 │   └── engine/                      # stash-engine (Actor event loop, sync coordinator)

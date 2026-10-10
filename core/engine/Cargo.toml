@@ -8,6 +8,7 @@ license.workspace = true
 stash-crypto = { path = "../crypto" }
 stash-schema = { path = "../schema" }
 stash-crdt = { path = "../crdt" }
+stash-search = { path = "../search" }
 stash-storage = { path = "../storage" }
 stash-transport = { path = "../transport" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }

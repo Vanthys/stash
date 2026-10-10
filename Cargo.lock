@@ -1898,6 +1898,7 @@ dependencies = [
  "stash-crypto",
  "stash-engine",
  "stash-schema",
+ "stash-search",
  "stash-server",
  "stash-storage",
  "stash-transport",
@@ -1937,6 +1938,7 @@ dependencies = [
  "stash-crdt",
  "stash-crypto",
  "stash-schema",
+ "stash-search",
  "stash-server",
  "stash-storage",
  "stash-transport",
@@ -1951,6 +1953,14 @@ dependencies = [
  "postcard",
  "serde",
  "serde-big-array",
+]
+
+[[package]]
+name = "stash-search"
+version = "0.1.0"
+dependencies = [
+ "stash-crdt",
+ "stash-schema",
 ]
 
 [[package]]

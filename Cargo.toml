@@ -4,6 +4,7 @@ members = [
     "core/crypto",
     "core/schema",
     "core/crdt",
+    "core/search",
     "core/storage",
     "core/transport",
     "core/engine",

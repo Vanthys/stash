@@ -18,6 +18,7 @@ async-stream = "0.3.6"
 futures-core = "0.3.34"
 futures-util = "0.3.34"
 stash-crdt = { version = "0.1.0", path = "../core/crdt" }
+stash-search = { version = "0.1.0", path = "../core/search" }
 stash-storage = { version = "0.1.0", path = "../core/storage" }
 
 [dev-dependencies]

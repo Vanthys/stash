@@ -19,7 +19,6 @@ import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/relative_time.dart';
 import '../../rust/api.dart';
-import 'item_kind.dart';
 import 'item_viewer.dart';
 import 'link_preview_card.dart';
 import 'note_markdown.dart';
@@ -34,7 +33,7 @@ class ItemCard extends StatefulWidget {
 
 class _ItemCardState extends State<ItemCard> {
   Future<Uint8List?>? _thumbnailBytes;
-  ItemKind get _kind => classify(widget.item);
+  ItemKind get _kind => widget.item.kind;
 
   // `fc_native_video_thumbnail` covers Android/iOS/macOS/Windows/Linux —
   // only web has no backend, and this app doesn't target web.

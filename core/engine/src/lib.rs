@@ -37,6 +37,7 @@ use stash_crdt::{
     EpochState, HlcClock, ItemLog, MembershipSet, PairingError, RotationError, RotationOutcome,
 };
 use stash_crypto::{CryptoError, DeviceIdentity};
+use stash_search::{GroupKey, Query, SearchIndex};
 use stash_schema::{
     AttachmentRef, DeviceId, DevicePublicIdentity, EpochCatchupRequest, EpochCatchupResponse,
     EpochRotate, ItemId, ItemOp, LogEntry, MailboxToken, MembershipOp, PairResponse, StashItem,
@@ -64,6 +65,9 @@ pub struct Engine {
     /// device is starting a brand-new group of its own.
     epoch: Option<EpochState>,
     items: ItemLog,
+    /// In-memory search index over `items`' active set — never persisted
+    /// (see `stash-search`'s module doc). Kept in step by `apply_item_op`.
+    search: SearchIndex,
     clock: HlcClock,
     /// `None` for a purely in-memory engine (tests, or a caller that persists
     /// elsewhere). `Some` once opened via `new_genesis_with_storage`/`open`.
@@ -242,6 +246,7 @@ impl Engine {
             identity,
             membership,
             items: ItemLog::new(),
+            search: SearchIndex::new(),
             clock,
             heard_from: HashSet::new(),
             item_store: None,
@@ -347,6 +352,8 @@ impl Engine {
         for op in item_store.all_ops()? {
             items.apply(op);
         }
+        let mut search = SearchIndex::new();
+        search.rebuild(items.active_items());
 
         let membership_store = MembershipOpStore::open(data_dir.join("membership.sqlite3"))?;
         let mut membership = MembershipSet::new();
@@ -370,6 +377,7 @@ impl Engine {
             membership,
             epoch,
             items,
+            search,
             clock,
             heard_from: HashSet::new(),
             item_store: Some(item_store),
@@ -377,6 +385,24 @@ impl Engine {
             membership_store: Some(membership_store),
             epoch_store: Some(epoch_store),
         })
+    }
+
+    /// Applies `op` to the item log, re-indexes whatever it now says about
+    /// that item, and persists it — every item mutation goes through here.
+    /// Re-reading the log (rather than indexing `op` directly) leaves the
+    /// LWW/tombstone decisions to `ItemLog` alone: a stale remote op that
+    /// loses the merge leaves the index untouched too.
+    fn apply_item_op(&mut self, op: &ItemOp) {
+        self.items.apply(op.clone());
+        let item_id = match op {
+            ItemOp::Add(item) => item.item_id,
+            ItemOp::Remove { item_id, .. } => *item_id,
+        };
+        match self.items.get(&item_id) {
+            Some(item) => self.search.upsert(item),
+            None => self.search.remove(&item_id),
+        }
+        self.persist(op);
     }
 
     fn persist(&self, op: &ItemOp) {
@@ -572,8 +598,7 @@ impl Engine {
             attachment: None,
         };
         let op = ItemOp::Add(item);
-        self.items.apply(op.clone());
-        self.persist(&op);
+        self.apply_item_op(&op);
         op
     }
 
@@ -590,8 +615,7 @@ impl Engine {
             ..current
         };
         let op = ItemOp::Add(item);
-        self.items.apply(op.clone());
-        self.persist(&op);
+        self.apply_item_op(&op);
         Some(op)
     }
 
@@ -602,8 +626,7 @@ impl Engine {
             item_id,
             tombstone_at,
         };
-        self.items.apply(op.clone());
-        self.persist(&op);
+        self.apply_item_op(&op);
         op
     }
 
@@ -640,8 +663,7 @@ impl Engine {
             }),
         };
         let op = ItemOp::Add(item);
-        self.items.apply(op.clone());
-        self.persist(&op);
+        self.apply_item_op(&op);
         Ok(op)
     }
 
@@ -706,8 +728,7 @@ impl Engine {
             ItemOp::Remove { tombstone_at, .. } => *tombstone_at,
         };
         self.clock.observe(now_ms, remote_ts);
-        self.items.apply(op.clone());
-        self.persist(&op);
+        self.apply_item_op(&op);
     }
 
     pub fn active_items(&self) -> impl Iterator<Item = &StashItem> {
@@ -716,6 +737,16 @@ impl Engine {
 
     pub fn get_item(&self, item_id: &ItemId) -> Option<&StashItem> {
         self.items.get(item_id)
+    }
+
+    /// Evaluates a search/filter/group query over the active items — see
+    /// `stash-search` for the semantics. Groups come back in display order.
+    pub fn query_items(&self, query: &Query) -> Vec<(GroupKey, Vec<&StashItem>)> {
+        self.search
+            .query(query)
+            .into_iter()
+            .map(|group| (group.key, group.items.iter().filter_map(|id| self.items.get(id)).collect()))
+            .collect()
     }
 
     pub fn compact_tombstones(&mut self, now_ms: u64, window_ms: u64) {

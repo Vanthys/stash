@@ -1,5 +1,5 @@
 // Full-screen view for a single item — one page that adapts its body and
-// actions to what `classify()` says the item is, rather than a different
+// actions to what `ItemView.kind` says the item is, rather than a different
 // route per kind.
 import 'dart:async';
 import 'dart:convert';
@@ -20,7 +20,6 @@ import '../../core/utils/describe_error.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
 import '../../rust/api.dart';
-import 'item_kind.dart';
 import 'item_status.dart';
 import 'link_preview_card.dart';
 import 'note_markdown.dart';
@@ -38,7 +37,7 @@ class ItemViewerPage extends StatefulWidget {
 }
 
 class _ItemViewerPageState extends State<ItemViewerPage> {
-  late final ItemKind _kind = classify(widget.item);
+  late final ItemKind _kind = widget.item.kind;
   Future<Uint8List?>? _imageBytes;
   Future<String?>? _filePath;
   VideoPlayerController? _videoController;

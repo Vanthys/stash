@@ -517,3 +517,48 @@ async fn sync_start_then_stop_does_not_error() {
     handle.sync_start(None).await.unwrap();
     handle.sync_stop().await;
 }
+
+#[tokio::test]
+async fn items_query_searches_filters_and_groups() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (handle, _dir) = new_handle(&relay_url).await;
+
+    let note = handle.item_add("text/plain".to_string(), b"Rust sync design notes".to_vec()).await.unwrap();
+    let link = handle
+        .item_add("text/uri-list".to_string(), b"https://docs.rs/rusqlite".to_vec())
+        .await
+        .unwrap();
+    assert_eq!(note.kind, ItemKind::Text);
+    assert_eq!(link.kind, ItemKind::Link);
+
+    let query = |text: &str| ItemQuery {
+        text: text.to_string(),
+        kinds: Vec::new(),
+        created_after_ms: None,
+        created_before_ms: None,
+        unsynced_only: false,
+        sort: SortOrder::CreatedDesc,
+        group_by: GroupBy::None,
+    };
+
+    let groups = handle.items_query(query("rus"), 0).await.unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].key, "all");
+    assert_eq!(groups[0].items, vec![link.clone(), note.clone()]);
+
+    let only_notes = ItemQuery {
+        kinds: vec![ItemKind::Text],
+        ..query("rus")
+    };
+    assert_eq!(handle.items_query(only_notes, 0).await.unwrap()[0].items, vec![note.clone()]);
+
+    let by_kind = ItemQuery {
+        group_by: GroupBy::Kind,
+        ..query("")
+    };
+    let groups = handle.items_query(by_kind, 0).await.unwrap();
+    let labels: Vec<_> = groups.iter().map(|g| g.label.as_str()).collect();
+    assert_eq!(labels, ["Notes", "Links"]);
+
+    assert!(handle.items_query(query("nomatch"), 0).await.unwrap().is_empty());
+}

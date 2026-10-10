@@ -125,6 +125,91 @@ pub struct ItemView {
     /// its next edit proves otherwise. Good enough for "did my last change
     /// actually go out"; not a durable "every device has this" guarantee.
     pub synced: bool,
+    /// What the item is, for rendering and filtering — computed Rust-side
+    /// (`stash_search::classify`) so the app and search agree on it.
+    pub kind: ItemKind,
+}
+
+/// Mirrors `stash_search::ItemKind` (kept FRB-free on purpose).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemKind {
+    Text,
+    Link,
+    Image,
+    Video,
+    Pdf,
+    File,
+}
+
+impl From<stash_search::ItemKind> for ItemKind {
+    fn from(kind: stash_search::ItemKind) -> Self {
+        match kind {
+            stash_search::ItemKind::Text => Self::Text,
+            stash_search::ItemKind::Link => Self::Link,
+            stash_search::ItemKind::Image => Self::Image,
+            stash_search::ItemKind::Video => Self::Video,
+            stash_search::ItemKind::Pdf => Self::Pdf,
+            stash_search::ItemKind::File => Self::File,
+        }
+    }
+}
+
+impl From<ItemKind> for stash_search::ItemKind {
+    fn from(kind: ItemKind) -> Self {
+        match kind {
+            ItemKind::Text => Self::Text,
+            ItemKind::Link => Self::Link,
+            ItemKind::Image => Self::Image,
+            ItemKind::Video => Self::Video,
+            ItemKind::Pdf => Self::Pdf,
+            ItemKind::File => Self::File,
+        }
+    }
+}
+
+/// Mirrors `stash_search::SortOrder`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortOrder {
+    CreatedDesc,
+    CreatedAsc,
+    ModifiedDesc,
+    /// Best text match first; same as `CreatedDesc` with no search text.
+    Relevance,
+}
+
+/// Mirrors `stash_search::GroupBy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupBy {
+    None,
+    Kind,
+    Date,
+}
+
+/// A dashboard search/filter — see `stash_search::Query` for semantics.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemQuery {
+    /// Free text; every term must prefix-match. Empty = no text filter.
+    pub text: String,
+    /// Empty = every kind.
+    pub kinds: Vec<ItemKind>,
+    /// Inclusive, wall-clock ms.
+    pub created_after_ms: Option<u64>,
+    /// Exclusive, wall-clock ms.
+    pub created_before_ms: Option<u64>,
+    /// Only items whose last local change hasn't gone out (`ItemView::synced`).
+    pub unsynced_only: bool,
+    pub sort: SortOrder,
+    pub group_by: GroupBy,
+}
+
+/// One section of `items_query` results, in display order. Never empty.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemGroup {
+    /// Stable id ("all", "kind:pdf", "date:today", ...) for widget keys.
+    pub key: String,
+    /// Section header; empty for the single ungrouped section.
+    pub label: String,
+    pub items: Vec<ItemView>,
 }
 
 impl ItemView {
@@ -141,6 +226,7 @@ impl ItemView {
             created_at_ms: created_ms,
             modified_at_ms: modified_ms,
             synced,
+            kind: stash_search::classify(item).into(),
         }
     }
 
@@ -485,22 +571,63 @@ impl StashHandle {
     // --- Items --------------------------------------------------------------
 
     pub async fn items_list(&self) -> Result<Vec<ItemView>, ApiError> {
-        let engine = self.engine.lock().await;
-        let mut items: Vec<&StashItem> = engine.active_items().collect();
-        // Newest-added first. `active_items()` iterates a `HashMap`
-        // internally (`stash_crdt::ItemLog::active`) — an arbitrary order
-        // that isn't even stable across a fresh replay (every app restart
-        // rebuilds that map with a freshly randomized hasher seed), which is
-        // why the list order looked arbitrary rather than merely "not
-        // sorted". Comparing the raw packed HLC (not `ItemView`'s already-
-        // unpacked `created_at_ms`, which only has millisecond resolution
-        // and could tie) gives a real total order — physical time dominates
-        // the packing, so integer comparison alone is already correct; see
-        // `stash_crdt::hlc::pack`'s doc/tests.
-        items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-        Ok(items
+        // Newest-added first — `items_query`'s defaults, flattened.
+        let query = ItemQuery {
+            text: String::new(),
+            kinds: Vec::new(),
+            created_after_ms: None,
+            created_before_ms: None,
+            unsynced_only: false,
+            sort: SortOrder::CreatedDesc,
+            group_by: GroupBy::None,
+        };
+        Ok(self
+            .items_query(query, 0)
+            .await?
             .into_iter()
-            .map(|item| ItemView::from_item(item, self.is_synced(&item.item_id)))
+            .flat_map(|group| group.items)
+            .collect())
+    }
+
+    /// Searches, filters, sorts and groups the active items (see
+    /// `stash-search`). `utc_offset_minutes` is the viewer's current offset
+    /// from UTC, so `GroupBy::Date` buckets follow their local calendar days.
+    pub async fn items_query(&self, query: ItemQuery, utc_offset_minutes: i32) -> Result<Vec<ItemGroup>, ApiError> {
+        let only = query
+            .unsynced_only
+            .then(|| self.pending_sync.lock().unwrap().clone());
+        let search_query = stash_search::Query {
+            text: query.text,
+            kinds: query.kinds.into_iter().map(Into::into).collect(),
+            created_after_ms: query.created_after_ms,
+            created_before_ms: query.created_before_ms,
+            only,
+            sort: match query.sort {
+                SortOrder::CreatedDesc => stash_search::SortOrder::CreatedDesc,
+                SortOrder::CreatedAsc => stash_search::SortOrder::CreatedAsc,
+                SortOrder::ModifiedDesc => stash_search::SortOrder::ModifiedDesc,
+                SortOrder::Relevance => stash_search::SortOrder::Relevance,
+            },
+            group_by: match query.group_by {
+                GroupBy::None => stash_search::GroupBy::None,
+                GroupBy::Kind => stash_search::GroupBy::Kind,
+                GroupBy::Date => stash_search::GroupBy::Date,
+            },
+            now_ms: now_ms(),
+            utc_offset_ms: i64::from(utc_offset_minutes) * 60_000,
+        };
+        let engine = self.engine.lock().await;
+        Ok(engine
+            .query_items(&search_query)
+            .into_iter()
+            .map(|(key, items)| ItemGroup {
+                key: key.id().to_string(),
+                label: key.label().to_string(),
+                items: items
+                    .into_iter()
+                    .map(|item| ItemView::from_item(item, self.is_synced(&item.item_id)))
+                    .collect(),
+            })
             .collect())
     }
 

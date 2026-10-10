@@ -18,6 +18,28 @@ import 'app_log.dart';
 import '../utils/looks_like_url.dart';
 import 'identity_store.dart';
 
+extension ItemQueryCopy on ItemQuery {
+  ItemQuery copyWith({
+    String? text,
+    List<ItemKind>? kinds,
+    bool? unsyncedOnly,
+    SortOrder? sort,
+    GroupBy? groupBy,
+  }) =>
+      ItemQuery(
+        text: text ?? this.text,
+        kinds: kinds ?? this.kinds,
+        createdAfterMs: createdAfterMs,
+        createdBeforeMs: createdBeforeMs,
+        unsyncedOnly: unsyncedOnly ?? this.unsyncedOnly,
+        sort: sort ?? this.sort,
+        groupBy: groupBy ?? this.groupBy,
+      );
+
+  /// Drops every filter but keeps the view (sort and grouping).
+  ItemQuery cleared() => StashService.defaultQuery.copyWith(sort: sort, groupBy: groupBy);
+}
+
 /// A snapshot of `StashEvent.transferProgress` for one item — see that
 /// event's doc comment on the Rust side for what `totalBytes == 0` means.
 class TransferProgressInfo {
@@ -53,6 +75,8 @@ class StashService extends ChangeNotifier {
   final IdentityStore _identityStore = IdentityStore();
 
   static const _backgroundSyncKey = 'stash.background_sync_enabled';
+  static const _viewSortKey = 'stash.view_sort';
+  static const _viewGroupKey = 'stash.view_group';
   static const _joinPendingKey = 'stash.join_pending';
   static const _pendingMembersKey = 'stash.pending_members';
 
@@ -78,6 +102,71 @@ class StashService extends ChangeNotifier {
       if (_bytesEqual(item.id, id)) return item;
     }
     return null;
+  }
+
+  static const defaultQuery = ItemQuery(
+    text: '',
+    kinds: [],
+    unsyncedOnly: false,
+    sort: SortOrder.createdDesc,
+    groupBy: GroupBy.none,
+  );
+
+  /// The dashboard's current search/filter/grouping (see [setQuery]) and
+  /// what it matched — evaluated Rust-side (`items_query`), so Home only
+  /// renders [results]. [items] stays the full, unfiltered list.
+  ItemQuery query = defaultQuery;
+  List<ItemGroup> results = [];
+
+  /// Whether [query] narrows the item set at all (sorting and grouping
+  /// don't) — Home uses it to tell "no matches" from "nothing yet".
+  bool get isFiltering => query.text.trim().isNotEmpty || query.kinds.isNotEmpty || query.unsyncedOnly;
+
+  Timer? _queryDebounce;
+  int _queryGeneration = 0;
+
+  /// Replaces [query]. Typing passes `debounce: true` so every keystroke
+  /// doesn't cross the FFI; chip/menu changes apply at once.
+  void setQuery(ItemQuery next, {bool debounce = false}) {
+    query = next;
+    notifyListeners();
+    _queryDebounce?.cancel();
+    if (debounce) {
+      _queryDebounce = Timer(const Duration(milliseconds: 150), _rerunQuery);
+    } else {
+      _rerunQuery();
+    }
+  }
+
+  /// Changes how results are ordered/sectioned — a remembered view
+  /// preference (unlike the filters in [query], which reset with search).
+  Future<void> setView({SortOrder? sort, GroupBy? groupBy}) async {
+    setQuery(query.copyWith(sort: sort, groupBy: groupBy));
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_viewSortKey, query.sort.name);
+    await prefs.setString(_viewGroupKey, query.groupBy.name);
+  }
+
+  Future<void> _loadView() async {
+    final prefs = await SharedPreferences.getInstance();
+    query = defaultQuery.copyWith(
+      sort: SortOrder.values.asNameMap()[prefs.getString(_viewSortKey)],
+      groupBy: GroupBy.values.asNameMap()[prefs.getString(_viewGroupKey)],
+    );
+  }
+
+  void _rerunQuery() => unawaited(_runQuery().then((_) => notifyListeners()));
+
+  Future<void> _runQuery() async {
+    if (!hasHandle) return;
+    final generation = ++_queryGeneration;
+    final groups = await handle.itemsQuery(
+      query: query,
+      utcOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
+    );
+    // A newer query (or item change) already superseded this one.
+    if (generation != _queryGeneration) return;
+    results = groups;
   }
 
   List<DeviceView> members = [];
@@ -327,6 +416,10 @@ class StashService extends ChangeNotifier {
     }
     ownDeviceId = null;
     items = [];
+    _queryDebounce?.cancel();
+    _queryGeneration++;
+    query = defaultQuery;
+    results = [];
     members = [];
     lastSyncSummary = null;
     lastSyncPath = null;
@@ -349,6 +442,7 @@ class StashService extends ChangeNotifier {
       ..clear()
       ..addAll(await _identityStore.allDeviceNicknames());
     _thumbnailCacheDir = await _initThumbnailCacheDir();
+    await _loadView();
     await Future.wait([_refreshItems(), _refreshMembers()]);
     _watchPending();
     _eventSub = handle.subscribeEvents().listen(_onEvent);
@@ -400,12 +494,14 @@ class StashService extends ChangeNotifier {
         // `field0.synced` says which) and always fires an `ItemUpsert`
         // right after, so this is the reliable point to clear it.
         transferProgress.remove(_cacheKey(field0.id));
+        _rerunQuery();
       case StashEvent_ItemRemoved(:final id):
         items.removeWhere((i) => _bytesEqual(i.id, id));
         _attachmentCache.remove(_cacheKey(id));
         _thumbnailCache.remove(_cacheKey(id));
         transferProgress.remove(_cacheKey(id));
         unawaited(_deleteThumbnailFile(_cacheKey(id)));
+        _rerunQuery();
       case StashEvent_TransferProgress(:final itemId, :final direction, :final sentBytes, :final totalBytes):
         transferProgress[_cacheKey(itemId)] = TransferProgressInfo(
           direction: direction,
@@ -447,6 +543,7 @@ class StashService extends ChangeNotifier {
 
   Future<void> _refreshItems() async {
     items = await handle.itemsList();
+    await _runQuery();
   }
 
   Future<void> _refreshMembers() async {
@@ -810,6 +907,7 @@ class StashService extends ChangeNotifier {
   @override
   void dispose() {
     _eventSub?.cancel();
+    _queryDebounce?.cancel();
     super.dispose();
   }
 }

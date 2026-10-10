@@ -369,3 +369,58 @@ fn attachment_from_a_peer_with_no_local_blob_yet_is_blob_missing() {
         Err(AttachmentError::BlobMissing)
     ));
 }
+
+fn search(engine: &Engine, text: &str) -> Vec<Vec<u8>> {
+    let query = stash_search::Query {
+        text: text.to_string(),
+        ..Default::default()
+    };
+    engine
+        .query_items(&query)
+        .into_iter()
+        .flat_map(|(_, items)| items.into_iter().map(|item| item.inline_payload.clone()))
+        .collect()
+}
+
+#[test]
+fn search_follows_local_and_remote_item_ops() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let op = a.add_item(now(), "text/plain", b"rust sync notes".to_vec());
+    let id = item_id_of(&op);
+    assert_eq!(search(&a, "sync"), [b"rust sync notes".to_vec()]);
+
+    a.edit_item(now() + 1, id, b"groceries".to_vec()).unwrap();
+    assert!(search(&a, "sync").is_empty());
+    assert_eq!(search(&a, "groc"), [b"groceries".to_vec()]);
+
+    // A stale remote edit loses the LWW merge, so the index must not take it.
+    a.apply_remote_item_op(
+        now() + 2,
+        ItemOp::Add(StashItem {
+            modified_at: op_created_at(&op),
+            inline_payload: b"stale remote".to_vec(),
+            ..a.get_item(&id).unwrap().clone()
+        }),
+    );
+    assert!(search(&a, "stale").is_empty());
+    assert_eq!(search(&a, "groceries").len(), 1);
+
+    a.remove_item(now() + 3, id);
+    assert!(search(&a, "groceries").is_empty());
+}
+
+#[test]
+fn search_index_is_rebuilt_on_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let identity = DeviceIdentity::generate();
+    let (ed25519_seed, x25519_secret) = identity.to_secret_bytes();
+    {
+        let mut engine = Engine::new_genesis_with_storage(identity, dir.path(), TEST_STORAGE_KEY).unwrap();
+        engine.add_item(now(), "text/plain", b"kept after restart".to_vec());
+        let gone = engine.add_item(now(), "text/plain", b"removed before restart".to_vec());
+        engine.remove_item(now() + 1, item_id_of(&gone));
+    }
+    let same_identity = DeviceIdentity::from_secret_bytes(ed25519_seed, x25519_secret);
+    let reopened = Engine::open(same_identity, dir.path(), TEST_STORAGE_KEY).unwrap();
+    assert_eq!(search(&reopened, "restart"), [b"kept after restart".to_vec()]);
+}
