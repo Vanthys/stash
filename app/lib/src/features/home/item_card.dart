@@ -30,12 +30,6 @@ class _ItemCardState extends State<ItemCard> {
   ItemKind get _kind => widget.item.kind;
 
   bool get _supportsVideoThumbnail => !kIsWeb;
-  // Includes links because their preview draws its own icon.
-  bool get _showsThumbnail =>
-      _kind == ItemKind.image ||
-      (_kind == ItemKind.video && _supportsVideoThumbnail) ||
-      _kind == ItemKind.pdf ||
-      _kind == ItemKind.link;
 
   @override
   void initState() {
@@ -290,8 +284,8 @@ class _ItemCardState extends State<ItemCard> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (!_showsThumbnail) Icon(_icon, size: 28) else const SizedBox.shrink(),
-              if (!_showsThumbnail) const SizedBox(height: 8),
+              // Other kinds draw their own icon in the preview.
+              if (_kind == ItemKind.text) ...[Icon(_icon, size: 28), const SizedBox(height: 8)],
               Expanded(child: _preview(context)),
               if (progress != null) ...[
                 const SizedBox(height: 4),
