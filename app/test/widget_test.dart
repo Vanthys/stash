@@ -1,8 +1,4 @@
-// A widget test that doesn't touch the Rust bridge — `StashService` here is
-// never `bootstrap()`-ed, so nothing calls into `RustLib`/native FFI or a
-// platform-channel-backed plugin (secure storage, path_provider), none of
-// which are available under `flutter test`. This just renders the real
-// onboarding page and checks its two real entry points are there.
+// `StashService` is never bootstrapped, so no FFI or platform plugins are touched.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';

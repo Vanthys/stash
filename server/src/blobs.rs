@@ -1,7 +1,4 @@
-//! 7-day TTL blob store & ACK handler for BLOB_PUT/BLOB_GET/BLOB_ACK
-//! (technical.md section 7). Wraps `stash_storage::BlobStore` (the same
-//! content-addressed disk store a device uses locally) with the relay-only
-//! bookkeeping: last-touch time for TTL expiry, and immediate purge on ACK.
+//! Relay blob store with TTL expiry and purge on ack (technical.md section 7).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -27,21 +24,15 @@ impl BlobRelay {
         Ok(blob_id)
     }
 
-    /// Returns `None` if the blob was never uploaded, was already ACKed, or
-    /// has expired (`sweep_expired` removes it either way).
     pub fn get(&self, blob_id: &[u8; 32]) -> std::io::Result<Option<Vec<u8>>> {
         self.store.get(blob_id)
     }
 
-    /// Confirms delivery — purges the payload immediately rather than
-    /// waiting for TTL expiry (technical.md section 7: `BLOB_ACK`).
     pub fn ack(&mut self, blob_id: &[u8; 32]) -> std::io::Result<()> {
         self.uploaded_at.remove(blob_id);
         self.store.delete(blob_id)
     }
 
-    /// Purges blobs uploaded more than `ttl` ago and never ACKed
-    /// (technical.md section 4/8: bounded TTL, default 7 days).
     pub fn sweep_expired(&mut self, ttl: Duration) -> std::io::Result<()> {
         let now = Instant::now();
         let expired: Vec<[u8; 32]> = self

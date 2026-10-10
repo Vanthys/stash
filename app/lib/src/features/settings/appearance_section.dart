@@ -4,9 +4,6 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/theme_settings.dart';
 
-/// Light/dark/system, an independent pure-black switch (which forces dark
-/// and so disables the mode choice), and the accent: a curated swatch, or the
-/// platform's own palette where it has one.
 class AppearanceBody extends StatelessWidget {
   const AppearanceBody({super.key});
 
@@ -32,8 +29,6 @@ class AppearanceBody extends StatelessWidget {
                   ButtonSegment(value: ThemeMode.light, label: Text('Light'), icon: Icon(Icons.light_mode)),
                   ButtonSegment(value: ThemeMode.dark, label: Text('Dark'), icon: Icon(Icons.dark_mode)),
                 ],
-                // With pure black on the app is always dark, so there's
-                // nothing to choose; show that rather than hide the control.
                 selected: {settings.amoled ? ThemeMode.dark : settings.themeMode},
                 onSelectionChanged: settings.amoled ? null : (selection) => settings.setThemeMode(selection.first),
               ),

@@ -1,16 +1,5 @@
-//! Durable storage for a device's *current* epoch (number + secret) —
-//! unlike `items`/`membership`, this isn't a replayable event log: there's
-//! nothing to merge, it's just "what's the most recent value," so it's a
-//! single row, overwritten in place whenever the epoch changes (rotation,
-//! pairing, or catch-up — see `stash_crdt::rotation`/`pairing`/`envelope`).
-//!
-//! `secret` is the group's actual shared `epoch_secret` — arguably the most
-//! sensitive plaintext this device ever holds, since it derives both the
-//! content-decryption key and the mailbox-token key for the whole group
-//! (technical.md section 9.2). It's AEAD-sealed under the caller-supplied
-//! `StorageKey` before it touches disk, same construction as `items`. The
-//! epoch *number* stays plaintext — it's a bare counter, not sensitive on
-//! its own.
+//! Single-row store for the current epoch number and secret.
+//! The secret is sealed under the `StorageKey`; the epoch number is plaintext.
 
 use std::sync::Mutex;
 
@@ -18,9 +7,6 @@ use rusqlite::{params, Connection};
 
 use crate::{StorageError, StorageKey};
 
-/// See the identical comment on `ItemOpStore::conn` in `items.rs` — same
-/// `Engine: Sync` requirement, same fix, same "not actually contended"
-/// caveat.
 pub struct EpochStore {
     conn: Mutex<Connection>,
     key: StorageKey,
@@ -53,8 +39,6 @@ impl EpochStore {
         })
     }
 
-    /// Overwrites the stored epoch. Idempotent to call repeatedly with the
-    /// same value (e.g. re-saving after every mutation, unconditionally).
     pub fn save(&self, epoch: u64, secret: &[u8; 32]) -> Result<(), StorageError> {
         let (nonce, ciphertext) = crate::seal(&self.key, secret)?;
         self.conn.lock().unwrap().execute(
@@ -65,8 +49,7 @@ impl EpochStore {
         Ok(())
     }
 
-    /// `None` if no epoch has ever been saved (a device that hasn't
-    /// finished pairing yet).
+    /// `None` until the device has paired.
     pub fn load(&self) -> Result<Option<(u64, [u8; 32])>, StorageError> {
         let row: Option<(i64, Vec<u8>, Vec<u8>)> = self
             .conn
@@ -118,8 +101,6 @@ mod tests {
         assert_eq!(store.load().unwrap(), Some((2, [2u8; 32])));
     }
 
-    /// The whole point of this module: the group's epoch secret must not be
-    /// recoverable from the raw on-disk file without the key.
     #[test]
     fn epoch_secret_is_not_present_as_plaintext_on_disk() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,7 +1,4 @@
-// Home's search pieces: the app-bar search field, the filter chips shown
-// under it while searching, and the sort/group view menu. All they do is
-// edit `StashService.query` — matching, sorting and grouping happen
-// Rust-side (`items_query`, backed by the `stash-search` crate).
+// These only edit `StashService.query`; matching, sorting and grouping happen in Rust.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -18,8 +15,6 @@ String kindLabel(ItemKind kind) => switch (kind) {
       ItemKind.file => 'Files',
     };
 
-/// The text field that replaces Home's title while searching. Esc calls
-/// [onClose].
 class SearchField extends StatefulWidget {
   final FocusNode focusNode;
   final VoidCallback onClose;
@@ -49,9 +44,7 @@ class _SearchFieldState extends State<SearchField> {
     super.dispose();
   }
 
-  /// Keeps the field in step when the query changes from elsewhere (e.g.
-  /// "Clear filters"). Typing itself never trips this: `setQuery` stores the
-  /// typed text before notifying.
+  /// Syncs external query changes. Typing doesn't trip this because `setQuery` stores the text before notifying.
   void _followQuery() {
     if (_controller.text != _service.query.text) _controller.text = _service.query.text;
   }
@@ -73,7 +66,6 @@ class _SearchFieldState extends State<SearchField> {
   }
 }
 
-/// Kind and sync-state filter chips, shown under the app bar while searching.
 class SearchFilterChips extends StatelessWidget implements PreferredSizeWidget {
   const SearchFilterChips({super.key});
 
@@ -113,7 +105,6 @@ class SearchFilterChips extends StatelessWidget implements PreferredSizeWidget {
   }
 }
 
-/// Sort and grouping — a remembered view preference (`StashService.setView`).
 class ViewMenu extends StatelessWidget {
   const ViewMenu({super.key});
 

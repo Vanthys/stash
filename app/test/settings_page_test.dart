@@ -50,7 +50,6 @@ void main() {
   testWidgets('wide: list and detail side by side, selection switches the pane', (tester) async {
     await _size(tester, const Size(1400, 900));
     await tester.pumpWidget(_app());
-    // Appearance is selected first: its content is already visible.
     expect(find.text('Pure black'), findsOneWidget);
     await tester.tap(find.text('About'));
     await tester.pumpAndSettle();

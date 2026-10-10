@@ -1,14 +1,6 @@
-//! The always-on loop that actually drives sync — periodic mailbox +
-//! control-channel polling, plus accepting incoming direct LAN connections.
-//! This is "the async actor event loop" `Engine`'s own module doc has
-//! pointed at since the very first pass: everything it does is just calling
-//! the already-tested functions in `sync` on a schedule instead of by hand.
-//!
-//! Deliberately does *not* decide when to broadcast local mutations
-//! (`item_add`, `remove_device`, ...) — that stays the caller's job (the
-//! bridge layer, eventually), since it happens right after a specific
-//! mutation, not on a timer. This loop only owns the inbound side: pulling
-//! whatever's waiting, and accepting whoever connects directly.
+//! Background inbound sync: periodic mailbox and control-channel polling,
+//! plus accepting direct LAN connections. Broadcasting local changes is the
+//! caller's job.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,24 +20,16 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// One inbound event the loop observed — published on `BackgroundSync`'s
-/// broadcast channel so a caller (eventually: the bridge, turning these into
-/// `StashEvent`s for Dart) can react without polling `Engine` itself.
 #[derive(Debug, Clone)]
 pub enum SyncTick {
     MailboxPolled(SyncSummary),
     ControlPolled(SyncSummary),
     DirectReceived(SyncSummary),
-    /// A mailbox or control-channel poll failed for a reason other than
-    /// "no relay configured" (that's a deliberate, steady state — see the
-    /// poll loop). Carries the error's display text so a UI can show it
-    /// instead of failures only ever reaching stderr.
+    /// Any poll error except `NoRelayConfigured`.
     PollFailed(String),
 }
 
-/// Owns the spawned tasks; dropping it stops them (see `Drop`). Cloning the
-/// `broadcast::Receiver` from `subscribe` lets multiple listeners observe
-/// the same ticks (a UI layer *and* test code, say) independently.
+/// Dropping it stops the spawned tasks.
 pub struct BackgroundSync {
     poll_handle: JoinHandle<()>,
     accept_handle: Option<JoinHandle<()>>,
@@ -53,11 +37,6 @@ pub struct BackgroundSync {
 }
 
 impl BackgroundSync {
-    /// Spawns the loop. `direct_listener` is optional — pass `None` if this
-    /// device isn't accepting direct LAN connections (e.g. no listener
-    /// could be bound); the mailbox/control polling still runs regardless,
-    /// since direct sync is strictly an optimization (see `sync::send_to_peer`'s
-    /// doc comment).
     pub fn spawn(
         engine: Arc<AsyncMutex<Engine>>,
         mailbox_client: MailboxClient,
@@ -80,10 +59,7 @@ impl BackgroundSync {
                         Ok(summary) => {
                             let _ = ticks.send(SyncTick::MailboxPolled(summary));
                         }
-                        // Expected steady state for a device with no relay
-                        // configured (see `MailboxClient::disabled`) — this
-                        // loop ticks forever, so logging it every interval
-                        // would just be noise, not a real recurring failure.
+                        // Normal when no relay is configured; don't log every tick.
                         Err(SyncError::Transport(TransportError::NoRelayConfigured)) => {}
                         Err(e) => {
                             eprintln!("stash-engine: mailbox poll failed: {e}");
@@ -138,10 +114,7 @@ impl BackgroundSync {
         }
     }
 
-    /// Subscribes to observe ticks as they happen. Ticks sent before any
-    /// subscriber existed are simply missed (this is a broadcast channel,
-    /// not a durable log) — fine for a live-status indicator, not for
-    /// anything that needs a guaranteed delivery record.
+    /// Ticks sent before subscribing are missed.
     pub fn subscribe(&self) -> broadcast::Receiver<SyncTick> {
         self.ticks.subscribe()
     }
@@ -266,25 +239,16 @@ mod tests {
 
         let background = BackgroundSync::spawn(Arc::clone(&b), client, None, Duration::from_millis(10));
         let mut ticks = background.subscribe();
-        // Let at least one tick happen so we know the loop was really running.
         recv_matching(&mut ticks, |t| matches!(t, SyncTick::MailboxPolled(_))).await;
 
         drop(background);
 
-        // No further ticks should arrive. Either the wait just times out
-        // (nothing sent), or the channel closes once the aborted tasks'
-        // own `Sender` clones actually get dropped (`RecvError::Closed`) —
-        // both mean "stopped"; only an actual delivered tick would mean it
-        // didn't.
+        // Timeout or `Closed` both mean stopped; only a delivered tick fails.
         let outcome = timeout(Duration::from_millis(200), ticks.recv()).await;
         let stopped = !matches!(outcome, Ok(Ok(_)));
         assert!(stopped, "expected no further ticks after dropping BackgroundSync");
     }
 
-    /// A device with no relay configured (`MailboxClient::disabled`) must
-    /// keep polling forever without ever producing a tick or panicking —
-    /// `NoRelayConfigured` is an expected steady state (see the poll loop's
-    /// own match arm), not a failure worth surfacing every interval.
     #[tokio::test]
     async fn background_sync_with_no_relay_configured_never_ticks_but_keeps_running() {
         let b = Engine::new_genesis(DeviceIdentity::generate());
@@ -293,8 +257,6 @@ mod tests {
         let background = BackgroundSync::spawn(Arc::clone(&b), MailboxClient::disabled(), None, Duration::from_millis(10));
         let mut ticks = background.subscribe();
 
-        // Give it several poll intervals to prove it's genuinely looping,
-        // not just idle — then confirm nothing ever came through.
         let outcome = timeout(Duration::from_millis(100), ticks.recv()).await;
         assert!(outcome.is_err(), "no relay configured should never produce a MailboxPolled/ControlPolled tick");
     }

@@ -1,29 +1,11 @@
-//! The stable, epoch-independent "control channel" used for delivering
-//! `EpochRotate` announcements (as a durable breadcrumb alongside the
-//! regular per-epoch delivery — see `envelope`) and
-//! `EpochCatchupRequest`/`EpochCatchupResponse` (which have no other way to
-//! travel at all: both ends of that exchange are, by definition, not on the
-//! same epoch, so neither side can seal anything under the rotating
-//! `content_key` `envelope::seal_log_entry` needs).
+//! Stable, epoch-independent channel for `EpochRotate` breadcrumbs and epoch
+//! catch-up, whose two ends by definition don't share an epoch.
 //!
-//! **Necessary trade-off, accepted knowingly**: `control_token` is derived
-//! from `device_id` alone, with nothing that rotates — so unlike a regular
-//! `mailbox_token` (fresh and unlinkable every epoch), a relay *can*
-//! correlate a device's control-channel traffic across epochs (same
-//! address, every time). It still never learns the device's actual
-//! identity or any message contents — only that "the same pseudonymous
-//! address received several control messages over time." Only rotation
-//! announcements and catch-up traffic pay this cost; the bulk of traffic
-//! (items, membership) stays on the fully rotating, unlinkable path.
+//! Trade-off: `control_token` never rotates, so a relay can link a device's
+//! control traffic across epochs. It still learns no identity or content.
 //!
-//! Content protection doesn't need a separate signature the way
-//! `WireEnvelope` does: `content_key` there is shared by the whole group,
-//! so an outer Ed25519 signature is what stops one member from spoofing
-//! another. Here, the AEAD key is pairwise (X25519 ECDH unique to exactly
-//! one sender/recipient pair — see
-//! `stash_crypto::DeviceIdentity::wrap_bytes`), so a successful decrypt
-//! already proves it was sealed by whoever holds that specific sender's
-//! private key.
+//! No outer signature is needed: the AEAD key is pairwise X25519, so a
+//! successful decrypt already authenticates the sender.
 
 use stash_crypto::{hmac_sha256, CryptoError, DeviceIdentity};
 use stash_schema::{wire, ControlEnvelope, ControlToken, DeviceId, LogEntry};
@@ -32,8 +14,7 @@ use crate::rotation::MembershipSet;
 
 #[derive(Debug)]
 pub enum ControlError {
-    /// The claimed sender (or the intended recipient) isn't a device this
-    /// side currently knows about — no `x25519_public` to seal/open against.
+    /// Sender or recipient not in membership, so no key to seal/open against.
     UnknownDevice,
     Crypto(CryptoError),
     Malformed,
@@ -57,18 +38,11 @@ impl std::fmt::Display for ControlError {
 
 impl std::error::Error for ControlError {}
 
-/// Derives `device_id`'s stable control-channel address. Computable by
-/// anyone who knows the device's public id alone (already visible in the
-/// `MembershipLog`) — deliberately independent of any epoch, which is the
-/// whole point: it's reachable even when sender and/or recipient don't
-/// share a current epoch.
+/// Stable control-channel address. Depends only on the public device id.
 pub fn control_token(device_id: &DeviceId) -> ControlToken {
     hmac_sha256(device_id, b"stash-control-channel")
 }
 
-/// Seals `entry` for `recipient` over the stable control channel. Usable
-/// even when `identity`'s own epoch is stale or unknown — nothing here
-/// depends on any epoch secret.
 pub fn seal_control_entry(
     identity: &DeviceIdentity,
     membership: &MembershipSet,
@@ -86,11 +60,6 @@ pub fn seal_control_entry(
     })
 }
 
-/// Opens a `ControlEnvelope` addressed to `identity`, looking up the
-/// claimed sender's `x25519_public` in `membership` to derive the same
-/// pairwise key. Fails with `UnknownDevice` (not a crypto error) if the
-/// sender isn't recognized at all — a genuinely different failure mode
-/// from "recognized sender, wrong/tampered ciphertext".
 pub fn open_control_entry(
     identity: &DeviceIdentity,
     membership: &MembershipSet,
@@ -125,9 +94,6 @@ mod tests {
 
     #[test]
     fn control_token_does_not_depend_on_any_epoch() {
-        // There's no epoch parameter at all — this is the whole point, but
-        // worth pinning down explicitly: the same device_id always yields
-        // the same token, full stop, regardless of anything else.
         let device_id = [3u8; 32];
         assert_eq!(control_token(&device_id), control_token(&device_id));
     }
@@ -161,7 +127,6 @@ mod tests {
             tombstone_at: 100,
         });
         let mut envelope = seal_control_entry(&real_sender, &membership, recipient.device_id(), &entry).unwrap();
-        // Claim to be someone else without re-sealing under their key.
         envelope.sender_id = impostor.device_id();
 
         assert!(matches!(

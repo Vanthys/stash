@@ -14,8 +14,7 @@ pub enum SortOrder {
     CreatedDesc,
     CreatedAsc,
     ModifiedDesc,
-    /// Best text match first. Without any search text there's nothing to rank
-    /// by, so this falls back to `CreatedDesc`.
+    /// Falls back to `CreatedDesc` without search text.
     Relevance,
 }
 
@@ -24,16 +23,13 @@ pub enum GroupBy {
     #[default]
     None,
     Kind,
-    /// Buckets by `created_at`, or by `modified_at` when sorting by
-    /// `ModifiedDesc`, so headers agree with the order items appear in.
+    /// Buckets by `modified_at` when sorting by `ModifiedDesc`, else `created_at`.
     Date,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Query {
-    /// Free text. Every term must match (AND), each as a prefix of some
-    /// indexed term, so results narrow as the user types. Empty = no text
-    /// filter.
+    /// Every term must prefix-match some indexed term.
     pub text: String,
     /// Empty = every kind.
     pub kinds: Vec<ItemKind>,
@@ -41,13 +37,11 @@ pub struct Query {
     pub created_after_ms: Option<u64>,
     /// Exclusive, wall-clock ms.
     pub created_before_ms: Option<u64>,
-    /// Restricts results to these ids, for filters on state this crate
-    /// doesn't track (e.g. the bridge's session-local "not yet synced").
+    /// For filters on state this crate doesn't track.
     pub only: Option<HashSet<ItemId>>,
     pub sort: SortOrder,
     pub group_by: GroupBy,
-    /// "Now" and the viewer's UTC offset, for `GroupBy::Date` — buckets are
-    /// calendar days in the viewer's local time, not UTC.
+    /// For `GroupBy::Date`, which buckets by the viewer's local calendar day.
     pub now_ms: u64,
     pub utc_offset_ms: i64,
 }
@@ -76,8 +70,7 @@ impl DateBucket {
     pub(crate) fn of(ms: u64, now_ms: u64, utc_offset_ms: i64) -> Self {
         let day = local_day(ms, utc_offset_ms);
         let today = local_day(now_ms, utc_offset_ms);
-        // A timestamp from the future (clock skew between devices) still
-        // reads as "today" rather than falling through to "older".
+        // Future timestamps from clock skew count as today.
         match today - day {
             ..=0 => DateBucket::Today,
             1 => DateBucket::Yesterday,
@@ -90,14 +83,13 @@ impl DateBucket {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupKey {
-    /// The single group `GroupBy::None` produces.
     All,
     Kind(ItemKind),
     Date(DateBucket),
 }
 
 impl GroupKey {
-    /// A stable identifier, for UI keys and remembering collapsed sections.
+    /// Stable id for UI keys and persisted collapse state.
     pub fn id(&self) -> &'static str {
         match self {
             GroupKey::All => "all",
@@ -115,7 +107,6 @@ impl GroupKey {
         }
     }
 
-    /// A section header; empty for `All`, which shows none.
     pub fn label(&self) -> &'static str {
         match self {
             GroupKey::All => "",
@@ -134,7 +125,7 @@ impl GroupKey {
     }
 }
 
-/// One section of results, in display order. Empty groups are never returned.
+/// Empty groups are never returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub key: GroupKey,
@@ -145,8 +136,7 @@ fn local_day(ms: u64, utc_offset_ms: i64) -> i64 {
     (ms as i64 + utc_offset_ms).div_euclid(DAY_MS)
 }
 
-/// (year, month) of a day count since 1970-01-01 — Howard Hinnant's
-/// `civil_from_days`, trimmed to what bucketing needs.
+/// Howard Hinnant's `civil_from_days` for days since 1970-01-01, trimmed to (year, month).
 fn year_month(days: i64) -> (i64, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

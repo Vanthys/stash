@@ -1,8 +1,5 @@
-// A small in-memory log for the app's own diagnostics — what the Logs screen
-// in Settings shows and what "Copy diagnostics" can attach. Kept in memory
-// only (a bounded ring), never written to disk or sent anywhere: entries can
-// mention relay hosts and error text, and a user should decide what leaves
-// the device. Native (Rust) stderr output isn't captured here.
+// In-memory only: entries can mention relay hosts, so the user decides what
+// leaves the device. Rust stderr isn't captured.
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
@@ -51,11 +48,10 @@ class AppLog extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Newest first, as the Logs screen shows it.
+  /// Newest first.
   String get text => _entries.toList().reversed.map((e) => e.formatted).join('\n');
 
-  /// Routes `debugPrint` and uncaught errors here (still forwarding to the
-  /// original handlers, so the terminal output is unchanged).
+  /// Captures `debugPrint` and uncaught errors, still forwarding to the original handlers.
   static void install() {
     final originalPrint = debugPrint;
     debugPrint = (String? message, {int? wrapWidth}) {

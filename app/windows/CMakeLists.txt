@@ -58,11 +58,7 @@ add_subdirectory("runner")
 include(flutter/generated_plugins.cmake)
 
 # === Rust bridge (stash-bridge) ===
-# flutter_rust_bridge_codegen only generates the Dart<->Rust FFI glue code
-# (app/lib/src/rust/) — it doesn't build or bundle the native library that
-# glue calls into. Without this, `stash.exe` links fine but throws "Failed
-# to load dynamic library 'stash_bridge.dll'" the moment `RustLib.init()`
-# runs, since nothing ever built or copied it next to the executable.
+# Codegen only produces the Dart glue; the native library is built and bundled here.
 set(STASH_WORKSPACE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 add_custom_target(stash_bridge_cargo ALL
   COMMAND cargo build -p stash-bridge "$<$<NOT:$<CONFIG:Debug>>:--release>"
@@ -108,10 +104,7 @@ install(FILES "${STASH_BRIDGE_DLL}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
 
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
-# On a truly clean build this directory doesn't exist yet (nothing in this
-# project uses Dart native-assets build hooks itself), which makes the
-# `install(DIRECTORY ...)` below fail with "file INSTALL cannot find" the
-# very first time. Guarantee it exists so that's a non-issue.
+# Missing on a clean build, which makes install(DIRECTORY) fail.
 file(MAKE_DIRECTORY "${NATIVE_ASSETS_DIR}")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"
    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"

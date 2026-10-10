@@ -14,8 +14,6 @@ import 'appearance_section.dart';
 import 'debug_section.dart';
 import 'logs_section.dart';
 
-/// The settings groups, in display order. Dividers separate the day-to-day
-/// ones from the advanced ones, About, and the destructive "leave" action.
 enum _Group {
   appearance('Appearance', Icons.palette_outlined),
   sync('Sync & relay', Icons.sync),
@@ -30,19 +28,14 @@ enum _Group {
   final IconData icon;
   const _Group(this.title, this.icon);
 
-  /// A divider is drawn above these.
   bool get startsSection => this == logs || this == about || this == leave;
 }
 
-/// Below this width Settings is a list that drills into pages; at or above
-/// it, a list on the left and the selected group on the right (the Material 3
-/// list-detail layout, whose "expanded" window class starts at 840dp).
+/// Material 3's "expanded" window class.
 const _twoPaneBreakpoint = 840.0;
 const _paneContentMaxWidth = 640.0;
 
 class SettingsPage extends StatefulWidget {
-  /// Opens straight into "Sync & relay" — for Home's "No relay configured"
-  /// banner.
   final bool focusRelay;
 
   const SettingsPage({super.key, this.focusRelay = false});
@@ -52,8 +45,6 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  /// Which group the wide layout shows. Also what a narrow layout would open,
-  /// were the window resized in between.
   late _Group _selected = widget.focusRelay ? _Group.sync : _Group.appearance;
   bool _openedFocus = false;
 
@@ -133,8 +124,6 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  /// The detail side of the wide layout: the group's title, then its content
-  /// centered in a readable column.
   Widget _widePane(_Group group) {
     final header = Padding(
       padding: const EdgeInsets.fromLTRB(32, 28, 32, 8),
@@ -229,8 +218,6 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
-/// A settings group's page on narrow screens: app bar with the group's name
-/// over its content.
 class _SubPage extends StatelessWidget {
   final String title;
   final Widget child;
@@ -246,8 +233,6 @@ class _SubPage extends StatelessWidget {
   }
 }
 
-/// "Sync & relay": a status summary first (does it work right now?), then
-/// the controls.
 class _SyncRelayBody extends StatelessWidget {
   const _SyncRelayBody();
 
@@ -535,9 +520,6 @@ class _RelaySectionState extends State<_RelaySection> {
   }
 }
 
-/// "Leave stash" — the recovery path for a stash that's stuck (wrong relay
-/// group, unopenable store, ...) and the way to join a different stash.
-/// Deletes this device's copy of everything, so it asks first.
 class _LeaveSection extends StatefulWidget {
   const _LeaveSection();
 
@@ -576,8 +558,6 @@ class _LeaveSectionState extends State<_LeaveSection> {
     if (confirmed != true) return;
     setState(() => _busy = true);
     await service.resetLocalData();
-    // The root now shows onboarding; drop this route (and anything else
-    // pushed above the root).
     navigator.popUntil((route) => route.isFirst);
   }
 

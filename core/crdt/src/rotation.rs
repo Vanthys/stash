@@ -1,6 +1,4 @@
-//! Group membership convergence + epoch key rotation. Implements technical.md
-//! section 9 end to end: `MembershipSet` (9.1), `initiate_rotation`/
-//! `apply_rotation` (9.2), and the catch-up handshake (9.4).
+//! Membership convergence and epoch key rotation (technical.md section 9).
 
 use std::collections::HashMap;
 
@@ -13,7 +11,6 @@ use stash_schema::{
 #[derive(Debug)]
 pub enum RotationError {
     BadSignature,
-    /// The op/rotation/request referenced a device not currently active.
     NotActiveMember,
     Crypto(CryptoError),
 }
@@ -36,8 +33,6 @@ impl std::fmt::Display for RotationError {
 
 impl std::error::Error for RotationError {}
 
-/// Builds this device's own self-attested `Join` op (proof of possession of
-/// its keys — see `MembershipSet::apply`).
 pub fn self_signed_join(identity: &DeviceIdentity) -> MembershipOp {
     let device = DevicePublicIdentity {
         device_id: identity.device_id(),
@@ -48,8 +43,6 @@ pub fn self_signed_join(identity: &DeviceIdentity) -> MembershipOp {
     MembershipOp::Join { device, signature }
 }
 
-/// Builds a signed `Leave` removing `target`, signed by `identity` (who must
-/// be an active member for `MembershipSet::apply` to accept it).
 pub fn signed_leave(identity: &DeviceIdentity, target: DeviceId) -> MembershipOp {
     let signature = identity.sign(&leave_signing_bytes(&target, &identity.device_id()));
     MembershipOp::Leave {
@@ -59,9 +52,7 @@ pub fn signed_leave(identity: &DeviceIdentity, target: DeviceId) -> MembershipOp
     }
 }
 
-/// The set of currently-active devices, converged via signed `MembershipOp`s.
-/// See technical.md section 9.1 — this needs no consensus, only signature
-/// checks and idempotent apply.
+/// Active devices. Converges without consensus: signature checks and idempotent apply.
 #[derive(Debug, Default)]
 pub struct MembershipSet {
     members: HashMap<DeviceId, DevicePublicIdentity>,
@@ -72,10 +63,8 @@ impl MembershipSet {
         Self::default()
     }
 
-    /// Applies a signed membership op. `Join` is self-attested (proof of
-    /// possession of the claimed keys, not an invitation/ACL check — group
-    /// admission is gated upstream by out-of-band pairing). `Leave` requires
-    /// `removed_by` to currently be an active member.
+    /// `Join` only proves key possession; admission is gated by out-of-band
+    /// pairing. `Leave` requires `removed_by` to be an active member.
     pub fn apply(&mut self, op: &MembershipOp) -> Result<(), RotationError> {
         match op {
             MembershipOp::Join { device, signature } => {
@@ -118,7 +107,6 @@ impl MembershipSet {
     }
 }
 
-/// What a device holds locally for the current epoch it knows about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpochState {
     pub epoch: u64,
@@ -126,25 +114,16 @@ pub struct EpochState {
 }
 
 impl EpochState {
-    /// AEAD key for sealing/opening `WireEnvelope.ciphertext` — technical.md
-    /// section 9.2's `content_key = HKDF(epoch_secret, "stash-content")`.
     pub fn content_key(&self) -> [u8; 32] {
         stash_crypto::hkdf_derive(&self.secret, b"stash-content")
     }
 
-    /// HMAC key for deriving `mailbox_token`s — section 9.2's
-    /// `mailbox_key = HKDF(epoch_secret, "stash-mailbox")`. Kept separate
-    /// from `content_key` (distinct HKDF `info` labels) so a mailbox-token
-    /// computation can never leak anything usable against content AEAD.
+    /// Separate HKDF label from `content_key`, so mailbox tokens leak nothing about content encryption.
     pub fn mailbox_key(&self) -> [u8; 32] {
         stash_crypto::hkdf_derive(&self.secret, b"stash-mailbox")
     }
 
-    /// `mailbox_token = HMAC-SHA256(mailbox_key, "mailbox:" || DeviceID || Epoch)`
-    /// (technical.md section 2/9.2) — the address `device_id` receives mail
-    /// at during this epoch. Any current member can compute any other
-    /// member's token (that's the point: it routes mail without the relay
-    /// ever learning a real device id).
+    /// Per-epoch address; any member can compute it, the relay can't link it to a device.
     pub fn mailbox_token(&self, device_id: &DeviceId) -> stash_schema::MailboxToken {
         let mut data = Vec::with_capacity(8 + 32 + 8);
         data.extend_from_slice(b"mailbox:");
@@ -154,22 +133,15 @@ impl EpochState {
     }
 }
 
-/// The result of applying an `EpochRotate` to *this* device.
 #[derive(Debug)]
 pub enum RotationOutcome {
-    /// This device received a wrap and now holds the new epoch's secret.
     Included(EpochState),
-    /// This device is the one being removed — no wrap was addressed to it.
-    /// Cryptographically excluded from `epoch` onward (technical.md 9.2/9.5).
+    /// No wrap for this device: it was removed.
     Excluded,
 }
 
-/// Removes `removed` and distributes a fresh epoch secret to every other
-/// currently-active member (including the caller). See technical.md section 9.2.
-///
-/// The caller is responsible for also emitting the corresponding
-/// `MembershipOp::Leave` to the `MembershipSet` — that's a separate,
-/// orthogonal op (section 9.1 vs 9.2).
+/// Wraps a fresh epoch secret for every active member except `removed`.
+/// The caller must emit the matching `MembershipOp::Leave` separately.
 pub fn initiate_rotation(
     identity: &DeviceIdentity,
     membership: &MembershipSet,
@@ -206,11 +178,6 @@ pub fn initiate_rotation(
     }))
 }
 
-/// Applies an `EpochRotate` this device observed (via LAN or mailbox — the
-/// mechanism doesn't matter, section 9.2). Returns `Excluded` rather than an
-/// error when this device simply wasn't a wrap recipient (i.e. it's the
-/// device that got removed) — that's the expected, correct outcome, not a
-/// failure.
 pub fn apply_rotation(
     identity: &DeviceIdentity,
     membership: &MembershipSet,
@@ -239,9 +206,7 @@ pub fn apply_rotation(
     }
 }
 
-/// Re-mints a wrap of the *current* epoch secret for a device that missed the
-/// original rotation (offline, or newly joined) — technical.md section 9.4.
-/// Refuses if the requester isn't (or is no longer) an active member.
+/// Wraps the current epoch secret for an active member that missed a rotation.
 pub fn handle_catchup_request(
     identity: &DeviceIdentity,
     membership: &MembershipSet,
@@ -262,7 +227,6 @@ pub fn handle_catchup_request(
     })
 }
 
-/// Unwraps a `EpochCatchupResponse` received from `responder`.
 pub fn apply_catchup_response(
     identity: &DeviceIdentity,
     responder_x25519_public: &[u8; 32],
@@ -313,9 +277,6 @@ mod tests {
         );
     }
 
-    /// End-to-end run of technical.md section 9: three devices join, one
-    /// removes another and rotates the epoch, and a fourth device joins late
-    /// and catches up via the self-healing request/response flow.
     #[test]
     fn full_membership_and_rotation_flow() {
         let a = DeviceIdentity::generate();
@@ -323,8 +284,7 @@ mod tests {
         let c = DeviceIdentity::generate();
         let d = DeviceIdentity::generate();
 
-        // 9.1: A, B, C converge on membership. (Bootstrap epoch 1 is assumed
-        // established out of band via PAIR_REQUEST/RESPONSE — out of scope here.)
+        // 9.1: A, B, C join.
         let mut membership = MembershipSet::new();
         membership.apply(&self_signed_join(&a)).unwrap();
         membership.apply(&self_signed_join(&b)).unwrap();
@@ -338,7 +298,6 @@ mod tests {
         let (rotate, a_epoch2) = initiate_rotation(&a, &membership, c.device_id(), 2).unwrap();
         assert_eq!(rotate.wraps.len(), 2); // A and B, not C
 
-        // B applies the rotation and is included.
         let b_outcome = apply_rotation(&b, &membership, &rotate).unwrap();
         let b_epoch2 = match b_outcome {
             RotationOutcome::Included(state) => state,
@@ -346,8 +305,6 @@ mod tests {
         };
         assert_eq!(b_epoch2, a_epoch2);
 
-        // C observes the same rotation (relay doesn't hide control-plane
-        // metadata from a removed device) but is cryptographically excluded.
         let c_outcome = apply_rotation(&c, &membership, &rotate).unwrap();
         assert!(matches!(c_outcome, RotationOutcome::Excluded));
 
@@ -357,12 +314,10 @@ mod tests {
             requester: d.device_id(),
             known_epoch: 0,
         };
-        // Any active peer holding the current epoch can answer — here, B.
         let response = handle_catchup_request(&b, &membership, &b_epoch2, &request).unwrap();
         let d_epoch2 = apply_catchup_response(&d, &b.x25519_public_bytes(), &response).unwrap();
         assert_eq!(d_epoch2, a_epoch2);
 
-        // A removed device catching up is refused outright.
         let c_request = EpochCatchupRequest {
             requester: c.device_id(),
             known_epoch: 0,
@@ -382,8 +337,6 @@ mod tests {
         let mut membership = MembershipSet::new();
         membership.apply(&self_signed_join(&a)).unwrap();
 
-        // `outsider` is not a member, so it cannot remove B (who also isn't a
-        // member yet, but the point is the signature check rejects the remover).
         assert!(matches!(
             membership.apply(&signed_leave(&outsider, b.device_id())),
             Err(RotationError::NotActiveMember)

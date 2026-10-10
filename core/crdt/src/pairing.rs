@@ -1,46 +1,23 @@
-//! Device pairing: establishing a brand-new device's membership + current
-//! epoch secret via an already-in-the-group device, over an out-of-band
-//! channel (QR code, NFC, ...) — technical.md section 7's
-//! `PAIR_REQUEST`/`PAIR_RESPONSE`.
-//!
-//! The request has no dedicated type: it's just the new device's own
-//! self-signed `MembershipOp::Join` (`self_signed_join`) — scanned or
-//! otherwise received by the existing device. This module is the
-//! responding device's half (`accept_pair_request`) and the requesting
-//! device's half for consuming the reply (`apply_pair_response`).
-//!
-//! Trust comes entirely from the out-of-band channel, not from any
-//! pre-shared key: whoever the requester shows its `Join` to (or whoever's
-//! `PairResponse` the requester scans back) is trusted because the *human*
-//! completed that exchange physically, the same model as a messaging app's
-//! "link new device" QR flow. Neither side authenticates the other against
-//! any prior knowledge.
+//! Device pairing (technical.md section 7). The request is the new device's
+//! self-signed `MembershipOp::Join`. Trust comes from the human completing the
+//! out-of-band exchange (QR, NFC), not from any pre-shared key.
 
 use stash_crypto::{hmac_sha256, verify_signature, CryptoError, DeviceIdentity};
 use stash_schema::{DeviceId, EpochWrap, MailboxToken, MembershipOp, PairResponse};
 
 use crate::rotation::{self_signed_join, EpochState};
 
-/// A device's stable pairing-response rendezvous address. Deliberately
-/// separate from `crate::control::control_token`'s general control channel:
-/// that channel is drained wholesale by `stash_engine::sync::pull_and_apply_control`,
-/// which would silently discard (and count as rejected) a `PairResponse`
-/// sitting there if the two ever shared a token — this HMAC uses its own
-/// domain string for exactly that reason. Computable from a device's public
-/// id alone, same as `control_token` and for the same reason: the requester
-/// isn't a member of anything yet when it needs this.
+/// Stable pairing-response address. Must differ from `control_token`, because
+/// the control-channel drain would discard a `PairResponse` found there.
 pub fn pair_response_token(device_id: &DeviceId) -> MailboxToken {
     hmac_sha256(device_id, b"stash-pairing-response")
 }
 
 #[derive(Debug)]
 pub enum PairingError {
-    /// The request/response wasn't a `Join`, or its self-signature over the
-    /// device's own identity didn't verify.
+    /// Not a `Join`, or its self-signature didn't verify.
     InvalidRequest,
-    /// The response's outer signature didn't verify.
     BadSignature,
-    /// The response's wrap was addressed to a different device.
     WrongRecipient,
     Crypto(CryptoError),
 }
@@ -64,15 +41,8 @@ impl std::fmt::Display for PairingError {
 
 impl std::error::Error for PairingError {}
 
-/// The existing device's half: verifies `request` (a scanned/received
-/// `MembershipOp::Join`) and produces a `PairResponse` handing the new
-/// device the current epoch secret.
-///
-/// Does *not* itself update any `MembershipSet` — the caller applies
-/// `request` the normal way (so it converges to the rest of the group
-/// exactly like any other `Join`, via the usual sync path) and sends the
-/// returned response back over whatever out-of-band channel carried the
-/// request.
+/// Existing device's half. Does not touch membership: the caller applies
+/// `request` like any other `Join`.
 pub fn accept_pair_request(
     identity: &DeviceIdentity,
     epoch: &EpochState,
@@ -101,10 +71,7 @@ pub fn accept_pair_request(
     Ok(response)
 }
 
-/// The new device's half: verifies `response` and recovers the responder's
-/// membership entry + the current epoch. Returns `(sender_join, epoch)` —
-/// the caller applies `sender_join` to its own `MembershipSet` (alongside
-/// its own self-join) and adopts `epoch` as current.
+/// New device's half. The caller applies the returned `sender_join` and adopts the epoch.
 pub fn apply_pair_response(
     identity: &DeviceIdentity,
     response: &PairResponse,
@@ -169,8 +136,6 @@ mod tests {
         let request = self_signed_join(&requester);
         let response = accept_pair_request(&existing, &epoch, &request).unwrap();
 
-        // A third device that somehow observes the response cannot apply it
-        // as its own — the wrap simply isn't addressed to it.
         assert!(matches!(
             apply_pair_response(&eavesdropper, &response),
             Err(PairingError::WrongRecipient)

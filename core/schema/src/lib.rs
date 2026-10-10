@@ -1,35 +1,19 @@
-//! stash-schema: wire frame & item schema definitions (hand-written, encoded
-//! via `serde` + `postcard` — see the `wire` module — rather than generated
-//! from a `.proto`; nothing here needs cross-language codegen since only
-//! Rust ever encodes/decodes these). See technical.md sections 2-3 for the
-//! WireEnvelope and StashItem/AttachmentRef shapes.
-//!
-//! These are plain data types — no crypto-library dependency here on purpose.
-//! `stash-crypto` supplies the operations (sign/verify, AEAD, ECDH); `stash-crdt`
-//! ties the two together into the actual protocol behavior (technical.md
-//! section 9: membership convergence and epoch key rotation, and the
-//! `envelope` module's seal/open over `WireEnvelope`).
+//! Wire and item schema types, encoded with serde + postcard.
+//! Plain data only; crypto lives in stash-crypto and protocol logic in stash-crdt.
+//! See technical.md sections 2-3.
 
 use serde::{Deserialize, Serialize};
 use serde_big_array::BigArray;
 
 pub type DeviceId = [u8; 32];
 
-/// HMAC-SHA256-derived blind mailbox address (technical.md section 2/9.2) —
-/// opaque to the relay, which never learns the real device id behind it.
+/// HMAC-derived blind mailbox address. The relay never learns the device id behind it.
 pub type MailboxToken = [u8; 32];
 
-/// A device's stable, epoch-independent address (technical.md section 9,
-/// "control channel") — the one deliberate exception to "mailbox addresses
-/// rotate every epoch." Derived from `device_id` alone (already public,
-/// visible in the MembershipLog), so any member can always compute it, even
-/// one whose epoch is stale — see `stash_crdt::control`.
+/// Stable, epoch-independent device address derived from `device_id` alone,
+/// so members with a stale epoch can still reach it. See `stash_crdt::control`.
 pub type ControlToken = [u8; 32];
 
-/// Encode/decode any schema type to/from bytes for the wire — a thin,
-/// dependency-isolating wrapper over `postcard` (a compact, serde-based,
-/// deterministic binary format) so nothing outside this module needs to
-/// know which crate does the actual encoding.
 pub mod wire {
     use serde::{de::DeserializeOwned, Serialize};
 
@@ -92,9 +76,7 @@ pub mod wire {
     }
 }
 
-/// Lower-case hex encode/decode, used wherever a byte array needs to appear
-/// in a URL path segment (blob ids, mailbox tokens) — kept dependency-free
-/// rather than pulling in a hex crate for this.
+/// Lower-case hex, for byte arrays in URL paths.
 pub mod hex {
     pub fn encode(bytes: &[u8]) -> String {
         use std::fmt::Write;
@@ -116,11 +98,7 @@ pub mod hex {
     }
 }
 
-/// Minimal length-prefixed framing for batching opaque payloads over a
-/// transport that otherwise only moves raw bytes (the mailbox `LOG_PULL`
-/// response can hold more than one queued message). Each frame is a 4-byte
-/// big-endian length followed by that many bytes; no other structure —
-/// callers still treat the payload itself as opaque ciphertext.
+/// Batches opaque payloads as 4-byte big-endian length + bytes.
 pub mod framing {
     pub fn encode_frames(frames: &[Vec<u8>]) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -131,7 +109,6 @@ pub mod framing {
         buf
     }
 
-    /// Returns `None` on malformed input (truncated length prefix or frame).
     pub fn decode_frames(mut bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
         let mut frames = Vec::new();
         while !bytes.is_empty() {
@@ -173,57 +150,46 @@ pub mod framing {
     }
 }
 
-/// UUID v7 bytes (time-sortable) — see technical.md section 3.
+/// UUID v7 bytes.
 pub type ItemId = [u8; 16];
 
-/// A packed Hybrid Logical Clock value: `physical_ms:48 | logical:12 |
-/// device_id_low_bits:4`. Ordering is plain integer/lexicographic comparison
-/// on this value — see technical.md section 5 and `stash_crdt::hlc`, which
-/// owns packing/unpacking and clock generation. `stash-schema` just carries it.
+/// Packed HLC: `physical_ms:48 | logical:12 | device_id_low_bits:4`.
+/// Compared as a plain integer. See `stash_crdt::hlc`.
 pub type HlcTimestamp = u64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StashItem {
     pub item_id: ItemId,
     pub created_at: HlcTimestamp,
-    /// packed Hybrid Logical Clock, not a raw wall-clock read — see technical.md section 5
     pub modified_at: HlcTimestamp,
-    /// e.g. "text/plain", "text/markdown", "text/uri-list", "image/png", "application/octet-stream"
     pub content_type: String,
-    /// Inlined directly for small items (<= 64 KB); empty when `attachment.is_some()`.
+    /// Items up to 64 KB. Empty when `attachment` is set.
     pub inline_payload: Vec<u8>,
-    /// Present only for media/files (> 64 KB).
+    /// Set for payloads over 64 KB.
     pub attachment: Option<AttachmentRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentRef {
-    /// BLAKE3(ciphertext) — content address is over ciphertext, not plaintext,
-    /// so the relay can't confirm two uploads are the same file (technical.md section 4).
+    /// BLAKE3 of the ciphertext, so the relay can't match identical plaintexts.
     pub blob_id: [u8; 32],
     pub size_bytes: u64,
-    /// 256-bit symmetric AEAD key, travels only inside the encrypted item log.
+    /// Travels only inside the encrypted item log.
     pub blob_key: [u8; 32],
     pub mime_type: String,
 }
 
-/// A mutation to the item log. Opcode `LOG_PUSH` carries a batch of these
-/// (technical.md section 7). `Add` doubles as "edit": re-emitting the same
-/// `item_id` with a newer `modified_at` is how field updates are represented
-/// (see technical.md section 5 / `stash_crdt::items`).
+/// Item log mutation. `Add` with an existing `item_id` and newer `modified_at` is an edit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ItemOp {
     Add(StashItem),
-    /// Durable tombstone — shared removal, not local deletion (readme.md).
+    /// Shared tombstone, not a local deletion.
     Remove {
         item_id: ItemId,
         tombstone_at: HlcTimestamp,
     },
 }
 
-/// A device's public identity as it appears in the `MembershipLog` / on the
-/// wire. Keys are raw bytes here; `stash-crypto::DeviceIdentity` owns turning
-/// them into usable key types and holds the corresponding private keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DevicePublicIdentity {
     pub device_id: DeviceId,
@@ -231,22 +197,16 @@ pub struct DevicePublicIdentity {
     pub x25519_public: [u8; 32],
 }
 
-/// A membership change. Replicates as an OR-Set through the same
-/// `LOG_PUSH`/`LOG_PULL` machinery as the item log — see technical.md section 9.1.
+/// Membership change, replicated as an OR-Set. See technical.md section 9.1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MembershipOp {
-    /// Self-attested: a device announces itself. The signature is over
-    /// `device.signing_bytes()` and must verify against `device.ed25519_public`
-    /// itself (proof of possession, not an invitation/ACL check — group
-    /// admission is gated upstream by PAIR_REQUEST/RESPONSE, out of scope here).
+    /// Self-signed by `device` as proof of possession. Admission is gated by pairing, not here.
     Join {
         device: DevicePublicIdentity,
         #[serde(with = "BigArray")]
         signature: [u8; 64],
     },
-    /// `removed_by` must be an active member at apply-time; the signature is
-    /// over `leave_signing_bytes(device_id, removed_by)` and must verify
-    /// against `removed_by`'s ed25519 key.
+    /// Signed by `removed_by`, which must be an active member at apply time.
     Leave {
         device_id: DeviceId,
         removed_by: DeviceId,
@@ -256,7 +216,6 @@ pub enum MembershipOp {
 }
 
 impl DevicePublicIdentity {
-    /// Canonical bytes a `Join` signature is computed/verified over.
     pub fn signing_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::with_capacity(3 * 32);
         buf.extend_from_slice(b"stash-membership-join");
@@ -267,7 +226,6 @@ impl DevicePublicIdentity {
     }
 }
 
-/// Canonical bytes a `Leave` signature is computed/verified over.
 pub fn leave_signing_bytes(device_id: &DeviceId, removed_by: &DeviceId) -> Vec<u8> {
     let mut buf = Vec::with_capacity(b"stash-membership-leave".len() + 64);
     buf.extend_from_slice(b"stash-membership-leave");
@@ -276,8 +234,7 @@ pub fn leave_signing_bytes(device_id: &DeviceId, removed_by: &DeviceId) -> Vec<u
     buf
 }
 
-/// `epoch_secret` wrapped (X25519 ECDH + HKDF + AEAD, see stash-crypto) for one
-/// specific recipient device. See technical.md section 9.2.
+/// Epoch secret wrapped for one recipient device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EpochWrap {
     pub recipient: DeviceId,
@@ -285,8 +242,7 @@ pub struct EpochWrap {
     pub ciphertext: Vec<u8>,
 }
 
-/// Broadcasts a fresh epoch secret after a membership removal, individually
-/// wrapped per remaining device. Opcode `EPOCH_ROTATE` (technical.md section 7).
+/// New epoch secret after a removal, wrapped for each remaining device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EpochRotate {
     pub epoch: u64,
@@ -298,8 +254,7 @@ pub struct EpochRotate {
 }
 
 impl EpochRotate {
-    /// Canonical bytes the `signature` is computed/verified over. Length-prefixes
-    /// the variable-length `wraps` list so the encoding is unambiguous.
+    /// Variable-length fields are length-prefixed so the encoding is unambiguous.
     pub fn signing_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(b"stash-epoch-rotate");
@@ -317,49 +272,32 @@ impl EpochRotate {
     }
 }
 
-/// A device that missed a rotation (offline, or newly joined) asks any active
-/// peer for a fresh wrap of the *current* epoch secret. Opcode
-/// `EPOCH_CATCHUP_REQUEST` (technical.md section 7/9.4).
+/// Sent by a device that missed a rotation, asking a peer for the current epoch secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EpochCatchupRequest {
     pub requester: DeviceId,
     pub known_epoch: u64,
 }
 
-/// Response to `EpochCatchupRequest`: a fresh wrap of the current epoch secret,
-/// targeted at the requester. Opcode `EPOCH_CATCHUP_RESPONSE`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EpochCatchupResponse {
     pub epoch: u64,
     pub wrap: EpochWrap,
 }
 
-/// The reply to a device-pairing scan (technical.md section 7's
-/// `PAIR_RESPONSE`) — hands a brand-new device the current epoch secret and
-/// the responder's own membership entry. Carried out-of-band (QR code, NFC,
-/// ...); trust comes from that channel, same model as e.g. a messaging
-/// app's "link new device" QR, not from any pre-shared key.
-///
-/// The request side needs no dedicated type: it's just the new device's own
-/// self-signed `MembershipOp::Join` (see `stash_crdt::self_signed_join`).
+/// Pairing reply, carried out-of-band (QR, NFC). Trust comes from that channel.
+/// The request is just the new device's self-signed `MembershipOp::Join`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairResponse {
-    /// The responding device's own self-signed join — lets the new device
-    /// add it to its own (until now single-member) `MembershipSet`.
     pub sender_join: MembershipOp,
     pub epoch: u64,
-    /// The current epoch secret, wrapped (X25519 ECDH + HKDF + AEAD) for the
-    /// requesting device specifically.
     pub wrap: EpochWrap,
     #[serde(with = "BigArray")]
     pub signature: [u8; 64],
 }
 
 impl PairResponse {
-    /// Canonical bytes `signature` is computed/verified over. `sender_join`
-    /// is itself variable-length (an enum carrying a `Vec`-bearing struct),
-    /// so it's length-prefixed via its own wire encoding rather than
-    /// hand-flattened, same unambiguous-framing principle as `EpochRotate`'s.
+    /// `sender_join` is length-prefixed via its wire encoding so the encoding is unambiguous.
     pub fn signing_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(b"stash-pair-response");
@@ -375,10 +313,7 @@ impl PairResponse {
     }
 }
 
-/// Everything that can travel inside a `WireEnvelope`'s ciphertext — the
-/// union of the `Sync Log` and `Membership` rows of technical.md section 7's
-/// message matrix. (`Blob Storage` opcodes carry raw ciphertext blobs
-/// directly, never wrapped in a `LogEntry`/`WireEnvelope` — see section 4.)
+/// Plaintext of an envelope's ciphertext.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LogEntry {
     Item(ItemOp),
@@ -388,12 +323,8 @@ pub enum LogEntry {
     EpochCatchupResponse(EpochCatchupResponse),
 }
 
-/// The encrypted, authenticated frame that actually travels over
-/// `LOG_PUSH`/`LOG_PULL` (technical.md section 2). `ciphertext` is a
-/// `wire::encode`d `LogEntry`, AEAD-sealed under the sending epoch's
-/// content key; `signature` is the sender's Ed25519 signature over
-/// `signing_bytes()`. See `stash_crdt::envelope` for seal/open — this type
-/// is just the shape, not the crypto.
+/// `ciphertext` is an encoded `LogEntry` sealed under the epoch's content key.
+/// `signature` is the sender's Ed25519 signature over `signing_bytes()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireEnvelope {
     pub mailbox_token: MailboxToken,
@@ -406,9 +337,6 @@ pub struct WireEnvelope {
 }
 
 impl WireEnvelope {
-    /// Canonical bytes `signature` is computed/verified over. Length-prefixes
-    /// `ciphertext` so the encoding is unambiguous (same pattern as
-    /// `EpochRotate::signing_bytes`).
     pub fn signing_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(b"stash-wire-envelope");
@@ -422,15 +350,8 @@ impl WireEnvelope {
     }
 }
 
-/// The frame that travels over a device's stable `ControlToken` address —
-/// `EpochRotate` announcements (as a durable breadcrumb alongside the
-/// regular `WireEnvelope` delivery, for a member that was offline when it
-/// happened) and `EpochCatchupRequest`/`EpochCatchupResponse` (which have no
-/// other way to travel at all, since both ends of that exchange are, by
-/// definition, not on the same epoch). No `signature` field: `ciphertext`
-/// is sealed pairwise (X25519 ECDH unique to `sender_id` + the recipient),
-/// so a successful decrypt already proves authenticity — see
-/// `stash_crypto::DeviceIdentity::wrap_bytes`/`stash_crdt::control`.
+/// Frame sent to a `ControlToken`, for messages between devices on different epochs.
+/// Unsigned: `ciphertext` is sealed pairwise, so a successful decrypt authenticates the sender.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlEnvelope {
     pub control_token: ControlToken,
@@ -441,9 +362,6 @@ pub struct ControlEnvelope {
 
 #[cfg(test)]
 mod signed_type_wire_tests {
-    //! Roundtrip coverage specifically for the types carrying a 64-byte
-    //! signature (`#[serde(with = "BigArray")]`) — `wire::tests` already
-    //! covers the generic encode/decode path via a signature-free type.
     use super::*;
 
     #[test]

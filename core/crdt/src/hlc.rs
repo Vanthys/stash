@@ -1,11 +1,6 @@
-//! Hybrid Logical Clock: packs `physical_ms:48 | logical:12 |
-//! device_tiebreak:4` into the `HlcTimestamp` (`u64`) used for
-//! `StashItem::modified_at`. Fixes the clock-skew hazard noted in
-//! technical.md section 5 — a device with a wrong wall clock can no longer
-//! silently and permanently win or lose every future LWW conflict, because
-//! `logical` only ever moves forward, and `update()` folds in whatever the
-//! highest timestamp this device has *observed* (locally or from a peer) was,
-//! not just its own physical clock.
+//! Hybrid Logical Clock packed as `physical_ms:48 | logical:12 | tiebreak:4`.
+//! A device with a skewed wall clock can't permanently win or lose LWW
+//! conflicts, because `observe` folds in the highest timestamp seen from peers.
 
 const LOGICAL_BITS: u32 = 12;
 const TIEBREAK_BITS: u32 = 4;
@@ -13,10 +8,7 @@ const LOGICAL_MASK: u64 = (1 << LOGICAL_BITS) - 1;
 const TIEBREAK_MASK: u64 = (1 << TIEBREAK_BITS) - 1;
 const PHYSICAL_MAX: u64 = (1u64 << 48) - 1;
 
-/// Packs the three fields into a single `u64`. Field ordering (physical in
-/// the high bits, then logical, then tiebreak) makes plain integer comparison
-/// on the packed value exactly the lexicographic comparison technical.md
-/// section 5 calls for.
+/// Field order makes integer comparison equal lexicographic tuple comparison.
 pub fn pack(physical_ms: u64, logical: u16, device_tiebreak: u8) -> u64 {
     debug_assert!(physical_ms <= PHYSICAL_MAX, "physical_ms overflows 48 bits");
     let physical = physical_ms.min(PHYSICAL_MAX);
@@ -32,16 +24,12 @@ pub fn unpack(hlc: u64) -> (u64, u16, u8) {
     (physical, logical, tiebreak)
 }
 
-/// Derives a 4-bit device tiebreak from a device id — only used to break ties
-/// between two devices that land on the exact same `(physical_ms, logical)`,
-/// which given millisecond-resolution physical time and a per-device logical
-/// counter should be vanishingly rare.
+/// Breaks ties between devices with identical `(physical_ms, logical)`.
 pub fn device_tiebreak(device_id: &[u8; 32]) -> u8 {
     device_id[31] & (TIEBREAK_MASK as u8)
 }
 
-/// Per-device HLC generator. Holds the highest `(physical, logical)` this
-/// device has produced or observed so far.
+/// Holds the highest `(physical, logical)` produced or observed so far.
 pub struct HlcClock {
     device_tiebreak: u8,
     last_physical: u64,
@@ -57,10 +45,7 @@ impl HlcClock {
         }
     }
 
-    /// HLC "send/local event": advance the clock for a mutation this device
-    /// is making right now. `now_ms` is a wall-clock read — used only to keep
-    /// `physical_ms` roughly tracking real time for humans; correctness does
-    /// not depend on it being accurate or monotonic.
+    /// Local event. Correctness does not depend on `now_ms` being accurate or monotonic.
     pub fn next(&mut self, now_ms: u64) -> u64 {
         if now_ms > self.last_physical {
             self.last_physical = now_ms;
@@ -71,10 +56,7 @@ impl HlcClock {
         pack(self.last_physical, self.last_logical, self.device_tiebreak)
     }
 
-    /// HLC "receive event": fold in a timestamp observed from a remote item
-    /// (or any other peer-originated HLC) so this device's clock never falls
-    /// behind anything it has seen — this is what actually gives HLC its
-    /// monotonicity guarantee across devices, not just within one.
+    /// Receive event. Keeps this clock ahead of every timestamp it has seen.
     pub fn observe(&mut self, now_ms: u64, remote: u64) -> u64 {
         let (remote_physical, remote_logical, _) = unpack(remote);
         let max_physical = now_ms.max(self.last_physical).max(remote_physical);
@@ -120,7 +102,6 @@ mod tests {
         let mut clock = HlcClock::new(&device_id);
 
         let t1 = clock.next(1_000);
-        // The device's wall clock jumps backwards (bad RTC, timezone bug, ...).
         let t2 = clock.next(500);
         let t3 = clock.next(500);
 
@@ -133,14 +114,11 @@ mod tests {
         let mut a = HlcClock::new(&[1u8; 32]);
         let mut b = HlcClock::new(&[2u8; 32]);
 
-        // B is "ahead" (e.g. its wall clock is fast).
         let b_ts = b.next(10_000);
 
-        // A, running a real-time wall clock, observes B's item.
         let a_ts = a.observe(1_000, b_ts);
         assert!(a_ts > b_ts, "A's next timestamp must be strictly after what it observed");
 
-        // A's subsequent local events stay ahead of what it observed too.
         let a_ts2 = a.next(1_001);
         assert!(a_ts2 > a_ts);
     }

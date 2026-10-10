@@ -1,8 +1,3 @@
-// Renders a link item's fetched preview (title/description/image/favicon)
-// when Settings > "Show link previews" is on, otherwise (or on a total
-// fetch miss) renders `fallback` unchanged — used by both the grid tile
-// (`item_card.dart`, `compact: true`) and the full item viewer
-// (`item_viewer.dart`).
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -26,9 +21,7 @@ class _LinkPreviewCardState extends State<LinkPreviewCard> {
   Widget build(BuildContext context) {
     final service = context.watch<LinkPreviewService>();
     if (!service.enabled) return widget.fallback;
-    // Started lazily here (not in initState) so flipping the setting off
-    // and back on doesn't leave a stale request from before — `_future` is
-    // only ever created while `enabled` is actually true.
+    // Started here, not in initState, so no request is made while previews are off.
     _future ??= service.preview(widget.uri);
     return FutureBuilder<LinkPreview?>(
       future: _future,
@@ -41,10 +34,6 @@ class _LinkPreviewCardState extends State<LinkPreviewCard> {
   }
 }
 
-/// A page's favicon, or a generic globe icon if there's none / it fails to
-/// load — never falls all the way back to nothing, since the whole point of
-/// showing it is a bit of visual identity even on a title/description-only
-/// preview with no og:image.
 class _Favicon extends StatelessWidget {
   final Uri? url;
   final double size;
@@ -64,14 +53,6 @@ class _Favicon extends StatelessWidget {
   }
 }
 
-/// Grid-tile rendering. Two shapes, depending on what the fetch found:
-/// - An `og:image` fills the whole tile (matching how an image/video
-///   thumbnail looks) with the title captioned over the bottom edge.
-/// - No image, but a title/description: a compact text card — favicon +
-///   host, then title, then description — rather than collapsing straight
-///   to plain link text. Most ordinary pages (blogs, docs, etc.) don't set
-///   `og:image` but do have a title and description, so this is the common
-///   case, not a rare fallback.
 class _CompactPreview extends StatelessWidget {
   final Uri uri;
   final LinkPreview preview;
@@ -128,11 +109,7 @@ class _CompactPreview extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // The full link, not just the host — a text card (no og:image) has
-          // the room for it, and title/description alone are often
-          // identical across links to the same site (e.g. a generic
-          // "r/subreddit" og:title), so this is what actually tells two
-          // saved links apart at a glance.
+          // Full URL, not just the host: titles are often identical across one site.
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -171,10 +148,6 @@ class _CompactPreview extends StatelessWidget {
   }
 }
 
-/// Full item-viewer rendering: favicon + host, then image (if any), then
-/// title/description — the raw URL/open-link `InkWell` stays the caller's
-/// responsibility below this, so it remains the actual tap target
-/// regardless of preview success.
 class _FullPreview extends StatelessWidget {
   final Uri uri;
   final LinkPreview preview;

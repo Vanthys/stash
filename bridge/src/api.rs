@@ -1,16 +1,6 @@
-//! Exposed Rust functions & Dart Stream sinks. Keep this a thin adapter over
-//! `stash-engine` — no domain logic lives here, only: (1) translating
-//! between FRB-friendly types (`Vec<u8>`, plain structs) and the real
-//! internal ones, (2) orchestrating "mutate, then broadcast" so Dart never
-//! has to know that a `member_remove` needs `broadcast_epoch_rotate`
-//! specifically while `item_add` needs plain `broadcast`, and (3) turning
-//! `BackgroundSync`'s ticks into a single `StashEvent` stream a Dart UI can
-//! fold into its own state.
-//!
-//! Tested as ordinary Rust too (see the `tests` module — real relay, real
-//! `Engine`s, nothing mocked) — `flutter_rust_bridge_codegen generate` (see
-//! `justfile`'s `codegen`) regenerates `frb_generated.rs`/the Dart bindings
-//! from this file's public API whenever it changes.
+//! Thin FRB adapter over `stash-engine`: converts types, pairs each mutation
+//! with the right broadcast, and exposes one `StashEvent` stream to Dart.
+//! No domain logic here.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -30,9 +20,6 @@ use stash_schema::{
 };
 use stash_transport::{DirectListener, MailboxClient};
 
-/// Every fallible API call returns this — a flat message rather than a
-/// nested Rust enum, since Dart just wants something to show or log, not to
-/// pattern-match on. Internal errors are converted via `.to_string()`.
 #[derive(Debug, Clone)]
 pub struct ApiError {
     pub message: String,
@@ -69,10 +56,7 @@ fn to_device_id(bytes: Vec<u8>) -> Result<DeviceId, ApiError> {
     })
 }
 
-/// A device's raw private key material — generated once, then it's the
-/// caller's job to persist these bytes wherever it keeps secrets (a
-/// platform keystore, typically) and supply them back to `StashHandle::open`
-/// on every subsequent launch. This crate has no opinion on where that is.
+/// A device's private keys. The caller must persist them and pass them back on every launch.
 #[derive(Debug, Clone)]
 pub struct IdentitySecretBytes {
     pub ed25519_seed: Vec<u8>,
@@ -95,42 +79,25 @@ fn build_storage_key(storage_key: Vec<u8>) -> Result<stash_storage::StorageKey, 
     })
 }
 
-/// A presentation-layer view of a `StashItem` — decoupled from the wire
-/// type on purpose, so schema changes don't ripple into UI code.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemView {
     pub id: Vec<u8>,
     pub content_type: String,
     pub inline_payload: Vec<u8>,
     pub has_attachment: bool,
-    /// The attachment's real MIME type (e.g. "image/png"), as recorded on
-    /// `item_add_attachment` — distinct from `content_type`, which for
-    /// attachments is whatever label the caller chose (in practice, today,
-    /// the original file name). `None` when `has_attachment` is false.
+    /// The attachment's real MIME type. For attachments `content_type` is the file name.
     pub mime_type: Option<String>,
-    /// Ciphertext size in bytes (a few bytes larger than the plaintext,
-    /// for the AEAD tag) — close enough for a human-readable size display.
-    /// `None` when `has_attachment` is false.
+    /// Ciphertext size, slightly larger than the plaintext. For display only.
     pub attachment_size_bytes: Option<u64>,
-    /// Decoded wall-clock component of the packed HLC (see technical.md
-    /// section 5) — good enough for display; not meant for ordering
-    /// decisions, which the engine already handles correctly internally.
+    /// Wall-clock part of the HLC. For display only, not ordering.
     pub created_at_ms: u64,
     pub modified_at_ms: u64,
-    /// Whether this device's last add/edit of this item was successfully
-    /// broadcast (direct or via relay) — *not* a delivery receipt (the
-    /// protocol has none: the relay is a blind, best-effort mailbox with no
-    /// ack channel back to the sender). Session-local, not persisted: a
-    /// fresh process starts with every item reading as synced again, until
-    /// its next edit proves otherwise. Good enough for "did my last change
-    /// actually go out"; not a durable "every device has this" guarantee.
+    /// Whether this device's last add/edit was broadcast. Not a delivery receipt.
+    /// Session-local: every item reads as synced after a restart.
     pub synced: bool,
-    /// What the item is, for rendering and filtering — computed Rust-side
-    /// (`stash_search::classify`) so the app and search agree on it.
     pub kind: ItemKind,
 }
 
-/// Mirrors `stash_search::ItemKind` (kept FRB-free on purpose).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemKind {
     Text,
@@ -167,17 +134,15 @@ impl From<ItemKind> for stash_search::ItemKind {
     }
 }
 
-/// Mirrors `stash_search::SortOrder`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortOrder {
     CreatedDesc,
     CreatedAsc,
     ModifiedDesc,
-    /// Best text match first; same as `CreatedDesc` with no search text.
+    /// Best text match first. Same as `CreatedDesc` with no search text.
     Relevance,
 }
 
-/// Mirrors `stash_search::GroupBy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupBy {
     None,
@@ -185,10 +150,9 @@ pub enum GroupBy {
     Date,
 }
 
-/// A dashboard search/filter — see `stash_search::Query` for semantics.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemQuery {
-    /// Free text; every term must prefix-match. Empty = no text filter.
+    /// Every term must prefix-match. Empty = no text filter.
     pub text: String,
     /// Empty = every kind.
     pub kinds: Vec<ItemKind>,
@@ -196,13 +160,12 @@ pub struct ItemQuery {
     pub created_after_ms: Option<u64>,
     /// Exclusive, wall-clock ms.
     pub created_before_ms: Option<u64>,
-    /// Only items whose last local change hasn't gone out (`ItemView::synced`).
     pub unsynced_only: bool,
     pub sort: SortOrder,
     pub group_by: GroupBy,
 }
 
-/// One section of `items_query` results, in display order. Never empty.
+/// One section of `items_query` results. Never empty.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemGroup {
     /// Stable id ("all", "kind:pdf", "date:today", ...) for widget keys.
@@ -232,8 +195,6 @@ impl ItemView {
 
 }
 
-// `stash_engine` re-exports `stash_crdt` only indirectly; go straight to the
-// crate that owns HLC packing rather than reach through Engine for it.
 fn stash_crdt_hlc_unpack(hlc: u64) -> (u64, u16, u8) {
     stash_crdt::hlc::unpack(hlc)
 }
@@ -280,7 +241,6 @@ pub enum TransferDirection {
     Download,
 }
 
-/// What a Dart UI folds into its own reactive state — see the module doc.
 #[derive(Debug, Clone)]
 pub enum StashEvent {
     ItemUpsert(ItemView),
@@ -289,68 +249,42 @@ pub enum StashEvent {
     MemberLeft { device_id: Vec<u8> },
     EpochChanged { epoch: u64 },
     SyncCompleted { path: SyncPathView, summary: SyncSummaryView },
-    /// Fires repeatedly while an attachment blob is uploading/downloading —
-    /// see `MailboxClient::put_blob_with_progress`/`get_blob_with_progress`.
-    /// `total_bytes` is `0` if it's genuinely unknown (no `Content-Length`
-    /// on a download), not "0 bytes to transfer".
+    /// `total_bytes` is 0 when unknown.
     TransferProgress {
         item_id: Vec<u8>,
         direction: TransferDirection,
         sent_bytes: u64,
         total_bytes: u64,
     },
-    /// A background poll failed (relay unreachable, wrong passphrase, bad
-    /// URL, ...) — see `SyncTick::PollFailed`. Without this, background
-    /// failures only ever reached stderr and sync just silently stopped.
+    /// A background poll failed.
     SyncError { message: String },
 }
 
-/// What `pairing_accept` hands back: the response bytes (for the manual
-/// QR/paste fallback) plus whether the automatic relay delivery to the new
-/// device actually went out, so the UI can say which path to use instead
-/// of always claiming "sent automatically".
 #[derive(Debug, Clone)]
 pub struct PairAcceptResult {
-    /// The device that was just added — so the UI can name it and track
-    /// whether it ever actually completes joining.
     pub device_id: Vec<u8>,
+    /// For the manual QR/paste fallback.
     pub response_bytes: Vec<u8>,
     pub relay_delivered: bool,
     /// `None` when `relay_delivered` is true.
     pub relay_error: Option<String>,
 }
 
-/// The opaque handle Dart holds. All state actually lives here on the Rust
-/// side (see the very first design conversation this project had about who
-/// owns storage) — Dart only ever sees snapshots (`items_list`, ...) and
-/// the `StashEvent` stream.
+/// Owns all state. Dart only sees snapshots and the `StashEvent` stream.
 pub struct StashHandle {
     engine: Arc<AsyncMutex<Engine>>,
     mailbox_client: MailboxClient,
     events: broadcast::Sender<StashEvent>,
     background: AsyncMutex<Option<BackgroundSync>>,
-    /// Items whose last local add/edit failed to broadcast — see
-    /// `ItemView::synced`'s doc comment for exactly what this does and
-    /// doesn't promise.
+    /// Items whose last local add/edit failed to broadcast.
     pending_sync: StdMutex<HashSet<ItemId>>,
 }
 
 impl StashHandle {
-    /// `relay_url: None` means this device has no relay at all — purely
-    /// local use, or a group that hasn't chosen one yet (see
-    /// docs/roadmap.md's "Relay choice" item). `mailbox_client` still
-    /// always exists (see `MailboxClient::disabled`); every sync path
-    /// already treats a sync failure as best-effort, so nothing here needs
-    /// to special-case "no relay" beyond picking which constructor to call.
     async fn from_engine(engine: Engine, relay_url: Option<String>, relay_passphrase: Option<String>) -> Self {
         let (events, _) = broadcast::channel(256);
-        // Empty string counts the same as `None` — a passphrase field left
-        // blank in the app's relay-setup UI shouldn't derive a (weak, empty)
-        // token and silently start sending real auth headers to a relay
-        // that was never meant to require any.
-        //
-        // The KDF is deliberately slow (600k PBKDF2 rounds), so it runs on
-        // tokio's blocking pool rather than stalling an async worker.
+        // An empty passphrase means no auth, not a token derived from "".
+        // The KDF is slow, so run it on the blocking pool.
         let auth_token = match relay_passphrase.filter(|p| !p.is_empty()) {
             Some(p) => Some(
                 tokio::task::spawn_blocking(move || stash_crypto::derive_relay_token(p.as_bytes()))
@@ -376,9 +310,6 @@ impl StashHandle {
         let _ = self.events.send(event);
     }
 
-    /// Records whether `item_id`'s last broadcast attempt succeeded —
-    /// `ItemView::synced` for that item reflects this on the next view built
-    /// for it.
     fn set_synced(&self, item_id: ItemId, synced: bool) {
         let mut pending = self.pending_sync.lock().unwrap();
         if synced {
@@ -394,9 +325,6 @@ impl StashHandle {
 
     // --- Identity & lifecycle -------------------------------------------
 
-    /// Generates a brand-new device identity. The caller persists the
-    /// returned bytes wherever it keeps secrets and passes them to `open`
-    /// (or one of the other constructors) on every subsequent launch.
     pub fn generate_identity() -> IdentitySecretBytes {
         let identity = DeviceIdentity::generate();
         let (ed25519_seed, x25519_secret) = identity.to_secret_bytes();
@@ -406,19 +334,8 @@ impl StashHandle {
         }
     }
 
-    /// Starts a brand-new, single-device stash. `storage_key` encrypts the
-    /// local item log and epoch store at rest — 32 bytes, caller-generated
-    /// and persisted wherever it already keeps other local secrets (the
-    /// platform keychain, same as `ed25519_seed`/`x25519_secret`); see
-    /// `stash_storage`'s crate doc and docs/roadmap.md's "desktop-only local
-    /// encryption at rest". `relay_url: None` means this device has no
-    /// relay at all — fine for purely local, single-device use; pairing a
-    /// second device without ever configuring one on either side means
-    /// there's currently no way for them to sync (see docs/roadmap.md's
-    /// "Relay choice" and "Direct sync" items — LAN-direct isn't wired into
-    /// the app yet). `relay_passphrase` is optional and only for a
-    /// *private* relay (see `docs/roadmap.md`'s "Relay choice" item) —
-    /// `None`/empty means today's public/open-relay behavior, unchanged.
+    /// Starts a new single-device stash. `storage_key` (32 bytes) encrypts local data
+    /// at rest. `relay_url: None` means no relay. `relay_passphrase` is only for a private relay.
     pub async fn create_new(
         ed25519_seed: Vec<u8>,
         x25519_secret: Vec<u8>,
@@ -433,9 +350,7 @@ impl StashHandle {
         Ok(Self::from_engine(engine, relay_url, relay_passphrase).await)
     }
 
-    /// Starts a fresh device that hasn't joined any group yet — pair it
-    /// into an existing one with `pairing_request_bytes`/`pairing_apply_response`.
-    /// See `create_new` for what `storage_key`/`relay_passphrase` are.
+    /// Starts a device that hasn't joined a group yet.
     pub async fn start_unpaired(
         ed25519_seed: Vec<u8>,
         x25519_secret: Vec<u8>,
@@ -450,14 +365,7 @@ impl StashHandle {
         Ok(Self::from_engine(engine, relay_url, relay_passphrase).await)
     }
 
-    /// Resumes a previously-created stash from `data_dir`. `storage_key`
-    /// must be the same key that `data_dir` was originally created with —
-    /// see `create_new`; a wrong key surfaces as an `ApiError`, not silently
-    /// wrong data. `relay_passphrase` must match whatever the relay this
-    /// stash uses was (or wasn't) configured with — a wrong/missing
-    /// passphrase against a private relay surfaces as ordinary sync
-    /// failures (401s), not a dedicated error, since this constructor
-    /// doesn't contact the relay itself.
+    /// A wrong `storage_key` returns an error. A wrong `relay_passphrase` only shows up later as sync failures.
     pub async fn open(
         ed25519_seed: Vec<u8>,
         x25519_secret: Vec<u8>,
@@ -474,20 +382,13 @@ impl StashHandle {
 
     // --- Pairing ----------------------------------------------------------
 
-    /// This device's pairing request, ready to encode into a QR code.
     pub async fn pairing_request_bytes(&self) -> Result<Vec<u8>, ApiError> {
         let engine = self.engine.lock().await;
         wire::encode(&engine.pair_request()).map_err(err)
     }
 
-    /// The existing-device side of pairing: verifies `request_bytes`
-    /// (scanned from the new device's QR code), applies it, broadcasts the
-    /// new member to the rest of the group, delivers the response to the new
-    /// device's stable control token (so `pairing_poll_response` on that
-    /// device picks it up automatically — see `sync::deliver_pair_response`),
-    /// and also returns the response bytes to show/send back manually (a QR
-    /// code, typically) as a fallback for when the new device isn't polling
-    /// or the relay push above didn't make it.
+    /// Existing-device side of pairing. Admits the new device, broadcasts the join,
+    /// and pushes the response to the new device via the relay.
     pub async fn pairing_accept(&self, request_bytes: Vec<u8>) -> Result<PairAcceptResult, ApiError> {
         let request: MembershipOp = wire::decode(&request_bytes).map_err(err)?;
         let new_device_id = match &request {
@@ -520,20 +421,15 @@ impl StashHandle {
         })
     }
 
-    /// The new-device side: verifies `response_bytes` (scanned from the
-    /// existing device's QR code) and adopts its membership + epoch.
+    /// New-device side of pairing.
     pub async fn pairing_apply_response(&self, response_bytes: Vec<u8>) -> Result<(), ApiError> {
         let response: PairResponse = wire::decode(&response_bytes).map_err(err)?;
         let mut engine = self.engine.lock().await;
         engine.apply_pair_response(&response).map_err(err)
     }
 
-    /// Tells the group this device is in, so the accepting device (which
-    /// lists us as pending until it hears from us) can tell the join really
-    /// completed. Call once pairing is applied *and* the relay settings are
-    /// final — the response may have switched this device to another relay.
-    /// Best effort: with no relay, or an unreachable one, the accepting
-    /// device keeps showing us as pending until our first real message.
+    /// Tells the group the join completed. Call only after the relay settings are final,
+    /// since the pair response may switch relays.
     pub async fn pairing_announce(&self) -> Result<(), ApiError> {
         let engine = self.engine.lock().await;
         sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Membership(engine.own_join_op()))
@@ -541,8 +437,7 @@ impl StashHandle {
             .map_err(err)
     }
 
-    /// Whether `device_id` has sent this device anything valid since the
-    /// process started — see `Engine::heard_from`.
+    /// Whether `device_id` has sent anything valid since the process started.
     pub async fn member_heard_from(&self, device_id: Vec<u8>) -> bool {
         let Ok(id) = <DeviceId>::try_from(device_id.as_slice()) else {
             return false;
@@ -550,20 +445,13 @@ impl StashHandle {
         self.engine.lock().await.heard_from(&id)
     }
 
-    /// Best-effort check of this device's own stable control token for a
-    /// `PairResponse` an accepting device may have already delivered via
-    /// `pairing_accept`'s relay push. `Ok(None)` just means nothing's there
-    /// yet — not accepted, relay unreachable, or the other side used manual
-    /// QR/paste instead — callers should keep polling (or keep the paste
-    /// field available) rather than treat it as failure.
+    /// Checks the relay for a pair response. `Ok(None)` means nothing yet; keep polling.
     pub async fn pairing_poll_response(&self) -> Result<Option<Vec<u8>>, ApiError> {
         let own_id = self.engine.lock().await.device_id();
         let response = sync::poll_pair_response(&self.mailbox_client, &own_id).await.map_err(err)?;
         response.map(|r| wire::encode(&r).map_err(err)).transpose()
     }
 
-    /// This device's own id, for display (fingerprint/QR footer, "you" badge
-    /// alongside `members_list`'s `DeviceView::is_self`).
     pub async fn own_device_id(&self) -> Vec<u8> {
         self.engine.lock().await.device_id().to_vec()
     }
@@ -571,7 +459,6 @@ impl StashHandle {
     // --- Items --------------------------------------------------------------
 
     pub async fn items_list(&self) -> Result<Vec<ItemView>, ApiError> {
-        // Newest-added first — `items_query`'s defaults, flattened.
         let query = ItemQuery {
             text: String::new(),
             kinds: Vec::new(),
@@ -589,9 +476,7 @@ impl StashHandle {
             .collect())
     }
 
-    /// Searches, filters, sorts and groups the active items (see
-    /// `stash-search`). `utc_offset_minutes` is the viewer's current offset
-    /// from UTC, so `GroupBy::Date` buckets follow their local calendar days.
+    /// `utc_offset_minutes` makes `GroupBy::Date` follow the viewer's local days.
     pub async fn items_query(&self, query: ItemQuery, utc_offset_minutes: i32) -> Result<Vec<ItemGroup>, ApiError> {
         let only = query
             .unsynced_only
@@ -631,10 +516,7 @@ impl StashHandle {
             .collect())
     }
 
-    /// Uploads `attachment`'s ciphertext (read back from the local blob
-    /// store) to the relay, emitting `TransferProgress` events as it goes.
-    /// Returns whether it succeeded — failures are logged, not propagated,
-    /// matching every other "mutate, then broadcast" call site here.
+    /// Returns whether the upload succeeded. Failures are logged, not propagated.
     async fn upload_attachment_blob(&self, engine: &Engine, item_id: ItemId, attachment: &AttachmentRef) -> bool {
         let ciphertext = match engine.attachment_ciphertext(&attachment.blob_id) {
             Ok(Some(bytes)) => bytes,
@@ -667,17 +549,9 @@ impl StashHandle {
         true
     }
 
-    /// Re-broadcasts every currently active item's metadata *and* re-uploads
-    /// every attachment's blob. The relay's mailbox is a short-lived,
-    /// capacity-bounded ring buffer (see `stash-server::mailbox`), not a
-    /// durable backlog — a device that joins the group *after* an item was
-    /// originally added will never see that original broadcast, and a blob
-    /// upload that failed the first time (see `item_add_attachment`) never
-    /// retries itself. This is the explicit, manual fix for both: re-announce
-    /// the whole current item set, blobs included, so a newly paired device's
-    /// next `sync_now`/background poll picks it all up, and a stuck upload
-    /// gets another shot. Content-addressed uploads are a harmless no-op if
-    /// the relay already has them. Returns how many items were processed.
+    /// Re-broadcasts every active item and re-uploads every blob. Needed because the
+    /// relay mailbox is a bounded ring buffer, so late joiners miss old broadcasts and
+    /// failed uploads never retry. Returns the item count.
     pub async fn resync_all(&self) -> Result<usize, ApiError> {
         let engine = self.engine.lock().await;
         let items: Vec<StashItem> = engine.active_items().cloned().collect();
@@ -700,21 +574,13 @@ impl StashHandle {
                 }
             }
             self.set_synced(item_id, synced);
-            // Every other mutation here emits an `ItemUpsert` once its
-            // status is settled — this one didn't, which left a card's
-            // `TransferProgress` entry (set by `upload_attachment_blob`
-            // above) with nothing to ever clear it, stuck showing 100%
-            // forever on an item that was already fine before resync even
-            // touched it.
+            // Clears the UI's TransferProgress entry for this item.
             self.emit(StashEvent::ItemUpsert(ItemView::from_item(&item, synced)));
         }
         Ok(count)
     }
 
-    /// Retries one specific item — the single-item counterpart to
-    /// `resync_all`, for a "Retry" action on an item stuck showing
-    /// `synced: false` without re-sending everything else too. `Ok(None)`
-    /// means the item doesn't exist (e.g. removed since the UI last saw it).
+    /// `resync_all` for one item. `Ok(None)` if the item no longer exists.
     pub async fn item_retry_sync(&self, id: Vec<u8>) -> Result<Option<ItemView>, ApiError> {
         let item_id = to_item_id(id)?;
         let engine = self.engine.lock().await;
@@ -796,8 +662,6 @@ impl StashHandle {
             eprintln!("stash-bridge: failed to broadcast item removal: {e}");
         }
         drop(engine);
-        // Drop any stale pending-sync bookkeeping for this id — otherwise a
-        // never-broadcast item that gets removed leaks its entry forever.
         self.pending_sync.lock().unwrap().remove(&item_id);
         self.emit(StashEvent::ItemRemoved { id });
         Ok(())
@@ -824,10 +688,7 @@ impl StashHandle {
                 false
             }
         };
-        // The item log entry above only carries the attachment's *metadata*
-        // (blob id/key/size) — the ciphertext has to be uploaded separately
-        // so a peer that pulls this item can actually fetch it (see
-        // `item_get_attachment`'s matching download-on-demand).
+        // The log entry only carries metadata. The blob is uploaded separately.
         if let Some(attachment) = &item.attachment {
             if !self.upload_attachment_blob(&engine, item.item_id, attachment).await {
                 synced = false;
@@ -846,11 +707,7 @@ impl StashHandle {
         match engine.get_attachment_plaintext(&item_id) {
             Ok(plaintext) => Ok(plaintext),
             Err(AttachmentError::BlobMissing) => {
-                // Not on this device yet — the item's metadata arrived via
-                // sync, but the ciphertext is a separate fetch (see
-                // `item_add_attachment`'s matching upload). Try to pull it
-                // from the relay now, on demand, rather than only ever
-                // fetching blobs proactively during sync.
+                // Metadata synced but the blob didn't. Fetch it from the relay on demand.
                 let Some(item) = engine.item(&item_id) else {
                     return Ok(None);
                 };
@@ -890,10 +747,7 @@ impl StashHandle {
         Ok(engine.active_members().map(|d| DeviceView::from_identity(d, me)).collect())
     }
 
-    /// Removes `device_id` and rotates the group's epoch, broadcasting both
-    /// the removal and the rotation (double-delivered — regular channel and
-    /// every member's stable control token, see `sync::broadcast_epoch_rotate`)
-    /// so this is never something Dart could get half-right.
+    /// Removes `device_id` and rotates the epoch.
     pub async fn member_remove(&self, device_id: Vec<u8>) -> Result<(), ApiError> {
         let target = to_device_id(device_id.clone())?;
         let mut engine = self.engine.lock().await;
@@ -914,10 +768,7 @@ impl StashHandle {
 
     // --- Sync -------------------------------------------------------------
 
-    /// Starts the background loop (mailbox + control-channel polling, and —
-    /// if `direct_listen_addr` is given — accepting direct LAN connections).
-    /// Calling this again while already running replaces the old loop
-    /// (dropping it stops it — see `BackgroundSync`).
+    /// Starts background sync, replacing any running loop. `direct_listen_addr` also accepts LAN peers.
     pub async fn sync_start(&self, direct_listen_addr: Option<String>) -> Result<(), ApiError> {
         let listener = match direct_listen_addr {
             Some(addr) => Some(DirectListener::bind(addr).await.map_err(err)?),
@@ -954,14 +805,10 @@ impl StashHandle {
         Ok(())
     }
 
-    /// Stops the background loop, if one is running. Safe to call even if
-    /// `sync_start` was never called.
     pub async fn sync_stop(&self) {
         *self.background.lock().await = None;
     }
 
-    /// One-shot manual sync (mailbox + control channel), independent of
-    /// whether the background loop is running.
     pub async fn sync_now(&self) -> Result<SyncSummaryView, ApiError> {
         let mut engine = self.engine.lock().await;
         let now = now_ms();
@@ -975,13 +822,8 @@ impl StashHandle {
         })
     }
 
-    /// The Rust-native form of the event stream — a plain `impl Stream`,
-    /// which is exactly what ordinary (non-FFI) Rust code, including the
-    /// tests below, wants to consume directly. Not `pub`, so
-    /// `flutter_rust_bridge_codegen` silently skips it (an `impl Stream`
-    /// return type isn't representable across the FFI boundary anyway —
-    /// see `subscribe_events` for the form Dart actually gets).
-    #[allow(dead_code)] // only reachable from `#[cfg(test)]` right now — see the tests module.
+    /// Event stream for Rust callers. Private so FRB skips it.
+    #[allow(dead_code)] // Only used by tests.
     fn events_stream(&self) -> impl futures_core::Stream<Item = StashEvent> {
         let mut rx = self.events.subscribe();
         async_stream::stream! {
@@ -995,18 +837,7 @@ impl StashHandle {
         }
     }
 
-    /// The single stream a Dart UI subscribes to and folds into its own
-    /// reactive state — see the module doc. `flutter_rust_bridge` models a
-    /// Rust-to-Dart stream as a `StreamSink` parameter rather than a return
-    /// type (codegen generates a Dart method that still just returns
-    /// `Stream<StashEvent>`, sink-and-all, to the caller). Deliberately
-    /// `async` rather than `#[frb(sync)]`: FRB only guarantees a live Tokio
-    /// runtime context for its async dispatch path — a `#[frb(sync)]`
-    /// function runs directly on the calling native thread, which has none,
-    /// and `tokio::spawn` below panics there ("no reactor running"). Being
-    /// `async` costs nothing observable (there's no `.await` before the
-    /// spawn, so it still returns to Dart immediately) and keeps the spawn
-    /// on a thread that actually has a runtime.
+    /// Must stay `async`: `#[frb(sync)]` runs without a Tokio runtime, so `tokio::spawn` would panic.
     pub async fn subscribe_events(&self, sink: StreamSink<StashEvent>) {
         let mut rx = self.events.subscribe();
         tokio::spawn(async move {

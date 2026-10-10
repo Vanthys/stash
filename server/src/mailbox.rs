@@ -1,17 +1,11 @@
-//! Ephemeral ring-buffer queue keyed by blind `mailbox_token`. Holds opaque
-//! `LOG_PUSH` payloads until pulled or expired — never authoritative for
-//! group membership or catalog state, and never parses what it stores (the
-//! bytes are, in the real system, an encrypted `WireEnvelope`; this relay
-//! doesn't need to know that to do its job).
+//! Ephemeral per-token queues of opaque `LOG_PUSH` payloads.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use stash_schema::MailboxToken;
 
-/// Per-token queue capacity. Past this, the oldest entry is dropped to make
-/// room — a relay is a mailbox, not a durable queue (technical.md section 8:
-/// "bounded infrastructure cost").
+/// Per-token capacity. The oldest entry is dropped on overflow.
 const MAX_QUEUE_LEN: usize = 256;
 
 struct Entry {
@@ -29,8 +23,6 @@ impl MailboxStore {
         Self::default()
     }
 
-    /// Enqueues `payload` for `token`, evicting the oldest entry first if the
-    /// queue is already at capacity.
     pub fn push(&mut self, token: MailboxToken, payload: Vec<u8>) {
         let queue = self.queues.entry(token).or_default();
         if queue.len() >= MAX_QUEUE_LEN {
@@ -42,9 +34,7 @@ impl MailboxStore {
         });
     }
 
-    /// Drains and returns everything currently queued for `token`, oldest
-    /// first (pull-and-clear — there's no separate ack step for mailbox
-    /// messages, unlike blobs; see technical.md section 7).
+    /// Drains the queue, oldest first. There is no ack step.
     pub fn pull(&mut self, token: &MailboxToken) -> Vec<Vec<u8>> {
         match self.queues.remove(token) {
             Some(queue) => queue.into_iter().map(|e| e.payload).collect(),
@@ -52,9 +42,6 @@ impl MailboxStore {
         }
     }
 
-    /// Drops entries older than `ttl` across all queues, and drops any queue
-    /// left empty afterward. The relay "only holds recent sync queues"
-    /// (technical.md section 8) — this is what enforces that.
     pub fn sweep_expired(&mut self, ttl: Duration) {
         let now = Instant::now();
         self.queues.retain(|_, queue| {
@@ -76,7 +63,6 @@ mod tests {
         store.push(token, b"second".to_vec());
 
         assert_eq!(store.pull(&token), vec![b"first".to_vec(), b"second".to_vec()]);
-        // pull drains — a second pull sees nothing.
         assert!(store.pull(&token).is_empty());
     }
 
@@ -100,7 +86,6 @@ mod tests {
         }
         let drained = store.pull(&token);
         assert_eq!(drained.len(), MAX_QUEUE_LEN);
-        // the first 10 pushed (0..10) should have been evicted
         assert_eq!(drained.first().unwrap(), &vec![10u8]);
     }
 

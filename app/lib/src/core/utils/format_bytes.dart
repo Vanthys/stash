@@ -1,5 +1,4 @@
-/// "512 B" / "3.4 KB" / "1.2 MB" / "2.0 GB" — binary (1024) units, one
-/// decimal place once we're past bytes.
+/// Binary (1024) units.
 String formatBytes(int bytes) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   double value = bytes.toDouble();

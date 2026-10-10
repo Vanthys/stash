@@ -41,8 +41,7 @@ class StashApp extends StatelessWidget {
           final themeSettings = context.watch<ThemeSettings>();
           return DynamicColorBuilder(
             builder: (lightDynamic, darkDynamic) {
-              // Null on platforms with no system palette, in which case the
-              // chosen accent applies regardless of the preference.
+              // Dynamic schemes are null on platforms without a system palette.
               final system = themeSettings.useSystemColors;
               return MaterialApp(
                 title: 'Stash',
@@ -68,13 +67,8 @@ class StashApp extends StatelessWidget {
   }
 }
 
-/// Picks which top-level screen to show based on `StashService.lifecycle`.
-/// Also owns `ShareIntentService`: it's constructed immediately (not gated
-/// on the stash being ready — `peekInitial()` doesn't need it) so a
-/// share-triggered cold start can show what was shared right away, even
-/// while `StashService.bootstrap()` is still working through opening the
-/// stash underneath. `start()` — which actually adds the shared item and
-/// needs `_stash` — still waits for `lifecycle == ready`.
+/// Share intents are peeked before the stash is ready so a share-triggered
+/// cold start can preview the content. Saving waits for `lifecycle == ready`.
 class _Root extends StatefulWidget {
   const _Root();
 
@@ -131,11 +125,7 @@ class _RootState extends State<_Root> {
   }
 }
 
-/// Shown instead of a bare spinner while the stash is still opening, when
-/// the cold start was triggered by a share — renders the OS-provided
-/// content directly (it needs no stash access at all) so the user sees
-/// their shared item immediately instead of a blank wait, even though it
-/// isn't actually saved yet.
+/// Previews shared content while the stash is still opening. Nothing is saved yet.
 class _PendingShareScreen extends StatelessWidget {
   final List<SharedMediaFile> files;
 

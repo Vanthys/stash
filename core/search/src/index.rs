@@ -9,8 +9,6 @@ use stash_schema::{HlcTimestamp, ItemId, StashItem};
 use crate::query::{DateBucket, Group, GroupBy, GroupKey, Query, SortOrder};
 use crate::{classify, tokenize, ItemKind};
 
-/// What a query needs to know about one item without going back to the
-/// `ItemLog`.
 #[derive(Debug, Clone)]
 struct Doc {
     kind: ItemKind,
@@ -18,12 +16,11 @@ struct Doc {
     modified_at: HlcTimestamp,
     created_ms: u64,
     modified_ms: u64,
-    /// Deduplicated — kept so `remove` only touches this item's own postings.
+    /// Kept so `remove` only touches this item's postings.
     terms: Vec<String>,
 }
 
-/// Term → items containing it, plus per-item metadata. A `BTreeMap` rather
-/// than a hash map so a prefix is a contiguous range scan (search-as-you-type).
+/// Postings are a `BTreeMap` so a prefix lookup is a range scan.
 #[derive(Debug, Default)]
 pub struct SearchIndex {
     postings: BTreeMap<String, HashSet<ItemId>>,
@@ -35,8 +32,6 @@ impl SearchIndex {
         Self::default()
     }
 
-    /// Replaces the whole index with `items` — for engine startup, after the
-    /// item log has been replayed.
     pub fn rebuild<'a>(&mut self, items: impl IntoIterator<Item = &'a StashItem>) {
         self.postings.clear();
         self.docs.clear();
@@ -45,7 +40,6 @@ impl SearchIndex {
         }
     }
 
-    /// Indexes `item`, replacing whatever was indexed for its id before.
     pub fn upsert(&mut self, item: &StashItem) {
         self.remove(&item.item_id);
         let mut terms = tokenize(&indexed_text(item));
@@ -67,7 +61,6 @@ impl SearchIndex {
         );
     }
 
-    /// Drops `item_id` from the index; a no-op if it isn't there.
     pub fn remove(&mut self, item_id: &ItemId) {
         let Some(doc) = self.docs.remove(item_id) else {
             return;
@@ -90,7 +83,6 @@ impl SearchIndex {
         self.docs.is_empty()
     }
 
-    /// Evaluates `query` into display-ordered groups of item ids.
     pub fn query(&self, query: &Query) -> Vec<Group> {
         let mut terms = tokenize(&query.text);
         terms.sort_unstable();
@@ -116,8 +108,7 @@ impl SearchIndex {
             SortOrder::Relevance if terms.is_empty() => SortOrder::CreatedDesc,
             sort => sort,
         };
-        // Raw HLCs, not the unpacked ms, so ties only happen on the same
-        // clock tick; the id breaks any that remain, keeping order stable.
+        // Sort on raw HLCs, then id, for a stable total order.
         match sort {
             SortOrder::CreatedDesc => hits.sort_by_key(|(id, d, _)| Reverse((d.created_at, *id))),
             SortOrder::CreatedAsc => hits.sort_by_key(|(id, d, _)| (d.created_at, *id)),
@@ -150,9 +141,8 @@ impl SearchIndex {
         }
     }
 
-    /// `None` when there are no terms (nothing to filter by). Otherwise the
-    /// items matching *every* term, each scored 2 per exact term hit and 1
-    /// per prefix-only hit.
+    /// `None` without terms. Otherwise items matching every term, scored
+    /// 2 per exact hit and 1 per prefix-only hit.
     fn text_scores(&self, terms: &[String]) -> Option<HashMap<ItemId, u32>> {
         let (first, rest) = terms.split_first()?;
         let mut scores = self.term_scores(first);
@@ -189,7 +179,6 @@ impl SearchIndex {
     }
 }
 
-/// Splits already-sorted `hits` into groups, in `order`, skipping empty ones.
 fn bucket<const N: usize>(
     hits: &[(ItemId, &Doc, u32)],
     order: [GroupKey; N],
@@ -206,9 +195,7 @@ fn bucket<const N: usize>(
     groups
 }
 
-/// The searchable text of an item: a note's or link's own text, or an
-/// attachment's file name and MIME type. Attachment *contents* (PDF text,
-/// ...) aren't indexed — the blob may not even be on this device yet.
+/// Attachment contents aren't indexed; the blob may not be on this device yet.
 fn indexed_text(item: &StashItem) -> String {
     match &item.attachment {
         Some(attachment) => format!("{} {}", item.content_type, attachment.mime_type),
@@ -277,7 +264,6 @@ mod tests {
         }
     }
 
-    /// The ids of a single-group (or empty) result, flattened.
     fn ids(groups: &[Group]) -> Vec<u8> {
         groups.iter().flat_map(|g| g.items.iter().map(|id| id[0])).collect()
     }
@@ -318,7 +304,6 @@ mod tests {
             ..query("rust")
         };
         assert_eq!(ids(&index.query(&q)), [2, 1]);
-        // Newest first without relevance.
         assert_eq!(ids(&index.query(&query("rust"))), [1, 2]);
     }
 
@@ -401,7 +386,6 @@ mod tests {
         index.remove(&[1; 16]);
         assert!(ids(&index.query(&query("different"))).is_empty());
         assert_eq!(index.len(), 4);
-        // No orphaned postings left behind.
         assert!(!index.postings.contains_key("different"));
         index.remove(&[1; 16]);
     }

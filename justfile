@@ -1,6 +1,4 @@
-# Task runner for stash. Install via: cargo install just  (or your distro's package)
-#
-# First time on a fresh clone: `just setup`, then `just run`.
+# First time: `just setup`, then `just run`.
 
 frb_version := "2.13.0"
 
@@ -30,16 +28,13 @@ _check-tools:
     fi
     exit $missing
 
-# Bindings come from bridge/src/api.rs; StashEvent's freezed class from
-# build_runner (see app/lib/src/rust/README.md).
 # Regenerate the Dart <-> Rust FFI bindings
 codegen:
     cd app && flutter pub get
     flutter_rust_bridge_codegen generate
     cd app && dart run build_runner build --delete-conflicting-outputs
 
-# Generated bindings are gitignored: create them if missing, refresh them if
-# bridge/src/api.rs changed since they were last generated.
+# Bindings are gitignored: generate if missing or older than bridge/src/api.rs
 _ensure-codegen:
     #!/usr/bin/env sh
     if [ ! -f bridge/src/frb_generated.rs ] || [ ! -f app/lib/src/rust/api.dart ] \
@@ -82,7 +77,6 @@ run: _ensure-codegen
 run-server:
     cargo run -p stash-server
 
-# See app/tool/icons/README.md.
 # Regenerate Windows/Linux/Android app icons from app/assets/favicon.svg
 gen-icons:
     cd app/tool/icons && npm ci && npm run generate

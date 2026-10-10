@@ -1,8 +1,4 @@
-//! Seal/open a `LogEntry` into/out of a `WireEnvelope` — the actual
-//! encryption + signing that `stash-transport`'s mailbox client only ever
-//! sees as opaque bytes (technical.md section 2). This is what turns "push
-//! some bytes to a mailbox" into "send this device an authenticated,
-//! encrypted item mutation."
+//! Seal/open a `LogEntry` into a signed, encrypted `WireEnvelope`.
 
 use stash_crypto::{aead_open, aead_seal, random_nonce, verify_signature, CryptoError, DeviceIdentity};
 use stash_schema::{wire, LogEntry, MailboxToken, WireEnvelope};
@@ -11,16 +7,10 @@ use crate::rotation::{EpochState, MembershipSet};
 
 #[derive(Debug)]
 pub enum EnvelopeError {
-    /// `signature` didn't verify against the claimed sender's key.
     BadSignature,
-    /// `sender_id` isn't a currently-active member, so there's no key to
-    /// verify the signature against in the first place.
     UnknownSender,
-    /// AEAD open/seal failed — wrong epoch key, or a tampered envelope.
+    /// Wrong epoch key or tampered envelope.
     Crypto(CryptoError),
-    /// The decrypted plaintext didn't decode as a `LogEntry` (or the
-    /// `LogEntry` itself failed to encode — practically never, but a real
-    /// possible outcome of a malformed/adversarial frame).
     Malformed,
 }
 
@@ -43,9 +33,6 @@ impl std::fmt::Display for EnvelopeError {
 
 impl std::error::Error for EnvelopeError {}
 
-/// Encrypts `entry` under `epoch`'s content key and signs the result —
-/// ready to hand to `stash_transport::MailboxClient::push` at
-/// `epoch.mailbox_token(&recipient_device_id)`.
 pub fn seal_log_entry(
     identity: &DeviceIdentity,
     epoch: &EpochState,
@@ -68,11 +55,7 @@ pub fn seal_log_entry(
     Ok(envelope)
 }
 
-/// Verifies `envelope`'s signature (against `membership`'s record of
-/// `sender_id`) and decrypts it under `epoch`'s content key. `epoch` must be
-/// the same epoch the sealer used — a different (e.g. stale, or post-
-/// rotation) `EpochState` fails as an AEAD/`Crypto` error, not a silent
-/// wrong answer.
+/// `epoch` must match the sealer's epoch, otherwise this fails with `Crypto`.
 pub fn open_log_entry(
     epoch: &EpochState,
     membership: &MembershipSet,
@@ -141,8 +124,7 @@ mod tests {
 
         *envelope.ciphertext.last_mut().unwrap() ^= 0xFF;
 
-        // The signature covers the ciphertext bytes, so tampering with them
-        // is caught by signature verification before AEAD is ever consulted.
+        // The signature covers the ciphertext, so this fails before AEAD.
         assert!(matches!(
             open_log_entry(&epoch, &membership, &envelope),
             Err(EnvelopeError::BadSignature)
@@ -159,9 +141,6 @@ mod tests {
         };
         let envelope = seal_log_entry(&sender, &epoch_1, [0u8; 32], &sample_entry()).unwrap();
 
-        // A device that only has epoch 2's secret (e.g. after a rotation it
-        // wasn't excluded from, but this is a stale envelope from before it)
-        // cannot decrypt it — the AEAD tag simply won't verify.
         let epoch_2 = EpochState {
             epoch: 2,
             secret: [8u8; 32],
@@ -175,7 +154,6 @@ mod tests {
     #[test]
     fn unknown_sender_is_rejected() {
         let sender = DeviceIdentity::generate();
-        // membership doesn't include `sender` at all.
         let membership = MembershipSet::new();
         let epoch = EpochState {
             epoch: 1,

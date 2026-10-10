@@ -9,9 +9,7 @@ import 'package:provider/provider.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 
-/// Read-only facts about this install plus a few maintenance actions —
-/// what to look at (and paste into an issue) when something misbehaves.
-/// The relay passphrase and key material are never shown.
+/// Never shows the relay passphrase or key material.
 class DebugBody extends StatefulWidget {
   const DebugBody({super.key});
 
@@ -28,8 +26,6 @@ class _DebugBodyState extends State<DebugBody> {
   void initState() {
     super.initState();
     final service = context.read<StashService>();
-    // Each lookup is independent and best-effort: a failing one shows "…"
-    // rather than taking the whole screen down.
     PackageInfo.fromPlatform().then((info) {
       if (mounted) setState(() => _version = '${info.version}+${info.buildNumber}');
     }, onError: (_) {});

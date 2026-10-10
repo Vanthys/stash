@@ -24,9 +24,6 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  /// Search lives behind an app-bar icon (or Ctrl/Cmd+F) and takes over the
-  /// title while open. Closing it clears the filters too, so a closed bar
-  /// never hides items.
   bool _searching = false;
   final _searchFocus = FocusNode();
 
@@ -173,9 +170,6 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-/// A persistent, non-dismissable notice above the item grid for states where
-/// sync can't work (no relay, relay rejecting this device) — these used to
-/// fail silently, which made "nothing syncs" look like a mystery.
 class _StatusBanner extends StatelessWidget {
   final IconData icon;
   final String text;
@@ -219,11 +213,6 @@ class _StatusBanner extends StatelessWidget {
   }
 }
 
-/// Wraps `child` with drag-and-drop file upload on desktop — dropping one or
-/// more files anywhere on the grid adds each as a file item, the same way
-/// the compose sheet's file picker does. A no-op passthrough on platforms
-/// `desktop_drop` doesn't support (dropping a file onto a window isn't a
-/// touchscreen concept, and this app doesn't target web).
 class _HomeDropTarget extends StatefulWidget {
   final Widget child;
 
@@ -339,7 +328,7 @@ class _ItemGrid extends StatelessWidget {
     }
     final headerStyle = Theme.of(context).textTheme.titleSmall;
     return CustomScrollView(
-      // Always scrollable so pull-to-refresh works even with few items.
+      // So pull-to-refresh works with few items.
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
         for (final group in groups) ...[
@@ -357,10 +346,7 @@ class _ItemGrid extends StatelessWidget {
             sliver: SliverGrid.builder(
               gridDelegate: _gridDelegate,
               itemCount: group.items.length,
-              // Keyed by id (not index) — items get reordered (new/edited
-              // ones jump to the front, and every query change reshuffles),
-              // and each card carries its own fetched-thumbnail state that
-              // must not get reused across a reorder.
+              // Keyed by id: cards hold thumbnail state that must not move to another item on reorder.
               itemBuilder: (context, index) =>
                   ItemCard(key: ValueKey(base64Encode(group.items[index].id)), item: group.items[index]),
             ),
@@ -371,7 +357,6 @@ class _ItemGrid extends StatelessWidget {
   }
 }
 
-/// A centered message that still supports pull-to-refresh.
 class _EmptyState extends StatelessWidget {
   final Widget child;
 

@@ -1,17 +1,7 @@
-//! Client for the blind mailbox relay's HTTP surface (technical.md section 7:
-//! `BLOB_PUT`/`GET`/`ACK`, `LOG_PUSH`/`PULL`). Works over plain HTTP or TLS —
-//! `reqwest`'s `rustls-tls-webpki-roots` feature is enabled (see
-//! `Cargo.toml`) so an `https://` `base_url` (the expected case: the relay
-//! sits behind a reverse proxy terminating TLS) actually works, not just
-//! parses. Deliberately *not* `reqwest`'s plain `rustls` feature (pulls in
-//! `rustls-platform-verifier`, which needs a Kotlin component + JNI init call
-//! wired up on Android before any request can succeed) nor `default-tls`
-//! (same, as of reqwest 0.13) — `webpki-roots` bundles a static Mozilla root
-//! store at compile time instead, so it works identically on every target
-//! this crate builds for (including the Flutter app's Android/iOS builds)
-//! with zero OS-specific setup. The relay only ever sees opaque bytes here;
-//! encrypting/decrypting them is the caller's job (`stash-crypto` +
-//! `stash-crdt`/`stash-engine`), not this client's.
+//! HTTP client for the blind mailbox relay (technical.md section 7).
+//!
+//! TLS uses `rustls-tls-webpki-roots`. The plain `rustls` and `default-tls`
+//! features need JNI setup on Android before any request can succeed.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -22,54 +12,27 @@ use futures_util::StreamExt;
 
 use stash_schema::{framing, hex, MailboxToken};
 
-/// Chunk size for progress-reporting uploads — small enough that progress
-/// callbacks land often enough to feel live on a slow connection, large
-/// enough not to dominate overhead on a fast one.
 const PROGRESS_CHUNK_BYTES: usize = 64 * 1024;
 
-/// How long a blob transfer can go with *zero* bytes moving before it's
-/// treated as dead rather than just slow. There's no per-request timeout on
-/// these calls otherwise (see `MailboxClient::new`'s doc comment) precisely
-/// so a large, slow-but-still-moving transfer isn't cut off — this catches
-/// the other failure mode: a connection that stops moving any bytes at all
-/// and never errors out on its own (a dead peer with no TCP reset, or the
-/// OS suspending the app's network I/O while backgrounded) would otherwise
-/// hang the calling `.await` forever with no way to retry.
+/// How long a blob transfer may move zero bytes before failing. There is no
+/// whole-request timeout, so this is what stops a dead connection hanging forever.
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub enum TransportError {
     Http(reqwest::Error),
-    /// The relay responded with a non-success status we don't otherwise
-    /// special-case (e.g. a 500).
+    /// Non-success HTTP status.
     Server(u16),
-    /// A response body couldn't be parsed into the shape we expected
-    /// (wrong-length blob id, malformed frame encoding).
     Malformed,
-    /// A blob transfer went `STALL_TIMEOUT` with no bytes moving at all —
-    /// distinct from a slow-but-progressing one, which this never fires
-    /// for. See `STALL_TIMEOUT`'s doc comment for why this exists.
     Stalled,
-    /// This `MailboxClient` was built `disabled` (a device set up for
-    /// purely local use, with no relay chosen — see docs/roadmap.md's
-    /// "Relay choice" item) — every method fails immediately with this
-    /// rather than attempting network I/O against an absent URL. Callers
-    /// throughout `stash-engine`/`stash-bridge` already treat sync failures
-    /// as best-effort (logged and swallowed, or surfaced as a plain error
-    /// message), so this needs no special-casing at any call site — a
-    /// disabled client just always "fails" the same way an unreachable one
-    /// would, immediately and without a network round-trip.
+    /// Returned by every method of a `disabled` client.
     NoRelayConfigured,
 }
 
 impl std::fmt::Display for TransportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            // `reqwest::Error`'s own `Display` only prints its outermost
-            // message (e.g. "error sending request for url (...)") and
-            // drops the actual cause (DNS failure, TLS handshake error,
-            // connection refused, ...), which lives in the `source()` chain
-            // instead — walk it so that reason isn't silently lost.
+            // reqwest's Display omits the underlying cause, so walk the source chain.
             TransportError::Http(e) => {
                 write!(f, "HTTP error: {e}")?;
                 let mut source = std::error::Error::source(e as &dyn std::error::Error);
@@ -107,18 +70,12 @@ impl From<reqwest::Error> for TransportError {
     }
 }
 
-/// Cheap to clone — `reqwest::Client` is internally `Arc`-based, so sharing
-/// one `MailboxClient` across tasks (e.g. a background sync loop alongside
-/// on-demand broadcasts) doesn't duplicate any connection pool.
+/// Cheap to clone; clones share one connection pool.
 #[derive(Clone)]
 pub struct MailboxClient {
-    /// `None` for a device set up with no relay at all (purely local use —
-    /// see `disabled`). Every method that would otherwise build a URL from
-    /// this bails out via `base_url_or_disabled` instead.
+    /// `None` when no relay is configured.
     base_url: Option<String>,
     http: reqwest::Client,
-    /// `Some` for a private relay — sent as `Authorization: Bearer
-    /// <hex>` on every request. See `with_auth`.
     auth_token: Option<[u8; 32]>,
 }
 
@@ -127,43 +84,23 @@ impl MailboxClient {
         Self::with_auth(base_url, None)
     }
 
-    /// Same as `new`, but every request carries `Authorization: Bearer
-    /// <hex(auth_token)>` — for a relay whose operator configured
-    /// `STASH_RELAY_ACCESS_TOKENS` (see `stash-server`). `auth_token` is
-    /// typically `stash_crypto::derive_relay_token(passphrase)`'s output,
-    /// computed once by the caller and passed in already-derived — this
-    /// client has no opinion on where it came from, only that it's sent.
-    /// `None` behaves exactly like `new` (no header sent — today's open,
-    /// public-relay behavior).
+    /// Sends `auth_token` as a hex bearer token, for a private relay.
     pub fn with_auth(base_url: impl Into<String>, auth_token: Option<[u8; 32]>) -> Self {
         Self::build(Some(base_url.into()), auth_token)
     }
 
-    /// A client for a device with no relay configured at all — every
-    /// method fails immediately with `TransportError::NoRelayConfigured`,
-    /// no network attempted. For purely local, single-device use, or a
-    /// group that hasn't (yet) chosen a relay — see docs/roadmap.md's
-    /// "Relay choice" item. Still cheap to construct/clone like any other
-    /// `MailboxClient`, so callers never need to special-case "do I even
-    /// have a client" — they always have one, it's just inert.
+    /// Every method fails with `NoRelayConfigured` without touching the network.
     pub fn disabled() -> Self {
         Self::build(None, None)
     }
 
     fn build(base_url: Option<String>, auth_token: Option<[u8; 32]>) -> Self {
-        // Every endpoint is built as `format!("{base_url}/...")`, so a
-        // trailing slash (easy to paste in) would yield `//mailbox/...`,
-        // which matches no relay route and fails every call with a 404.
+        // A trailing slash would produce `//mailbox/...` and 404.
         let base_url = base_url.map(|u| u.trim().trim_end_matches('/').to_string());
         Self {
             base_url,
             http: reqwest::Client::builder()
-                // Bounds only the connect/TLS-handshake phase, not a whole
-                // request's duration — a relay that's genuinely unreachable
-                // (wrong URL, DNS/network dead) fails fast instead of
-                // hanging forever with no feedback, but a large, slow-but-
-                // still-progressing upload/download over a bad connection
-                // isn't artificially cut off partway through.
+                // No whole-request timeout so slow large transfers aren't cut off.
                 .connect_timeout(Duration::from_secs(15))
                 .build()
                 .expect("reqwest client builder with only a connect timeout never fails"),
@@ -171,18 +108,10 @@ impl MailboxClient {
         }
     }
 
-    /// `Ok(&base_url)` normally; `Err(NoRelayConfigured)` for a `disabled`
-    /// client — every method below starts with this instead of touching
-    /// `self.base_url` directly, so there's exactly one place a "no relay"
-    /// device can slip through and accidentally attempt real network I/O.
     fn base_url_or_disabled(&self) -> Result<&str, TransportError> {
         self.base_url.as_deref().ok_or(TransportError::NoRelayConfigured)
     }
 
-    /// Attaches `Authorization: Bearer <hex(auth_token)>` if this client was
-    /// built `with_auth`; a plain pass-through otherwise. Every request
-    /// builder below routes through this instead of calling `.send()`
-    /// directly, so there's exactly one place that can forget it.
     fn authorize(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match &self.auth_token {
             Some(token) => builder.bearer_auth(hex::encode(token)),
@@ -190,19 +119,13 @@ impl MailboxClient {
         }
     }
 
-    /// `BLOB_PUT`: uploads an encrypted attachment, returning its content
-    /// address (`BLAKE3(ciphertext)`, same as `stash_storage::BlobStore::put`).
+    /// `BLOB_PUT`. Returns `BLAKE3(ciphertext)`.
     pub async fn put_blob(&self, ciphertext: Vec<u8>) -> Result<[u8; 32], TransportError> {
         self.put_blob_with_progress(ciphertext, |_sent, _total| {}).await
     }
 
-    /// Same as `put_blob`, but calls `on_progress(bytes_sent, total_bytes)`
-    /// as each chunk is handed off to the connection — the only visibility
-    /// a caller otherwise has into a large upload is "it's still not done".
-    /// `bytes_sent` counts what's left this client, not what the relay has
-    /// actually received/acked; good enough for a progress bar, not a
-    /// delivery guarantee (the relay's final response status is still
-    /// what determines success/failure).
+    /// `on_progress(bytes_sent, total_bytes)` counts bytes handed to the
+    /// connection, not bytes the relay has received.
     pub async fn put_blob_with_progress(
         &self,
         ciphertext: Vec<u8>,
@@ -211,14 +134,7 @@ impl MailboxClient {
         let base_url = self.base_url_or_disabled()?;
         let total = ciphertext.len() as u64;
         let sent = Arc::new(AtomicU64::new(0));
-        // Ticks every time a chunk actually goes out — `stall_watchdog`
-        // races this against the request below so a connection that stops
-        // moving bytes entirely (rather than erroring out on its own) still
-        // eventually fails instead of hanging the caller forever. Note this
-        // keeps counting during the final "all bytes sent, waiting on the
-        // relay's response" moment too, not just the send phase — fine in
-        // practice (writing a blob to disk is fast), just not a perfectly
-        // pure "upload" stall signal.
+        // Updated per chunk sent. The watchdog also covers the wait for the response.
         let last_activity = Arc::new(StdMutex::new(Instant::now()));
         let watchdog_activity = last_activity.clone();
         let chunks: Vec<Result<Bytes, std::io::Error>> = ciphertext
@@ -250,17 +166,12 @@ impl MailboxClient {
             .map_err(|_| TransportError::Malformed)
     }
 
-    /// `BLOB_GET`. `Ok(None)` means not found — never uploaded, already
-    /// ACKed, or TTL-expired; all indistinguishable to a client by design.
+    /// `BLOB_GET`. `Ok(None)` if never uploaded, already acked, or expired.
     pub async fn get_blob(&self, blob_id: &[u8; 32]) -> Result<Option<Vec<u8>>, TransportError> {
         self.get_blob_with_progress(blob_id, |_received, _total| {}).await
     }
 
-    /// Same as `get_blob`, but calls `on_progress(bytes_received, total_bytes)`
-    /// as each chunk of the response arrives. `total_bytes` is `0` if the
-    /// relay didn't send a `Content-Length` (shouldn't happen against
-    /// `stash-server`, but a caller's progress UI should treat `0` as
-    /// "unknown" rather than "already done").
+    /// `on_progress(bytes_received, total_bytes)`. `total_bytes` is 0 if unknown.
     pub async fn get_blob_with_progress(
         &self,
         blob_id: &[u8; 32],
@@ -278,9 +189,7 @@ impl MailboxClient {
         let mut received = 0u64;
         let mut buf = Vec::with_capacity(total as usize);
         let mut stream = resp.bytes_stream();
-        // Each iteration re-arms its own timeout, so this only fires on a
-        // genuine stall (no chunk at all for `STALL_TIMEOUT`) — a slow but
-        // steady trickle of chunks keeps resetting it indefinitely.
+        // Per-chunk timeout, so only a full stall fails.
         while let Some(chunk) = tokio::time::timeout(STALL_TIMEOUT, stream.next())
             .await
             .map_err(|_| TransportError::Stalled)?
@@ -293,8 +202,7 @@ impl MailboxClient {
         Ok(Some(buf))
     }
 
-    /// `BLOB_ACK`: confirms delivery, letting the relay purge the payload
-    /// immediately instead of waiting for TTL expiry.
+    /// `BLOB_ACK`: lets the relay purge the blob before its TTL.
     pub async fn ack_blob(&self, blob_id: &[u8; 32]) -> Result<(), TransportError> {
         let url = format!("{}/blob/{}/ack", self.base_url_or_disabled()?, hex::encode(blob_id));
         let resp = self.authorize(self.http.post(url)).send().await?;
@@ -304,8 +212,7 @@ impl MailboxClient {
         Ok(())
     }
 
-    /// `LOG_PUSH`: enqueues one opaque payload (in the real protocol, a
-    /// serialized+encrypted `WireEnvelope`) into `token`'s mailbox.
+    /// `LOG_PUSH`.
     pub async fn push(&self, token: &MailboxToken, payload: Vec<u8>) -> Result<(), TransportError> {
         let url = format!("{}/mailbox/{}", self.base_url_or_disabled()?, hex::encode(token));
         let resp = self.authorize(self.http.post(url)).body(payload).send().await?;
@@ -315,9 +222,7 @@ impl MailboxClient {
         Ok(())
     }
 
-    /// `LOG_PULL`: drains everything currently queued for `token`, oldest
-    /// first. Draining is destructive server-side — there's no separate ack
-    /// step for mailbox messages (unlike blobs).
+    /// `LOG_PULL`: drains the mailbox, oldest first. Destructive, no ack step.
     pub async fn pull(&self, token: &MailboxToken) -> Result<Vec<Vec<u8>>, TransportError> {
         let url = format!("{}/mailbox/{}", self.base_url_or_disabled()?, hex::encode(token));
         let resp = self.authorize(self.http.get(url)).send().await?;
@@ -329,11 +234,7 @@ impl MailboxClient {
     }
 }
 
-/// Resolves once `last_activity` hasn't been touched for `STALL_TIMEOUT` —
-/// meant to be raced via `tokio::select!` against an actual transfer
-/// (`put_blob_with_progress`'s upload has no other point to interrupt, unlike
-/// the download side's chunk-by-chunk loop, which times out directly
-/// instead). Never resolves on its own while the transfer keeps moving.
+/// Resolves once `last_activity` is older than `STALL_TIMEOUT`.
 async fn stall_watchdog(last_activity: Arc<StdMutex<Instant>>) {
     loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -347,9 +248,7 @@ async fn stall_watchdog(last_activity: Arc<StdMutex<Instant>>) {
 mod tests {
     use super::*;
 
-    /// Spins up a *real* `stash-server` router on a real loopback socket —
-    /// no mocking — and returns its base URL. The tempdir must outlive the
-    /// server, hence it's returned alongside.
+    /// The returned tempdir must outlive the server.
     async fn spawn_test_relay() -> (String, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let state = stash_server::AppState::open(dir.path()).unwrap();
@@ -362,12 +261,6 @@ mod tests {
         (format!("http://{addr}"), dir)
     }
 
-    /// Same as `spawn_test_relay`, but only `accepted` authenticates. Uses a
-    /// raw byte token rather than `stash_crypto::derive_relay_token` — this
-    /// module only needs to prove `with_auth` sends *some* correctly-shaped
-    /// `Authorization` header, not re-derive a real passphrase (that
-    /// end-to-end proof lives in `bridge/src/api_tests.rs`, the one place
-    /// that pays the real KDF's cost).
     async fn spawn_test_relay_private(accepted: [u8; 32]) -> (String, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let state = stash_server::AppState::open_private(dir.path(), Some(std::collections::HashSet::from([accepted]))).unwrap();
@@ -395,17 +288,12 @@ mod tests {
         );
     }
 
-    /// Axum caps request bodies at 2MB by default for any `Bytes`-extracting
-    /// handler — `stash-server`'s `build_router` disables that explicitly
-    /// (see its doc comment) since attachments are exactly what this relay
-    /// exists to hold. Proves a body bigger than that default actually
-    /// round-trips instead of getting silently rejected partway through.
     #[tokio::test]
     async fn a_blob_bigger_than_axums_default_body_limit_still_roundtrips() {
         let (base_url, _dir) = spawn_test_relay().await;
         let client = MailboxClient::new(base_url);
 
-        let big = vec![42u8; 3 * 1024 * 1024]; // 3MB, past the 2MB default
+        let big = vec![42u8; 3 * 1024 * 1024]; // Axum's default limit is 2MB.
         let blob_id = client.put_blob(big.clone()).await.unwrap();
         assert_eq!(client.get_blob(&blob_id).await.unwrap().unwrap(), big);
     }
@@ -457,8 +345,6 @@ mod tests {
     async fn progress_callbacks_reach_the_full_size_on_both_ends() {
         let (base_url, _dir) = spawn_test_relay().await;
         let client = MailboxClient::new(base_url);
-        // Bigger than one progress chunk so there's more than a single
-        // callback to observe.
         let payload = vec![7u8; PROGRESS_CHUNK_BYTES * 3 + 100];
         let total = payload.len() as u64;
 
@@ -496,7 +382,7 @@ mod tests {
     #[tokio::test]
     async fn plain_new_sends_no_authorization_header_and_a_private_relay_rejects_it() {
         let (base_url, _dir) = spawn_test_relay_private([1u8; 32]).await;
-        let client = MailboxClient::new(base_url); // no auth configured
+        let client = MailboxClient::new(base_url);
 
         let result = client.push(&[7u8; 32], b"hello".to_vec()).await;
         assert!(matches!(result, Err(TransportError::Server(401))));
@@ -520,9 +406,6 @@ mod tests {
         assert!(matches!(result, Err(TransportError::Server(401))));
     }
 
-    /// `with_auth(_, None)` must behave exactly like `new` — every other
-    /// test above already proves `new` works against a public relay; this
-    /// pins down that the two constructors aren't secretly different.
     #[tokio::test]
     async fn with_auth_none_behaves_like_new_against_a_public_relay() {
         let (base_url, _dir) = spawn_test_relay().await;
@@ -532,10 +415,6 @@ mod tests {
         assert_eq!(client.pull(&[7u8; 32]).await.unwrap(), vec![b"hello".to_vec()]);
     }
 
-    /// `disabled` must fail every method immediately with
-    /// `NoRelayConfigured` — no network attempt at all (nothing is bound
-    /// or spawned in this test, so there's nothing for a real request to
-    /// even reach; a hang here would mean it tried anyway).
     #[tokio::test]
     async fn disabled_fails_every_method_with_no_relay_configured() {
         let client = MailboxClient::disabled();

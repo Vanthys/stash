@@ -3,8 +3,6 @@ import 'package:flutter/services.dart';
 
 import '../../core/services/app_log.dart';
 
-/// The in-memory app log, newest first. Nothing here leaves the device unless
-/// the user copies it.
 class LogsBody extends StatelessWidget {
   const LogsBody({super.key});
 

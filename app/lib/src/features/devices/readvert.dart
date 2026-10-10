@@ -1,9 +1,5 @@
-// A button that readvertises (re-broadcasts) all stored items — the manual
-// fix for a device that joins the group *after* items already existed (the
-// relay's mailbox is a short-lived ring buffer, not a durable backlog; see
-// `StashHandle::resync_all`'s doc comment on the Rust side for the full
-// story). Surfaced from the devices page since it's naturally something you
-// reach for right after inviting someone new.
+// Re-broadcasts all items for devices that joined after they were sent.
+// The relay mailbox is a short-lived ring buffer, not a backlog.
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 

@@ -1,8 +1,4 @@
-// Full-screen camera scanner for pairing codes (see `PairEnvelope`) — pops
-// with the raw scanned text once it parses as one. Only
-// ever pushed from behind `_cameraScanAvailable` in pairing_page.dart
-// (Android/iOS/macOS), so `mobile_scanner`'s platform channel is never
-// touched on Linux/Windows, where paste stays the only path.
+// Only push this on platforms `mobile_scanner` supports; see `_cameraScanAvailable`.
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
@@ -18,8 +14,7 @@ class QrScannerPage extends StatefulWidget {
 class _QrScannerPageState extends State<QrScannerPage> {
   final _controller = MobileScannerController();
 
-  // Guards against a burst of `onDetect` calls for the same frame trying to
-  // pop more than once.
+  // `onDetect` can fire several times before the pop completes.
   bool _handled = false;
   String? _decodeError;
 
@@ -38,8 +33,6 @@ class _QrScannerPageState extends State<QrScannerPage> {
       _handled = true;
       Navigator.of(context).pop(raw);
     } else {
-      // Not a pairing QR (or a stray/unrelated one) — keep scanning rather
-      // than bailing out on the first bad frame.
       if (mounted) setState(() => _decodeError = "That QR code doesn't look like a pairing code. Please try again.");
     }
   }

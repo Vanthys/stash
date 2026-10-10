@@ -1,15 +1,5 @@
-// Markdown rendering for text notes, shared by the item viewer and the
-// grid card's preview — plus TeX math: `$…$` / `\(…\)` inline, `$$…$$` /
-// `\[…\]` as display math (a block of its own when it stands on its own
-// line(s), inline in display style otherwise). Rendered natively by
-// flutter_math_fork, so it reflows with the text and needs no WebView.
-//
-// Notes are stored as plain `text/plain` and anything can be pasted in, so
-// the `$` rules are deliberately strict (Pandoc's): an opening `$` must be
-// followed by a non-space, a closing `$` preceded by one and not followed
-// by a digit — "$5 and $10" stays text. `\$` is a literal dollar. And
-// whatever does match but isn't valid TeX falls back to its original
-// source text, so a false positive costs nothing.
+// Markdown with TeX math. `$` follows Pandoc's strict rules so "$5 and $10"
+// stays text; invalid TeX falls back to its source.
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
@@ -22,10 +12,7 @@ const _blockTag = 'math-block';
 class NoteMarkdown extends StatelessWidget {
   final String data;
 
-  /// Card-sized preview: smaller type, no selection, no tappable links (a
-  /// tap anywhere belongs to the card), and images shown as their alt text
-  /// instead of being fetched — the grid shouldn't make network requests
-  /// on its own (same reasoning as link previews being opt-in).
+  /// Card preview: no selection or links, and images aren't fetched so the grid makes no network requests.
   final bool compact;
 
   const NoteMarkdown({super.key, required this.data, this.compact = false});
@@ -54,8 +41,6 @@ class NoteMarkdown extends StatelessWidget {
     );
   }
 
-  /// Same as the card's previous plain-text preview (13 pt body), with
-  /// headings scaled down to stay proportionate at that size.
   static MarkdownStyleSheet _compactStyleSheet(ThemeData theme) {
     final base = MarkdownStyleSheet.fromTheme(theme);
     TextStyle? heading(TextStyle? style, double size) =>
@@ -94,16 +79,14 @@ class NoteMarkdown extends StatelessWidget {
   }
 }
 
-/// Inline math. `$$…$$` and `\[…\]` mid-paragraph render in display style
-/// but stay inline; on a line of their own `_MathBlockSyntax` takes them.
+/// `$$…$$` and `\[…\]` mid-paragraph render in display style but stay inline.
 class _MathInlineSyntax extends md.InlineSyntax {
   _MathInlineSyntax()
     : super(
         r'\$\$([^\n]+?)\$\$' // 1: $$…$$
         r'|\\\[([^\n]+?)\\\]' // 2: \[…\]
         r'|\\\(([^\n]+?)\\\)' // 3: \(…\)
-        // 4: $…$ — non-space right after the opener and right before the
-        // closer, no digit right after the closer, `\$` allowed inside.
+        // 4: $…$ with no space inside the delimiters and no digit after the closer.
         r'|\$(?![\s$])((?:\\.|[^\\\n$])*?[^\s\\$])\$(?!\d)',
       );
 
@@ -120,10 +103,7 @@ class _MathInlineSyntax extends md.InlineSyntax {
   }
 }
 
-/// Display math standing on its own line(s): `$$ … $$` or `\[ … \]`, either
-/// on one line or with the delimiters on lines of their own. Only taken
-/// when the closing delimiter actually exists — an unclosed `$$` stays an
-/// ordinary paragraph.
+/// Display math on its own line(s). An unclosed `$$` stays a paragraph.
 class _MathBlockSyntax extends md.BlockSyntax {
   static final _open = RegExp(r'^ {0,3}(\$\$|\\\[)(.*)$');
 
@@ -133,14 +113,12 @@ class _MathBlockSyntax extends md.BlockSyntax {
   @override
   bool canParse(md.BlockParser parser) => _lineCount(parser) != null;
 
-  /// How many lines, from the current one, the block spans — or `null` if
-  /// the current line doesn't open a closed math block.
+  /// Null if the current line doesn't open a closed math block.
   int? _lineCount(md.BlockParser parser) {
     final match = _open.firstMatch(parser.current.content);
     if (match == null) return null;
     final close = match[1] == r'$$' ? r'$$' : r'\]';
     final rest = match[2]!.trimRight();
-    // One-liner: the opener's own line also ends with the closer.
     if (rest.length > close.length && rest.endsWith(close)) {
       return rest.substring(0, rest.length - close.length).trim().isEmpty ? null : 1;
     }
@@ -172,7 +150,6 @@ Widget _math(String tex, {required bool display, required TextStyle? style, requ
     tex,
     mathStyle: display ? MathStyle.display : MathStyle.text,
     textStyle: style,
-    // Not valid TeX (or a false-positive match): show what was typed.
     onErrorFallback: (_) => Text(source, style: style),
   );
 }
@@ -185,9 +162,7 @@ class _InlineMathBuilder extends MarkdownElementBuilder {
     TextStyle? preferredStyle,
     TextStyle? parentStyle,
   ) {
-    // A `Text.rich` holding a `WidgetSpan` (rather than a bare widget) so
-    // flutter_markdown_plus merges it into the surrounding paragraph's
-    // text instead of breaking the line around it.
+    // A WidgetSpan keeps it in the paragraph instead of breaking the line.
     return Text.rich(
       WidgetSpan(
         alignment: PlaceholderAlignment.middle,
@@ -205,8 +180,6 @@ class _InlineMathBuilder extends MarkdownElementBuilder {
 class _BlockMathBuilder extends MarkdownElementBuilder {
   final TextStyle? style;
 
-  /// Wide equations scroll sideways in the viewer; the card preview
-  /// shrinks them to fit instead (it ignores touches anyway).
   final bool scrollable;
 
   _BlockMathBuilder({required this.style, required this.scrollable});
@@ -222,8 +195,6 @@ class _BlockMathBuilder extends MarkdownElementBuilder {
     TextStyle? parentStyle,
   ) {
     final math = _math(element.textContent, display: true, style: style, source: element.attributes['source']!);
-    // A little air above/below: display math's limits and fractions
-    // otherwise crowd the paragraphs around it.
     return Padding(
       padding: EdgeInsets.symmetric(vertical: scrollable ? 6 : 2),
       child: Center(

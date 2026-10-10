@@ -1,16 +1,6 @@
-//! stash-search: an in-memory search index over the active item set, plus
-//! the filtering, sorting and grouping a dashboard query needs.
-//!
-//! In memory on purpose: the item store is ciphertext-only by design (see
-//! `stash-storage`'s module doc), so a persisted plaintext index (SQLite
-//! FTS5, tantivy on disk, ...) would leak exactly what that store exists to
-//! protect. `Engine::open` already replays every item into RAM anyway, so
-//! rebuilding the index alongside that replay costs little at personal-stash
-//! scale.
-//!
-//! No I/O, crypto or async here — the engine owns keeping the index in step
-//! with its `ItemLog` (`upsert`/`remove` after every applied op); this crate
-//! only answers queries over whatever it has been told.
+//! In-memory search index over active items, plus dashboard filtering,
+//! sorting and grouping. Never persisted: a plaintext index on disk would leak
+//! what the ciphertext-only store protects.
 
 mod index;
 mod kind;

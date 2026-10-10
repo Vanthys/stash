@@ -13,8 +13,7 @@ Future<void> _pump(WidgetTester tester, String data, {bool compact = false}) {
   );
 }
 
-/// How many formulas were rendered (parse failures included — those show
-/// their fallback, see the invalid-TeX test).
+/// Includes formulas that failed to parse and show their fallback.
 int _formulas(WidgetTester tester) => find.byType(Math).evaluate().length;
 
 void main() {

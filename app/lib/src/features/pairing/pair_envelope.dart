@@ -1,21 +1,5 @@
-// The text that goes into a pairing QR code / copy-paste box. Wraps the raw
-// pairing bytes (`StashHandle.pairingRequestBytes`/`pairingAccept`) together
-// with the relay settings the other side needs, so two devices can't "pair"
-// onto different relays (or none) and then silently never sync:
-//
-//  - a *request* (new device -> existing device) carries the new device's
-//    relay URL — no passphrase — so the accepting side can warn up front
-//    that automatic delivery won't reach it, and a suggested display name
-//    for the new device (purely a convenience; the accepting side may edit
-//    it, and it's never part of the signed pairing bytes);
-//  - a *response* (existing device -> new device) carries the accepting
-//    device's relay URL *and* passphrase, so the new device can adopt them
-//    without anyone retyping. Only ever shown as a QR / paste text between
-//    the user's own devices; the copy delivered through the relay itself is
-//    still the bare response bytes, so the passphrase never transits it.
-//
-// Plain base64 (what older app versions show) still parses, as bytes with no
-// relay info attached.
+// Pairing bytes plus relay settings, as shown in a QR code or pasted.
+// Only responses carry the passphrase, and never through the relay itself.
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -38,9 +22,7 @@ class PairEnvelope {
     this.deviceName,
   });
 
-  /// `true` for an envelope produced by this format (as opposed to legacy
-  /// bare base64) — only then does a missing `relayUrl` actually mean
-  /// "the other device has no relay", rather than "unknown".
+  /// False for legacy bare base64, where a missing `relayUrl` means unknown, not none.
   bool get carriesRelayInfo => kind != null;
 
   String encode() {
@@ -48,7 +30,6 @@ class PairEnvelope {
     return Uri(scheme: _scheme, host: kind!.name, queryParameters: params).toString();
   }
 
-  /// `null` if `text` is neither an envelope nor plain base64.
   static PairEnvelope? tryParse(String text) {
     final trimmed = text.trim();
     if (trimmed.startsWith('$_scheme:')) {

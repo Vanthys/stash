@@ -5,13 +5,6 @@ import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/looks_like_url.dart';
 
-/// First-launch screen: optionally pick a relay — no default (see
-/// docs/roadmap.md's "Relay choice" item), and no *requirement* either,
-/// since a relay-less stash is a legitimate choice for purely local,
-/// single-device use — then either start a brand-new, single-device stash
-/// or start unpaired and join an existing one (`StashLifecycle.joining`,
-/// which the root swaps to the pairing flow; joining can also leave the
-/// relay blank and take it from the other device's response code).
 class OnboardingPage extends StatefulWidget {
   const OnboardingPage({super.key});
 
@@ -20,11 +13,7 @@ class OnboardingPage extends StatefulWidget {
 }
 
 class _OnboardingPageState extends State<OnboardingPage> {
-  // Development convenience only — see the "Development shortcut" section
-  // below. Not a silent default (docs/roadmap.md's "Relay choice" item is
-  // still honored: nothing is prefilled unless explicitly requested), just
-  // a faster way to point this build at a known test relay while working
-  // on the app itself.
+  // Dev-only test relay. Only prefilled on request; there is no default relay.
   static const _devDefaultRelayUrl = 'https://stash-relay.skumantz.dev';
 
   final _relayUrlController = TextEditingController();
@@ -35,8 +24,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
 
   void _useDevDefaultRelay() => setState(() => _relayUrlController.text = _devDefaultRelayUrl);
 
-  /// Blank is valid (means "no relay") — only a non-empty value that
-  /// doesn't parse as a URL blocks continuing.
+  /// Blank means no relay.
   bool get _relayUrlIsValid {
     final url = normalizeRelayUrl(_relayUrlController.text);
     return url == null || looksLikeUrl(url);

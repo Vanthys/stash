@@ -1,8 +1,4 @@
-// Sync-status indicator: "Uploading/Downloading NN%" while a transfer is
-// live (see `StashService.transferProgress`), otherwise "Local" / "Synced"
-// — see `ItemView.synced`'s doc comment for exactly what that does and
-// doesn't promise (a broadcast succeeded, not a delivery receipt from every
-// other device). Tapping it while `!synced` retries — see `onRetry`.
+// "Synced" means a broadcast succeeded, not that every device received it.
 import 'package:flutter/material.dart';
 
 import '../../core/services/stash_service.dart';

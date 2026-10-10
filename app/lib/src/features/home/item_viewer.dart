@@ -1,6 +1,3 @@
-// Full-screen view for a single item — one page that adapts its body and
-// actions to what `ItemView.kind` says the item is, rather than a different
-// route per kind.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -27,8 +24,7 @@ import 'note_markdown.dart';
 class ItemViewerPage extends StatefulWidget {
   final ItemView item;
 
-  /// Open straight into the note editor (the card's "Edit" action). Ignored
-  /// for anything that isn't a note.
+  /// Ignored for anything that isn't a note.
   final bool startEditing;
   const ItemViewerPage({super.key, required this.item, this.startEditing = false});
 
@@ -42,20 +38,16 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   Future<String?>? _filePath;
   VideoPlayerController? _videoController;
 
-  /// Non-null while the note editor is open.
   TextEditingController? _editController;
 
-  /// The note's text when editing started — compared against the live text
-  /// on save to notice an edit from another device that landed meanwhile.
+  /// Compared on save to detect a concurrent edit from another device.
   String _editBase = '';
   bool _saving = false;
 
   bool get _editing => _editController != null;
   bool get _dirty => _editing && _editController!.text != _editBase;
 
-  /// The live version of the item: `widget.item` is only the snapshot this
-  /// page was opened with, which goes stale on an edit (ours or a peer's).
-  /// Falls back to that snapshot once the item has been removed.
+  /// `widget.item` goes stale on edits; falls back to it once removed.
   ItemView get _item => context.read<StashService>().itemById(widget.item.id) ?? widget.item;
 
   bool get _removed => context.read<StashService>().itemById(widget.item.id) == null;
@@ -101,15 +93,13 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
 
   void _startEditing() {
     _editBase = _text;
-    // Rebuild on every keystroke so the Save button and the pop guard track
-    // whether there's anything unsaved.
     _editController = TextEditingController(text: _editBase)..addListener(() => setState(() {}));
   }
 
   void _stopEditing() {
     final controller = _editController;
     setState(() => _editController = null);
-    // After this frame, once the TextField holding it is gone.
+    // Disposed after the frame, once the TextField using it is gone.
     WidgetsBinding.instance.addPostFrameCallback((_) => controller?.dispose());
   }
 
@@ -139,9 +129,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
       _stopEditing();
       return;
     }
-    // Saving is last-write-wins on the whole note, so an edit from another
-    // device that arrived while this editor was open would be silently
-    // overwritten — ask first instead.
+    // Saving is last-write-wins on the whole note.
     if (!_removed &&
         _text != _editBase &&
         !await _confirm(
@@ -183,12 +171,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     }
   }
 
-  /// Mobile has no real concept of "a filesystem the user picks a spot in"
-  /// — the OS share sheet (send to Photos/Files/another app/AirDrop) is the
-  /// idiomatic save action there. Desktop does have that concept, and a
-  /// native "Save As" dialog is the more direct, predictable action — no
-  /// detour through "share" for what's really just "write this file
-  /// somewhere I choose".
+  // Mobile has no user-visible filesystem to save into; the share sheet is the save action there.
   bool get _useShareSheet => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
   Future<void> _save() async {
@@ -211,8 +194,6 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
         }
         return;
       }
-      // `null` back from `saveFile` just means the user cancelled the
-      // dialog — not a failure worth a snackbar.
       final saved = await FilePicker.saveFile(fileName: widget.item.contentType, bytes: bytes);
       if (saved != null && mounted) {
         final path = saved.toFilePath();
@@ -234,9 +215,6 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
 
   @override
   Widget build(BuildContext context) {
-    // `watch`, not `read` — this page needs to redraw live as
-    // `TransferProgress` events land (and as the item itself is edited or
-    // removed), not just once at open.
     final service = context.watch<StashService>();
     final item = _item;
     final removed = _removed;
@@ -381,9 +359,6 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
       case ItemKind.text:
         return SingleChildScrollView(
           padding: const EdgeInsets.all(16),
-          // Plain text with no Markdown syntax renders as an ordinary
-          // paragraph, same as `SelectableText` did — this only changes
-          // anything for notes that actually use Markdown (or math).
           child: NoteMarkdown(data: _text),
         );
       case ItemKind.link:
@@ -394,8 +369,6 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              // No fallback content needed here — the raw URL below already
-              // conveys the link regardless of preview success.
               if (uri != null) LinkPreviewCard(uri: uri, fallback: const SizedBox.shrink()),
               InkWell(
                 onTap: _openLink,
@@ -465,8 +438,6 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
             return PdfViewer.file(
               path,
               params: PdfViewerParams(
-                // Rendering failed (corrupt or unsupported file): say so and
-                // keep the Save action as the way out.
                 errorBannerBuilder: (context, error, stackTrace, documentRef) =>
                     Center(child: Text("Couldn't open this PDF: ${describeError(error)}")),
               ),

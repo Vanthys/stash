@@ -14,13 +14,7 @@ struct _MyApplication {
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
-// The app's window/taskbar icon, installed next to the binary at
-// "data/app_icon.png" (see `linux/CMakeLists.txt`'s install rule) — that's
-// where it ends up whether running via `flutter run` or a packaged install,
-// since both produce/use the same CMake-installed "bundle" directory.
-// Resolved via /proc/self/exe rather than a relative-to-cwd path, since the
-// working directory the binary is launched from isn't guaranteed to be its
-// own bundle directory.
+// Relative to the executable, not the working directory, which can be anywhere.
 static gchar* find_app_icon_path() {
   g_autoptr(GError) error = nullptr;
   g_autofree gchar* exe_path = g_file_read_link("/proc/self/exe", &error);

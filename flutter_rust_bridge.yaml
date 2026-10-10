@@ -1,5 +1,4 @@
-# Codegen config: Rust (bridge/) <-> Dart (app/lib/src/rust/) FFI bindings.
-# Run via `just codegen` (see justfile).
+# Run via `just codegen`.
 rust_input: crate::api
 rust_root: bridge/
 dart_output: app/lib/src/rust/

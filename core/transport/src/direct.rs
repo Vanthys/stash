@@ -1,26 +1,13 @@
-//! Direct peer-to-peer connection over plain TCP — the transport half of
-//! technical.md section 6's "LAN Direct Sync." Each device acts as both
-//! listener and dialer; this module only moves opaque, length-prefixed
-//! frames — it has no idea what a `WireEnvelope` is, same as `mailbox`
-//! doesn't parse mailbox payloads. `stash-engine::sync` seals/opens frames
-//! and drives the actual send/receive loop.
+//! LAN direct sync over plain TCP with length-prefixed opaque frames.
 //!
-//! No TLS/mTLS yet (plain TCP) — deferred the same way the mailbox path
-//! started on plain HTTP: `WireEnvelope`'s own AEAD + Ed25519 signature
-//! already give confidentiality and authenticity at the application layer,
-//! so this is missing defense-in-depth (traffic-analysis resistance,
-//! endpoint authentication at the transport layer) rather than missing
-//! security outright. mDNS discovery is a separate, not-yet-built piece —
-//! see the crate-level doc comment.
+//! No TLS yet. Frames are already encrypted and signed `WireEnvelope`s.
 
 use std::net::SocketAddr;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
 
-/// Sanity cap on a single frame — not a protocol limit, just a guard against
-/// a corrupt or hostile peer claiming an absurd length and forcing an
-/// unbounded allocation before we've even validated anything.
+/// Guards against a peer claiming a huge length to force a large allocation.
 const MAX_FRAME_LEN: u32 = 16 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -57,8 +44,6 @@ impl DirectListener {
         Ok(self.0.local_addr()?)
     }
 
-    /// Blocks until a peer connects. Callers typically loop this in a
-    /// background task, spawning a handler per connection.
     pub async fn accept(&self) -> Result<(DirectConnection, SocketAddr), DirectError> {
         let (stream, addr) = self.0.accept().await?;
         Ok((DirectConnection(stream), addr))
@@ -76,15 +61,13 @@ impl DirectConnection {
         Ok(self.0.peer_addr()?)
     }
 
-    /// Sends one opaque, length-prefixed frame.
     pub async fn send_frame(&mut self, bytes: &[u8]) -> Result<(), DirectError> {
         self.0.write_all(&(bytes.len() as u32).to_be_bytes()).await?;
         self.0.write_all(bytes).await?;
         Ok(())
     }
 
-    /// Reads one frame. `Ok(None)` means the peer closed the connection
-    /// cleanly at a frame boundary (not mid-frame, which is a real error).
+    /// `Ok(None)` means the peer closed cleanly at a frame boundary.
     pub async fn recv_frame(&mut self) -> Result<Option<Vec<u8>>, DirectError> {
         let mut len_bytes = [0u8; 4];
         match self.0.read_exact(&mut len_bytes).await {
@@ -149,8 +132,6 @@ mod tests {
     #[tokio::test]
     async fn oversized_length_prefix_is_rejected() {
         let (mut a, mut b) = connected_pair().await;
-        // Bypass send_frame to write a claimed length past MAX_FRAME_LEN
-        // directly — simulating a corrupt or hostile peer.
         a.0.write_all(&(MAX_FRAME_LEN + 1).to_be_bytes()).await.unwrap();
         assert!(matches!(b.recv_frame().await, Err(DirectError::FrameTooLarge(_))));
     }

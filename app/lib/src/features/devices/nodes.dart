@@ -1,7 +1,3 @@
-// The group's device list — every device currently able to decrypt this
-// stash's items. Lets you invite a new one (pairing) or remove one (which
-// rotates the group's epoch — see `StashHandle::member_remove`'s doc
-// comment on the Rust side).
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -14,8 +10,7 @@ import '../pairing/pairing_page.dart';
 import 'readvert.dart';
 
 class DevicesPage extends StatelessWidget {
-  /// True when shown as a pane inside the wide Settings layout, which
-  /// already provides the title.
+  /// Shown inside the wide Settings layout, which provides the title.
   final bool embedded;
 
   const DevicesPage({super.key, this.embedded = false});
@@ -73,8 +68,7 @@ class _DeviceTile extends StatelessWidget {
     );
   }
 
-  /// Sets this device's own, purely local label for `member` — never
-  /// broadcast to the group, see `StashService.setNickname`'s doc.
+  /// Nicknames are local only and never broadcast.
   Future<void> _editNickname(BuildContext context) async {
     final service = context.read<StashService>();
     final controller = TextEditingController(text: service.nicknameFor(member.deviceId));

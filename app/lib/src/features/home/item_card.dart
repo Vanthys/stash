@@ -1,9 +1,3 @@
-// A single grid tile — a lightweight preview (image thumbnail, or an icon
-// for everything else) plus a footer with sync status, relative time, and
-// quick actions. Tapping always opens the full `ItemViewerPage` — including
-// for links, now that a link card can show a real preview (title/
-// description/image) worth landing on before committing to leaving the app;
-// the footer's dedicated open button is the one-tap-to-browser shortcut.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
@@ -35,13 +29,8 @@ class _ItemCardState extends State<ItemCard> {
   Future<Uint8List?>? _thumbnailBytes;
   ItemKind get _kind => widget.item.kind;
 
-  // `fc_native_video_thumbnail` covers Android/iOS/macOS/Windows/Linux —
-  // only web has no backend, and this app doesn't target web.
   bool get _supportsVideoThumbnail => !kIsWeb;
-  // Link is included here too — `_preview()`'s link branch is fully
-  // self-contained (it includes its own icon+text fallback layout when
-  // there's no preview image), so the outer icon/spacing this flag
-  // otherwise adds above `_preview()` would just duplicate it.
+  // Includes links because their preview draws its own icon.
   bool get _showsThumbnail =>
       _kind == ItemKind.image ||
       (_kind == ItemKind.video && _supportsVideoThumbnail) ||
@@ -60,10 +49,7 @@ class _ItemCardState extends State<ItemCard> {
     }
   }
 
-  /// Renders the first page, white background, as a PNG — same shape as
-  /// the video path: decrypt to the cached temp file, produce a small
-  /// image once, cache it via `StashService.cacheThumbnail`. `null` (corrupt
-  /// or password-protected PDF) falls back to the plain file icon.
+  /// Null for a corrupt or password-protected PDF.
   Future<Uint8List?> _loadPdfThumbnail() async {
     final service = context.read<StashService>();
     final cached = await service.cachedThumbnail(widget.item.id);
@@ -96,12 +82,7 @@ class _ItemCardState extends State<ItemCard> {
     }
   }
 
-  /// Decrypts the whole video to a temp file (no way to fetch just a
-  /// preview-sized slice at the protocol level) and pulls one frame from it
-  /// — costly the first time for a large video, but `attachmentTempFilePath`
-  /// caches the file, the extracted frame itself is cached via
-  /// `StashService.cacheThumbnail`, and `_thumbnailBytes` isn't re-fetched on
-  /// rebuild.
+  /// Decrypts the whole video, since the protocol can't fetch a partial slice.
   Future<Uint8List?> _loadVideoThumbnail() async {
     final service = context.read<StashService>();
     final cached = await service.cachedThumbnail(widget.item.id);
@@ -152,10 +133,6 @@ class _ItemCardState extends State<ItemCard> {
   };
 
   Widget _preview(BuildContext context) {
-    // Not `_showsThumbnail` — that also covers link items now (see its
-    // doc), but `_thumbnailBytes` is only ever populated for image/video
-    // (in `initState`, under this same condition); the link case is handled
-    // separately below.
     if (_kind == ItemKind.image || _kind == ItemKind.pdf || (_kind == ItemKind.video && _supportsVideoThumbnail)) {
       return FutureBuilder<Uint8List?>(
         future: _thumbnailBytes,
@@ -186,9 +163,6 @@ class _ItemCardState extends State<ItemCard> {
       );
     }
     if (_kind == ItemKind.link) {
-      // Reproduces the plain-text-link look exactly (icon, then the URL) so
-      // it's indistinguishable from before whenever there's no preview
-      // image to show instead (previews off, fetch failed, no og:image).
       final fallback = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -218,10 +192,7 @@ class _ItemCardState extends State<ItemCard> {
         ],
       );
     }
-    // Text note: rendered Markdown, cut off at the tile's height with a fade
-    // rather than an ellipsis (a rendered note has no "line" to ellipsize).
-    // Laid out at its natural height and clipped, so a long note doesn't
-    // overflow the tile; touch-transparent, so a tap still opens the viewer.
+    // Text note: laid out at natural height, clipped and faded out at the bottom.
     return IgnorePointer(
       child: ShaderMask(
         blendMode: BlendMode.dstIn,
@@ -266,10 +237,6 @@ class _ItemCardState extends State<ItemCard> {
     );
   }
 
-  /// A single overflow menu for edit/copy/open/delete instead of a row of icons —
-  /// a link card was up to three (copy, open, delete) on top of the status
-  /// icon and timestamp, which crowded the footer. Delete is still also
-  /// reachable via long-press on the whole card, same as before.
   Widget _actionsMenu(BuildContext context, StashService service) {
     return PopupMenuButton<VoidCallback>(
       icon: const Icon(Icons.more_vert, size: 18),

@@ -1,7 +1,4 @@
-//! What an item is, for filtering, grouping and rendering. Computed from
-//! `content_type`/`attachment` rather than stored, since the schema only
-//! carries content-type strings, not "kind" as a concept. This is the single
-//! source of truth — the app reads it off `ItemView.kind`.
+//! Item kind, derived from `content_type` and `attachment` rather than stored.
 
 use stash_schema::StashItem;
 
@@ -42,9 +39,7 @@ pub fn classify(item: &StashItem) -> ItemKind {
     if mime.starts_with("video/") {
         return ItemKind::Video;
     }
-    // Attachments are named by `content_type` (the original file name), and
-    // the recorded MIME type is only as good as whoever added the file, so a
-    // PDF is recognized by either.
+    // For attachments `content_type` is the file name. MIME types are unreliable, so check both.
     if mime == "application/pdf" || item.content_type.to_lowercase().ends_with(".pdf") {
         return ItemKind::Pdf;
     }

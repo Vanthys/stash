@@ -1,14 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Required at runtime for pairing/sync: the app talks to LAN peers
-         directly and to the relay over HTTPS. debug/profile manifests get
-         this for free from the Flutter template (for DevTools), which masks
-         its absence here until a release build is actually installed. -->
+    <!-- Debug/profile manifests already have this, so only release builds break without it. -->
     <uses-permission android:name="android.permission.INTERNET"/>
-    <!-- Camera access for the optional QR-scan affordance in pairing (see
-         features/pairing/qr_scanner_page.dart). `required="false"` on the
-         feature so the app still installs on camera-less devices/emulators
-         — the Dart-side platform gate already hides the scan button on
-         desktop, but this covers camera-less Android hardware too. -->
+    <!-- QR scanning in pairing. Optional so camera-less devices can install. -->
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <application
@@ -37,12 +30,7 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
 
-            <!-- Lets Stash appear as a share target in other apps' share
-                 sheets — the `receive_sharing_intent` plugin (see
-                 core/services/share_intent_service.dart) picks these up.
-                 `singleTask` above (was `singleTop`) matters here too: a
-                 share while the app is already running/backgrounded must
-                 route into the existing instance, not spawn a second one. -->
+            <!-- Share target. singleTask above keeps shares in the running instance. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>
@@ -68,9 +56,7 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="video/*"/>
             </intent-filter>
-            <!-- Catch-all for any other file type — kept last/broadest so
-                 the more specific filters above still give text/image/video
-                 shares a tidier share-sheet label where the OS supports it. -->
+            <!-- Catch-all last, so the specific filters above win. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>

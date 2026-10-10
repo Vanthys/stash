@@ -75,11 +75,7 @@ set_target_properties(${BINARY_NAME}
 include(flutter/generated_plugins.cmake)
 
 # === Rust bridge (stash-bridge) ===
-# flutter_rust_bridge_codegen only generates the Dart<->Rust FFI glue code
-# (app/lib/src/rust/) — it doesn't build or bundle the native library that
-# glue calls into. Without this, `stash` links fine but throws "Failed to
-# load dynamic library 'libstash_bridge.so'" the moment `RustLib.init()`
-# runs, since nothing ever built or copied it next to the executable.
+# Codegen only produces the Dart glue; the native library is built and bundled here.
 set(STASH_WORKSPACE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 add_custom_target(stash_bridge_cargo ALL
   COMMAND cargo build -p stash-bridge "$<$<NOT:$<CONFIG:Debug>>:--release>"
@@ -125,8 +121,7 @@ endforeach(bundled_library)
 install(FILES "${STASH_BRIDGE_SO}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
-# App icon — loaded at runtime by `my_application.cc` from
-# "<binary dir>/data/app_icon.png" (see its doc comment for why that path).
+# Loaded at runtime by my_application.cc.
 install(FILES "runner/resources/app_icon.png" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   COMPONENT Runtime)
 

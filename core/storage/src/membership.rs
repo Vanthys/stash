@@ -1,23 +1,10 @@
-//! Durable append-only log of `MembershipOp`s, backed by SQLite — the same
-//! "persist the raw ops, replay them through the real merge logic on load"
-//! pattern as `items::ItemOpStore`, applied to `stash_crdt::MembershipSet`
-//! instead of `ItemLog`:
-//!
-//! ```ignore
-//! let mut membership = stash_crdt::MembershipSet::new();
-//! for op in membership_store.all_ops()? {
-//!     membership.apply(&op)?;
-//! }
-//! ```
+//! Append-only SQLite log of `MembershipOp`s, replayed into `stash_crdt::MembershipSet` on load.
 
 use std::sync::Mutex;
 
 use rusqlite::{params, Connection};
 use stash_schema::{DeviceId, MembershipOp};
 
-/// See the identical comment on `ItemOpStore::conn` in `items.rs` — same
-/// `Engine: Sync` requirement, same fix, same "not actually contended"
-/// caveat.
 pub struct MembershipOpStore {
     conn: Mutex<Connection>,
 }
@@ -51,8 +38,6 @@ impl MembershipOpStore {
         Ok(Self { conn: Mutex::new(conn) })
     }
 
-    /// Appends one op. Ops are never mutated or deleted — merge/authorization
-    /// logic happens only in the `MembershipSet` that replays them.
     pub fn append(&self, op: &MembershipOp) -> rusqlite::Result<()> {
         match op {
             MembershipOp::Join { device, signature } => {
@@ -83,7 +68,7 @@ impl MembershipOpStore {
         Ok(())
     }
 
-    /// Replays every op in the order it was appended.
+    /// In append order.
     pub fn all_ops(&self) -> rusqlite::Result<Vec<MembershipOp>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -165,9 +150,7 @@ mod tests {
 
     #[test]
     fn replaying_into_a_fresh_membership_set_reproduces_state() {
-        // Unlike `append_and_replay_roundtrip` (which only exercises raw
-        // storage), `MembershipSet::apply` verifies the self-signature, so
-        // this needs a validly-signed `Join`, not the fixed-signature stub.
+        // `apply` verifies the signature, so the `join` stub won't do.
         let identity = stash_crypto::DeviceIdentity::generate();
         let join_op = stash_crdt::self_signed_join(&identity);
 

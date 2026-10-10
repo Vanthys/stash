@@ -1,16 +1,7 @@
 import 'package:flutter/material.dart';
 
-/// `amoled` flattens every surface to true black (`#000000`) instead of
-/// Material 3's default tinted-dark-gray surfaces — the point of an "Amoled"
-/// appearance mode is the OLED-off-pixel look (and associated battery
-/// saving), which a tinted dark gray doesn't give you. Card/input surfaces
-/// get a hair of lift off pure black (not literally 0x000000) so they're
-/// still visually distinguishable from the background without needing a
-/// border; ignored outside `Brightness.dark` — there's no such thing as an
-/// "amoled light" theme.
-///
-/// `systemScheme`, when given (the platform's own palette — see
-/// `dynamic_color`), is used instead of a scheme generated from `seedColor`.
+/// `amoled` makes the dark background pure black, with containers slightly
+/// lifted so they stay distinguishable. `systemScheme` overrides `seedColor`.
 ThemeData stashTheme(
   Brightness brightness,
   Color seedColor, {

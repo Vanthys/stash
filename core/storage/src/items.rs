@@ -1,28 +1,5 @@
-//! Durable append-only log of `ItemOp`s, backed by SQLite. This crate does
-//! *not* re-implement OR-Set/LWW merge logic (that's `stash-crdt::items`) —
-//! it just persists every op in the order it was applied and replays them
-//! back, unresolved, on startup. Whoever reconstitutes state does so by
-//! feeding every op through a fresh `stash_crdt::ItemLog`:
-//!
-//! ```ignore
-//! let mut log = stash_crdt::ItemLog::new();
-//! for op in item_store.all_ops()? {
-//!     log.apply(op);
-//! }
-//! ```
-//!
-//! This keeps the merge semantics in exactly one place even as the on-disk
-//! format stays a dumb, replayable event log — matching readme.md's framing
-//! of the catalog as "a personal append-only event log".
-//!
-//! Every op is stored encrypted, not just its sensitive fields: the whole
-//! `ItemOp` — `content_type`, `inline_payload`, and (for an attachment)
-//! `attachment_blob_key`, the symmetric key that opens that attachment's
-//! ciphertext on disk — is `wire::encode`d and AEAD-sealed as one blob under
-//! the caller-supplied `StorageKey` (docs/roadmap.md's "desktop-only local
-//! encryption at rest"). Only `seq` (an opaque, meaningless row order) stays
-//! outside the ciphertext; nothing content-bearing is queryable in plaintext
-//! SQL, so there's no per-field schema to keep in sync with `StashItem`.
+//! Append-only SQLite log of `ItemOp`s, replayed into `stash_crdt::ItemLog` on load.
+//! Each op is encoded and sealed whole under the `StorageKey`; only `seq` is plaintext.
 
 use std::sync::Mutex;
 
@@ -31,13 +8,8 @@ use stash_schema::{wire, ItemOp};
 
 use crate::{StorageError, StorageKey};
 
-/// `rusqlite::Connection` isn't `Sync` (it caches prepared statements in a
-/// `RefCell`), but `Engine` needs to be — an `&Engine` shared reference
-/// crosses `.await` points in `stash-engine::sync`, and the bridge/FRB layer
-/// requires the resulting futures to be `Send`, which bounds on `Engine:
-/// Sync`. The mutex here is purely a marker-trait fix, not a real
-/// contention point: access is already serialized by the one `Engine`
-/// (behind its own `Arc<Mutex<_>>`) that ever owns this store.
+/// The mutex only makes the store `Sync`, which `Engine` needs. Access is
+/// already serialized by the owning `Engine`.
 pub struct ItemOpStore {
     conn: Mutex<Connection>,
     key: StorageKey,
@@ -69,9 +41,6 @@ impl ItemOpStore {
         })
     }
 
-    /// Appends one op to the durable log. Ops are never mutated or deleted —
-    /// merge resolution happens only in the in-memory `ItemLog` that replays
-    /// them.
     pub fn append(&self, op: &ItemOp) -> Result<(), StorageError> {
         let plaintext = wire::encode(op).map_err(|_| StorageError::Malformed)?;
         let (nonce, ciphertext) = crate::seal(&self.key, &plaintext)?;
@@ -82,7 +51,7 @@ impl ItemOpStore {
         Ok(())
     }
 
-    /// Replays every op in the order it was appended.
+    /// In append order.
     pub fn all_ops(&self) -> Result<Vec<ItemOp>, StorageError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare("SELECT nonce, ciphertext FROM item_ops ORDER BY seq ASC")?;
@@ -100,7 +69,6 @@ impl ItemOpStore {
             .collect()
     }
 
-    /// Number of ops persisted so far (mainly for tests/diagnostics).
     pub fn len(&self) -> Result<u64, StorageError> {
         Ok(self
             .conn
@@ -134,9 +102,6 @@ mod tests {
         }
     }
 
-    /// A database from before local encryption at rest (plaintext columns,
-    /// no `nonce`/`ciphertext`) must fail clearly on open, not later with an
-    /// opaque "no such column".
     #[test]
     fn opening_a_pre_encryption_database_is_an_incompatible_schema_error() {
         let dir = tempfile::tempdir().unwrap();
@@ -234,11 +199,6 @@ mod tests {
         assert_eq!(store.all_ops().unwrap()[0], ItemOp::Add(item(id, 100, 100, "persisted")));
     }
 
-    /// The whole point of this module: item content must not be recoverable
-    /// from the raw on-disk file without the key. Greps the actual database
-    /// file bytes for the plaintext payload/content-type — the strongest
-    /// version of this test, since it doesn't rely on trusting `all_ops`'
-    /// own decryption path to prove anything about what's on disk.
     #[test]
     fn item_content_is_not_present_as_plaintext_on_disk() {
         let dir = tempfile::tempdir().unwrap();

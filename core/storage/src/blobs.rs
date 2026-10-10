@@ -1,11 +1,5 @@
-//! Content-addressed local blob disk store. `blob_id = BLAKE3(ciphertext)`,
-//! matching `AttachmentRef::blob_id` (technical.md section 3/4) — hashing the
-//! *ciphertext*, not the plaintext, so nothing outside this device (including
-//! this device's own relay uploads) can use the address to confirm two blobs
-//! hold the same plaintext.
-//!
-//! Sharded one level deep (first byte of the hash as a subdirectory) so a
-//! large stash doesn't dump thousands of files into one directory.
+//! Content-addressed blob store. `blob_id = BLAKE3(ciphertext)`, sharded by
+//! the first byte of the hash.
 
 use std::fs;
 use std::io;
@@ -22,9 +16,6 @@ impl BlobStore {
         Ok(Self { root })
     }
 
-    /// Writes `ciphertext` under its content address, returning that address.
-    /// Writing the same ciphertext twice is a harmless no-op (same path,
-    /// same bytes).
     pub fn put(&self, ciphertext: &[u8]) -> io::Result<[u8; 32]> {
         let blob_id: [u8; 32] = blake3::hash(ciphertext).into();
         let path = self.path_for(&blob_id);
@@ -45,8 +36,7 @@ impl BlobStore {
         self.path_for(blob_id).is_file()
     }
 
-    /// Deletes a blob. Not finding it is not an error — deleting an
-    /// already-gone (or never-existing) blob is a no-op.
+    /// Missing blobs are not an error.
     pub fn delete(&self, blob_id: &[u8; 32]) -> io::Result<()> {
         match fs::remove_file(self.path_for(blob_id)) {
             Ok(()) => Ok(()),
@@ -102,7 +92,6 @@ mod tests {
         let blob_id = store.put(b"transient").unwrap();
         store.delete(&blob_id).unwrap();
         assert!(store.get(&blob_id).unwrap().is_none());
-        // deleting again is a no-op, not an error
         store.delete(&blob_id).unwrap();
     }
 }

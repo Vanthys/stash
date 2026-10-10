@@ -1,14 +1,10 @@
-//! Turning text into index terms. Deliberately basic: lowercase, split on
-//! anything that isn't a letter or digit, fold common Latin diacritics. That
-//! also strips markdown punctuation and splits URLs into host/path words for
-//! free, so notes and links need no special casing.
+//! Lowercase, split on non-alphanumerics, fold Latin diacritics. This also
+//! strips markdown punctuation and splits URLs into words.
 
-/// Terms longer than this are almost always noise (base64, hashes, long
-/// URL query strings) — dropping them keeps the index small.
+/// Longer terms are almost always noise like base64 or hashes.
 const MAX_TERM_CHARS: usize = 64;
 
-/// Splits `text` into lowercase, diacritic-folded terms, in order, with
-/// duplicates kept (callers that need a set dedupe themselves).
+/// Duplicates are kept.
 pub fn tokenize(text: &str) -> Vec<String> {
     let mut terms = Vec::new();
     let mut current = String::new();
@@ -37,9 +33,7 @@ fn push_term(terms: &mut Vec<String>, current: &mut String, chars: usize) {
     }
 }
 
-/// Maps an accented Latin letter (already lowercase) to its base letter, so
-/// "café" matches "cafe". Covers Latin-1 and the common Latin Extended-A
-/// letters; anything else passes through unchanged.
+/// Expects lowercase. Covers Latin-1 and common Latin Extended-A.
 fn fold(c: char) -> char {
     match c {
         'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',

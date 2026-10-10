@@ -1,20 +1,13 @@
-//! The replicated item log: an Observed-Remove-flavored set of `StashItem`s,
-//! keyed by `ItemId` (UUID v7, minted fresh per `ITEM_ADD`), with Last-Write-Wins
-//! field resolution and durable tombstones for shared removal. See
-//! technical.md section 5 and readme.md's local-deletion-vs-shared-removal split.
-//!
-//! Because every `ITEM_ADD` mints a fresh `ItemId`, there is no add/remove race
-//! on a single id the way a textbook OR-Set has to handle — concurrent
-//! mutation of the *same* id only ever means "two edits of the same item",
-//! resolved by comparing `modified_at` (an HLC, see `crate::hlc`). Removal of
-//! an id is a one-way tombstone: once removed, that id never comes back,
-//! regardless of what timestamp a late-arriving edit carries.
+//! Replicated item log: LWW on `modified_at` (HLC) per item, with one-way
+//! tombstones. Every add mints a fresh `ItemId`, so there is no add/remove
+//! race on one id. A removed id never comes back, whatever a late edit's
+//! timestamp. See technical.md section 5.
 
 use std::collections::HashMap;
 
 use stash_schema::{HlcTimestamp, ItemId, ItemOp, StashItem};
 
-/// Mints a fresh, time-sortable item id (UUID v7 — technical.md section 3).
+/// Time-sortable UUID v7.
 pub fn new_item_id() -> ItemId {
     uuid::Uuid::now_v7().into_bytes()
 }
@@ -22,8 +15,7 @@ pub fn new_item_id() -> ItemId {
 #[derive(Debug, Default)]
 pub struct ItemLog {
     active: HashMap<ItemId, StashItem>,
-    /// item_id -> the HLC the tombstone was applied at. Kept (not just a
-    /// bare set) so `compact_tombstones` can age them out.
+    /// Tombstone HLC per id, kept so `compact_tombstones` can age them out.
     tombstones: HashMap<ItemId, HlcTimestamp>,
 }
 
@@ -32,8 +24,7 @@ impl ItemLog {
         Self::default()
     }
 
-    /// Applies one `ItemOp`. Idempotent: replaying the same op twice (e.g. a
-    /// duplicate delivered by the mailbox) has no further effect.
+    /// Idempotent.
     pub fn apply(&mut self, op: ItemOp) {
         match op {
             ItemOp::Add(item) => self.apply_add(item),
@@ -45,20 +36,15 @@ impl ItemLog {
     }
 
     fn apply_add(&mut self, item: StashItem) {
-        // A durable tombstone always wins — shared removal is one-way
-        // (readme.md), so a late-arriving add/edit of an already-removed id
-        // is simply dropped, no matter its timestamp.
+        // Tombstones always win, regardless of timestamp.
         if self.tombstones.contains_key(&item.item_id) {
             return;
         }
         match self.active.get(&item.item_id) {
-            // First time we've seen this id: insert unconditionally.
             None => {
                 self.active.insert(item.item_id, item);
             }
-            // Concurrent edit of an existing item: LWW on modified_at, with
-            // (created_at, item_id) as a fully deterministic tiebreak so every
-            // replica converges on the exact same winner even in a three-way tie.
+            // LWW on modified_at, tiebreak on (created_at, item_id) so all replicas pick the same winner.
             Some(current) => {
                 if (item.modified_at, item.created_at, item.item_id)
                     > (current.modified_at, current.created_at, current.item_id)
@@ -97,12 +83,8 @@ impl ItemLog {
         self.active.is_empty()
     }
 
-    /// Garbage-collects tombstones older than `window_ms` relative to `now_ms`
-    /// (technical.md section 5: "30-day window"). Safe to call at any time —
-    /// it only ever forgets that an id was removed, it never resurrects it,
-    /// so as long as every replica eventually applies the same `Remove` before
-    /// its own compaction runs, dropping the tombstone changes nothing
-    /// observable (the id simply stays absent from `active`).
+    /// Drops tombstones older than `window_ms`. Safe as long as every replica
+    /// applies the `Remove` before its own compaction, since ids are never reused.
     pub fn compact_tombstones(&mut self, now_ms: u64, window_ms: u64) {
         self.tombstones.retain(|_, tombstone_at| {
             let (physical_ms, _, _) = crate::hlc::unpack(*tombstone_at);
@@ -153,13 +135,11 @@ mod tests {
         let early_edit = item(id, created, created, "v1");
         let late_edit = item(id, created, clock.next(2_000), "v2");
 
-        // Replica that sees them in order.
         let mut in_order = ItemLog::new();
         in_order.apply(ItemOp::Add(early_edit.clone()));
         in_order.apply(ItemOp::Add(late_edit.clone()));
         assert_eq!(in_order.get(&id).unwrap().inline_payload, b"v2");
 
-        // Replica that sees them out of order (mailbox reordering) still converges.
         let mut out_of_order = ItemLog::new();
         out_of_order.apply(ItemOp::Add(late_edit));
         out_of_order.apply(ItemOp::Add(early_edit));
@@ -172,8 +152,6 @@ mod tests {
         let id = [3u8; 16];
         let created = clock.next(1_000);
         let remove_at = clock.next(2_000);
-        // An edit whose HLC is even later than the removal (e.g. delayed
-        // delivery of a stale queued edit) must still not resurrect the item.
         let late_edit = item(id, created, clock.next(3_000), "resurrected?");
 
         let mut log = ItemLog::new();
@@ -219,7 +197,6 @@ mod tests {
 
         log.compact_tombstones(40 * 24 * 60 * 60 * 1000, 30 * 24 * 60 * 60 * 1000); // 40 days later
         assert!(!log.is_removed(&id), "tombstone should be forgotten after the window");
-        // Forgetting the tombstone must not resurrect the item.
         assert!(log.get(&id).is_none());
     }
 }
