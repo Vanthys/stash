@@ -28,6 +28,17 @@ class _HomePageState extends State<HomePage> {
   final _searchFocus = FocusNode();
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final notice = context.read<StashService>().takeNotice();
+      if (notice != null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(notice)));
+      }
+    });
+  }
+
+  @override
   void dispose() {
     _searchFocus.dispose();
     super.dispose();
@@ -50,11 +61,6 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     final service = context.watch<StashService>();
-    final notice = service.takeNotice();
-    if (notice != null) {
-      final messenger = ScaffoldMessenger.of(context);
-      WidgetsBinding.instance.addPostFrameCallback((_) => messenger.showSnackBar(SnackBar(content: Text(notice))));
-    }
     final hasItems = service.items.isNotEmpty;
     return PopScope(
       canPop: !_searching,
