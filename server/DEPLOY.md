@@ -63,3 +63,5 @@ curl -I http://127.0.0.1:7420/mailbox/$(printf '%064x' 1)
 - Update: `git pull && docker compose up -d --build`. Logs:
   `docker compose logs -f`.
 - One instance only: the in-memory mailbox isn't shared between replicas.
+- The image is just the static binary, with no shell, so `docker exec … sh`
+  won't work. Use the logs, or inspect `data/` from the host.
