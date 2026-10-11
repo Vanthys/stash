@@ -30,12 +30,6 @@ class _ItemCardState extends State<ItemCard> {
   ItemKind get _kind => widget.item.kind;
 
   bool get _supportsVideoThumbnail => !kIsWeb;
-  // Includes links because their preview draws its own icon.
-  bool get _showsThumbnail =>
-      _kind == ItemKind.image ||
-      (_kind == ItemKind.video && _supportsVideoThumbnail) ||
-      _kind == ItemKind.pdf ||
-      _kind == ItemKind.link;
 
   @override
   void initState() {
@@ -79,6 +73,7 @@ class _ItemCardState extends State<ItemCard> {
       return null;
     } finally {
       await document?.dispose();
+      service.releaseAttachmentTempFile(path);
     }
   }
 
@@ -89,12 +84,12 @@ class _ItemCardState extends State<ItemCard> {
     if (cached != null) return cached;
     final path = await service.attachmentTempFilePath(widget.item);
     if (path == null) return null;
-    final bytes = await FcNativeVideoThumbnail().saveThumbnailToBytes(
-      srcFile: path,
-      width: 400,
-      height: 400,
-      quality: 60,
-    );
+    final Uint8List? bytes;
+    try {
+      bytes = await FcNativeVideoThumbnail().saveThumbnailToBytes(srcFile: path, width: 400, height: 400, quality: 60);
+    } finally {
+      service.releaseAttachmentTempFile(path);
+    }
     if (bytes != null) await service.cacheThumbnail(widget.item.id, bytes);
     return bytes;
   }
@@ -290,8 +285,8 @@ class _ItemCardState extends State<ItemCard> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (!_showsThumbnail) Icon(_icon, size: 28) else const SizedBox.shrink(),
-              if (!_showsThumbnail) const SizedBox(height: 8),
+              // Other kinds draw their own icon in the preview.
+              if (_kind == ItemKind.text) ...[Icon(_icon, size: 28), const SizedBox(height: 8)],
               Expanded(child: _preview(context)),
               if (progress != null) ...[
                 const SizedBox(height: 4),

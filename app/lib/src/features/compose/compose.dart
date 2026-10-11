@@ -39,7 +39,17 @@ class _ComposeSheetState extends State<_ComposeSheet> {
     }
   }
 
+  String? _validate() => switch (_kind) {
+    _ComposeKind.text || _ComposeKind.link => _textController.text.trim().isEmpty ? 'Nothing to add' : null,
+    _ComposeKind.file => _pickedFile == null ? 'Pick a file first' : null,
+  };
+
   Future<void> _submit() async {
+    final invalid = _validate();
+    if (invalid != null) {
+      setState(() => _error = invalid);
+      return;
+    }
     final service = context.read<StashService>();
     setState(() {
       _busy = true;
@@ -48,14 +58,11 @@ class _ComposeSheetState extends State<_ComposeSheet> {
     try {
       switch (_kind) {
         case _ComposeKind.text:
-          if (_textController.text.trim().isEmpty) throw Exception('Nothing to add');
           await service.addTextItem(_textController.text);
         case _ComposeKind.link:
-          if (_textController.text.trim().isEmpty) throw Exception('Nothing to add');
           await service.addLinkItem(_textController.text.trim());
         case _ComposeKind.file:
-          final file = _pickedFile;
-          if (file == null) throw Exception('Pick a file first');
+          final file = _pickedFile!;
           await service.addFileItem(
             mimeType: lookupMimeType(file.name) ?? 'application/octet-stream',
             fileName: file.name,
@@ -64,7 +71,7 @@ class _ComposeSheetState extends State<_ComposeSheet> {
       }
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
-      setState(() => _error = describeError(e));
+      if (mounted) setState(() => _error = describeError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }

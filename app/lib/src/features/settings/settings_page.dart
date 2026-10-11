@@ -7,6 +7,7 @@ import '../../core/services/stash_service.dart';
 import '../../core/services/theme_settings.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/looks_like_url.dart';
+import '../../core/utils/relative_time.dart';
 import '../../rust/api.dart';
 import '../devices/nodes.dart';
 import 'about_section.dart';
@@ -288,7 +289,7 @@ class _RelayStatusState extends State<_RelayStatus> {
       icon = Icons.cloud_done_outlined;
       final host = _url == null ? null : Uri.tryParse(_url!)?.host;
       title = host == null || host.isEmpty ? 'Relay configured' : 'Relay: $host';
-      detail = lastSync == null ? 'Not synced yet' : 'Last synced ${_relativeTime(lastSync)}';
+      detail = lastSync == null ? 'Not synced yet' : 'Last synced ${formatRelative(lastSync)}';
       background = scheme.secondaryContainer;
       foreground = scheme.onSecondaryContainer;
     }
@@ -375,7 +376,7 @@ class _SyncSection extends StatelessWidget {
               : Text(
                   'Last: ${path == SyncPathView.direct ? 'direct' : 'relay'} · '
                   '${summary?.applied ?? 0} applied, ${summary?.rejected ?? 0} rejected · '
-                  '${_relativeTime(lastSync)}',
+                  '${formatRelative(lastSync)}',
                 ),
           trailing: service.syncing ? const CircularProgressIndicator() : const Icon(Icons.chevron_right),
           onTap: service.syncing
@@ -393,13 +394,6 @@ class _SyncSection extends StatelessWidget {
       ],
     );
   }
-}
-
-String _relativeTime(DateTime at) {
-  final diff = DateTime.now().difference(at);
-  if (diff.inSeconds < 60) return '${diff.inSeconds}s ago';
-  if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-  return '${diff.inHours}h ago';
 }
 
 class _RelaySection extends StatefulWidget {

@@ -50,13 +50,15 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   /// `widget.item` goes stale on edits; falls back to it once removed.
   ItemView get _item => context.read<StashService>().itemById(widget.item.id) ?? widget.item;
 
+  late final StashService _service = context.read<StashService>();
+
   bool get _removed => context.read<StashService>().itemById(widget.item.id) == null;
 
   @override
   void initState() {
     super.initState();
     if (widget.startEditing && _kind == ItemKind.text) _startEditing();
-    final service = context.read<StashService>();
+    final service = _service;
     switch (_kind) {
       case ItemKind.image:
         _imageBytes = service.attachmentBytes(widget.item.id);
@@ -84,7 +86,12 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
 
   @override
   void dispose() {
-    _videoController?.dispose();
+    // The player must let go of the file first, or Windows can't delete it.
+    final closed = _videoController?.dispose() ?? Future<void>.value();
+    _filePath?.then((path) async {
+      await closed;
+      if (path != null) _service.releaseAttachmentTempFile(path);
+    }, onError: (_) {});
     _editController?.dispose();
     super.dispose();
   }

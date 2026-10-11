@@ -166,6 +166,12 @@ class StashService extends ChangeNotifier {
 
   /// Decrypted attachment bytes by item id. Unbounded.
   final Map<String, Uint8List> _attachmentCache = {};
+
+  static const _tempFilePrefix = 'stash_attachment_';
+
+  /// Decrypted temp files by path, with how many callers hold each.
+  final Map<String, int> _tempFileHolders = {};
+
   /// One-shot toast for outcomes that land while the causing screen is replaced.
   String? pendingNotice;
 
@@ -188,6 +194,7 @@ class StashService extends ChangeNotifier {
   final Map<String, TransferProgressInfo> transferProgress = {};
 
   Future<void> bootstrap() async {
+    unawaited(_purgeTempFiles());
     try {
       final identity = await _identityStore.read();
       if (identity == null) {
@@ -300,6 +307,7 @@ class StashService extends ChangeNotifier {
     });
     // `wipeAll` deletes secrets first, so the next launch starts clean anyway.
     await step('wipe', _identityStore.wipeAll);
+    await step('temp files', _purgeTempFiles);
     bootstrapError = failure == null ? null : 'Some local files could not be deleted: $failure';
     lifecycle = StashLifecycle.needsOnboarding;
     notifyListeners();
@@ -631,17 +639,55 @@ class StashService extends ChangeNotifier {
   }
 
   /// For APIs that need a file path. `contentType` holds the original file name.
+  /// Plaintext on disk: callers must pass the path to [releaseAttachmentTempFile].
   Future<String?> attachmentTempFilePath(ItemView item) => _guarded(() async {
     final bytes = await attachmentBytes(item.id);
     if (bytes == null) return null;
     final dir = await getTemporaryDirectory();
     final name = item.contentType.isNotEmpty ? item.contentType : 'attachment';
-    final file = File('${dir.path}/stash_attachment_${_cacheKey(item.id).replaceAll('/', '_')}_$name');
-    if (!await file.exists() || await file.length() != bytes.length) {
-      await file.writeAsBytes(bytes, flush: true);
+    final file = File('${dir.path}/$_tempFilePrefix${_cacheKey(item.id).replaceAll('/', '_')}_$name');
+    // Held before writing, so a concurrent release can't delete it mid-write.
+    _tempFileHolders.update(file.path, (n) => n + 1, ifAbsent: () => 1);
+    try {
+      if (!await file.exists() || await file.length() != bytes.length) {
+        await file.writeAsBytes(bytes, flush: true);
+      }
+    } catch (_) {
+      releaseAttachmentTempFile(file.path);
+      rethrow;
     }
     return file.path;
   });
+
+  /// Deletes the file once nothing holds it. Sync, so a new holder can't see
+  /// it half-deleted. Leftovers (e.g. still open on Windows) go at next start.
+  void releaseAttachmentTempFile(String path) {
+    final holders = (_tempFileHolders[path] ?? 1) - 1;
+    if (holders > 0) {
+      _tempFileHolders[path] = holders;
+      return;
+    }
+    _tempFileHolders.remove(path);
+    try {
+      File(path).deleteSync();
+    } catch (_) {
+      // Best-effort.
+    }
+  }
+
+  Future<void> _purgeTempFiles() async {
+    try {
+      final dir = await getTemporaryDirectory();
+      await for (final entity in dir.list()) {
+        final name = entity.uri.pathSegments.last;
+        if (entity is File && name.startsWith(_tempFilePrefix) && !_tempFileHolders.containsKey(entity.path)) {
+          await entity.delete();
+        }
+      }
+    } catch (e) {
+      debugPrint('_purgeTempFiles: $e');
+    }
+  }
 
   Future<Uint8List> pairingRequestBytes() => _guarded(() => handle.pairingRequestBytes());
 
