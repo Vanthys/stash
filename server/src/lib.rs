@@ -8,13 +8,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::Router;
 use tower_http::trace::TraceLayer;
 
 use tracing::{error, warn};
@@ -39,7 +39,10 @@ impl AppState {
         Self::open_private(blob_dir, None)
     }
 
-    pub fn open_private(blob_dir: impl Into<PathBuf>, access_tokens: Option<HashSet<[u8; 32]>>) -> std::io::Result<Self> {
+    pub fn open_private(
+        blob_dir: impl Into<PathBuf>,
+        access_tokens: Option<HashSet<[u8; 32]>>,
+    ) -> std::io::Result<Self> {
         Ok(Self {
             mailbox: Arc::new(Mutex::new(MailboxStore::new())),
             blobs: Arc::new(Mutex::new(BlobRelay::open(blob_dir)?)),
@@ -104,10 +107,10 @@ fn decode_token(hex: &str) -> Option<[u8; 32]> {
     stash_schema::hex::decode(hex)?.try_into().ok()
 }
 
-fn decode_token_or_bad_request(context: &str, hex: &str) -> Result<[u8; 32], Response> {
+fn decode_token_or_bad_request(context: &str, hex: &str) -> Result<[u8; 32], StatusCode> {
     decode_token(hex).ok_or_else(|| {
         warn!(hex, "{context}: malformed hex path segment");
-        StatusCode::BAD_REQUEST.into_response()
+        StatusCode::BAD_REQUEST
     })
 }
 
@@ -122,7 +125,7 @@ async fn put_blob(State(state): State<AppState>, body: Bytes) -> Response {
 async fn get_blob(State(state): State<AppState>, Path(blob_id_hex): Path<String>) -> Response {
     let blob_id = match decode_token_or_bad_request("get_blob", &blob_id_hex) {
         Ok(id) => id,
-        Err(resp) => return resp,
+        Err(status) => return status.into_response(),
     };
     let blobs = state.blobs.lock().unwrap();
     match blobs.get(&blob_id) {
@@ -135,7 +138,7 @@ async fn get_blob(State(state): State<AppState>, Path(blob_id_hex): Path<String>
 async fn ack_blob(State(state): State<AppState>, Path(blob_id_hex): Path<String>) -> Response {
     let blob_id = match decode_token_or_bad_request("ack_blob", &blob_id_hex) {
         Ok(id) => id,
-        Err(resp) => return resp,
+        Err(status) => return status.into_response(),
     };
     let mut blobs = state.blobs.lock().unwrap();
     match blobs.ack(&blob_id) {
@@ -144,14 +147,10 @@ async fn ack_blob(State(state): State<AppState>, Path(blob_id_hex): Path<String>
     }
 }
 
-async fn push_mailbox(
-    State(state): State<AppState>,
-    Path(token_hex): Path<String>,
-    body: Bytes,
-) -> Response {
+async fn push_mailbox(State(state): State<AppState>, Path(token_hex): Path<String>, body: Bytes) -> Response {
     let token = match decode_token_or_bad_request("push_mailbox", &token_hex) {
         Ok(token) => token,
-        Err(resp) => return resp,
+        Err(status) => return status.into_response(),
     };
     state.mailbox.lock().unwrap().push(token, body.to_vec());
     StatusCode::ACCEPTED.into_response()
@@ -160,7 +159,7 @@ async fn push_mailbox(
 async fn pull_mailbox(State(state): State<AppState>, Path(token_hex): Path<String>) -> Response {
     let token = match decode_token_or_bad_request("pull_mailbox", &token_hex) {
         Ok(token) => token,
-        Err(resp) => return resp,
+        Err(status) => return status.into_response(),
     };
     let payloads = state.mailbox.lock().unwrap().pull(&token);
     (StatusCode::OK, stash_schema::framing::encode_frames(&payloads)).into_response()
@@ -170,7 +169,7 @@ async fn pull_mailbox(State(state): State<AppState>, Path(token_hex): Path<Strin
 mod tests {
     use super::*;
     use axum::body::Body;
-    use axum::http::{header, Request};
+    use axum::http::{Request, header};
     use tower::ServiceExt;
 
     fn state_open() -> AppState {
@@ -188,7 +187,10 @@ mod tests {
     async fn get(router: Router, path: &str, bearer: Option<[u8; 32]>) -> StatusCode {
         let mut req = Request::builder().uri(path);
         if let Some(token) = bearer {
-            req = req.header(header::AUTHORIZATION, format!("Bearer {}", stash_schema::hex::encode(&token)));
+            req = req.header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", stash_schema::hex::encode(&token)),
+            );
         }
         let resp = router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
         resp.status()
@@ -223,8 +225,11 @@ mod tests {
     #[tokio::test]
     async fn a_relay_configured_with_multiple_tokens_accepts_any_of_them() {
         let router = build_router(
-            AppState::open_private(tempfile::tempdir().unwrap().keep(), Some(HashSet::from([[1u8; 32], [2u8; 32]])))
-                .unwrap(),
+            AppState::open_private(
+                tempfile::tempdir().unwrap().keep(),
+                Some(HashSet::from([[1u8; 32], [2u8; 32]])),
+            )
+            .unwrap(),
         );
         let status = get(router, &mailbox_path(), Some([2u8; 32])).await;
         assert_eq!(status, StatusCode::OK);

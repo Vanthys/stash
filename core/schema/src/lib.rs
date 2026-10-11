@@ -15,7 +15,7 @@ pub type MailboxToken = [u8; 32];
 pub type ControlToken = [u8; 32];
 
 pub mod wire {
-    use serde::{de::DeserializeOwned, Serialize};
+    use serde::{Serialize, de::DeserializeOwned};
 
     #[derive(Debug)]
     pub struct EncodeError(postcard::Error);

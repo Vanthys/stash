@@ -1,37 +1,44 @@
-# Builds and runs the standalone relay (`stash-server`) — the always-on,
-# blind mailbox/blob relay described in docs/technical.md. Build from the
+# Builds and runs the standalone relay (`stash-server`), the blind
+# mailbox/blob relay described in docs/technical.md. Build from the
 # workspace root:
 #   docker build -f server/Dockerfile -t stash-relay .
+#
+# The binary is static (musl, bundled SQLite), so the image holds nothing
+# else: no shell, no package manager.
 
-# --- Build stage ---
-FROM rust:1.90-slim-bookworm AS build
+FROM rust:1.90-alpine AS chef
+RUN apk add --no-cache musl-dev && cargo install cargo-chef --locked
 WORKDIR /workspace
 
-# Layer the dependency graph before the source so `docker build` only
-# re-fetches/re-compiles crates.io deps when Cargo.toml/.lock change.
+FROM chef AS plan
 COPY Cargo.toml Cargo.lock ./
 COPY core core
 COPY server server
 COPY bridge bridge
+RUN cargo chef prepare --recipe-path recipe.json
 
+# Dependencies get their own layer, rebuilt only when Cargo.toml/.lock change.
+FROM chef AS build
+COPY --from=plan /workspace/recipe.json recipe.json
+RUN cargo chef cook --release -p stash-server --recipe-path recipe.json
+COPY Cargo.toml Cargo.lock ./
+COPY core core
+COPY server server
+COPY bridge bridge
 RUN cargo build --release -p stash-server
+# Scratch has no mkdir. The fixed uid lets a host bind mount be chowned to a
+# known id (`chown 10001:10001 server/data`), see compose.yml.
+RUN mkdir -p /rootfs/var/lib/stash-relay/data && chown -R 10001:10001 /rootfs/var/lib/stash-relay
 
-# --- Runtime stage ---
-FROM debian:bookworm-slim AS runtime
-# Fixed uid/gid (rather than whatever `useradd --system` happens to pick)
-# so a host-side bind mount can be chowned to a stable, known id — see
-# compose.yml, which bind-mounts ./data here instead of using a named
-# volume. The container never runs as root; the host directory just needs
-# to be pre-owned by this same uid/gid (`chown 10001:10001 server/data`).
-RUN groupadd --system --gid 10001 stash-relay \
-    && useradd --system --uid 10001 --gid 10001 --create-home --home-dir /var/lib/stash-relay stash-relay
-COPY --from=build /workspace/target/release/stash-server /usr/local/bin/stash-server
+FROM scratch
+COPY --from=build /rootfs /
+COPY --from=build /workspace/target/release/stash-server /stash-server
 
-USER stash-relay
+USER 10001:10001
 WORKDIR /var/lib/stash-relay
 
 ENV STASH_RELAY_DATA_DIR=/var/lib/stash-relay/data
 ENV STASH_RELAY_BIND=0.0.0.0:7420
 
 EXPOSE 7420
-ENTRYPOINT ["/usr/local/bin/stash-server"]
+ENTRYPOINT ["/stash-server"]

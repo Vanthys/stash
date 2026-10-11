@@ -2,8 +2,8 @@
 //! HKDF and HMAC-SHA256. Raw bytes only; no wire formats or protocol state.
 
 use chacha20poly1305::{
-    aead::{Aead, KeyInit},
     ChaCha20Poly1305, Key, Nonce,
+    aead::{Aead, KeyInit},
 };
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 use hkdf::Hkdf;
@@ -112,7 +112,11 @@ impl DeviceIdentity {
 
     /// Like `wrap_secret` for arbitrary plaintext. Uses a distinct HKDF label
     /// so its key never matches `wrap_secret`'s for the same ECDH input.
-    pub fn wrap_bytes(&self, recipient_x25519_public: &[u8; 32], plaintext: &[u8]) -> Result<([u8; 12], Vec<u8>), CryptoError> {
+    pub fn wrap_bytes(
+        &self,
+        recipient_x25519_public: &[u8; 32],
+        plaintext: &[u8],
+    ) -> Result<([u8; 12], Vec<u8>), CryptoError> {
         let their_public = X25519Public::from(*recipient_x25519_public);
         let shared = self.x25519_secret.diffie_hellman(&their_public);
         let key = hkdf_derive(shared.as_bytes(), b"stash-pairwise-wrap");
@@ -142,13 +146,8 @@ pub fn derive_device_id(ed25519_public: &[u8; 32]) -> DeviceId {
     hasher.finalize().into()
 }
 
-pub fn verify_signature(
-    ed25519_public: &[u8; 32],
-    message: &[u8],
-    signature: &[u8; 64],
-) -> Result<(), CryptoError> {
-    let verifying_key =
-        VerifyingKey::from_bytes(ed25519_public).map_err(|_| CryptoError::BadSignature)?;
+pub fn verify_signature(ed25519_public: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> Result<(), CryptoError> {
+    let verifying_key = VerifyingKey::from_bytes(ed25519_public).map_err(|_| CryptoError::BadSignature)?;
     let signature = ed25519_dalek::Signature::from_bytes(signature);
     verifying_key
         .verify(message, &signature)
@@ -234,7 +233,6 @@ fn pbkdf2_hmac_sha256_single_block(passphrase: &[u8], salt: &[u8], rounds: u32) 
     token
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,9 +283,7 @@ mod tests {
         let recipient = DeviceIdentity::generate();
         let secret = random_secret();
 
-        let (nonce, ciphertext) = sender
-            .wrap_secret(&recipient.x25519_public_bytes(), &secret)
-            .unwrap();
+        let (nonce, ciphertext) = sender.wrap_secret(&recipient.x25519_public_bytes(), &secret).unwrap();
         let recovered = recipient
             .unwrap_secret(&sender.x25519_public_bytes(), &nonce, &ciphertext)
             .unwrap();
@@ -314,9 +310,11 @@ mod tests {
         let secret = random_secret();
 
         let (nonce, ciphertext) = sender.wrap_secret(&recipient.x25519_public_bytes(), &secret).unwrap();
-        assert!(recipient
-            .unwrap_bytes(&sender.x25519_public_bytes(), &nonce, &ciphertext)
-            .is_err());
+        assert!(
+            recipient
+                .unwrap_bytes(&sender.x25519_public_bytes(), &nonce, &ciphertext)
+                .is_err()
+        );
     }
 
     #[test]
@@ -326,9 +324,7 @@ mod tests {
         let outsider = DeviceIdentity::generate();
         let secret = random_secret();
 
-        let (nonce, ciphertext) = sender
-            .wrap_secret(&recipient.x25519_public_bytes(), &secret)
-            .unwrap();
+        let (nonce, ciphertext) = sender.wrap_secret(&recipient.x25519_public_bytes(), &secret).unwrap();
         let result = outsider.unwrap_secret(&sender.x25519_public_bytes(), &nonce, &ciphertext);
         assert!(result.is_err());
     }

@@ -38,7 +38,13 @@ async fn item_sync_over_a_real_relay_converges_two_engines() {
     broadcast(&a, &client, &LogEntry::Item(op)).await.unwrap();
 
     let summary = pull_and_apply(&mut b, &client, now()).await.unwrap();
-    assert_eq!(summary, SyncSummary { applied: 1, rejected: 0 });
+    assert_eq!(
+        summary,
+        SyncSummary {
+            applied: 1,
+            rejected: 0
+        }
+    );
     assert_eq!(b.get_item(&item_id).unwrap().inline_payload, b"hello from A");
 }
 
@@ -60,7 +66,13 @@ async fn a_stray_garbage_frame_is_rejected_not_fatal() {
     client.push(&token, b"not a wire envelope".to_vec()).await.unwrap();
 
     let summary = pull_and_apply(&mut engine, &client, now()).await.unwrap();
-    assert_eq!(summary, SyncSummary { applied: 0, rejected: 1 });
+    assert_eq!(
+        summary,
+        SyncSummary {
+            applied: 0,
+            rejected: 1
+        }
+    );
 }
 
 #[tokio::test]
@@ -92,7 +104,13 @@ async fn item_sync_over_a_direct_tcp_connection_converges_two_engines() {
     drop(dialer_conn); // close the write side so recv_over_direct's read loop terminates
 
     let summary = recv_over_direct(&mut accepted_conn, &mut b, now()).await.unwrap();
-    assert_eq!(summary, SyncSummary { applied: 1, rejected: 0 });
+    assert_eq!(
+        summary,
+        SyncSummary {
+            applied: 1,
+            rejected: 0
+        }
+    );
     assert_eq!(b.get_item(&item_id).unwrap().inline_payload, b"hello over LAN");
 }
 
@@ -147,13 +165,26 @@ async fn send_to_peer_falls_back_to_relay_with_no_known_address() {
         _ => unreachable!(),
     };
 
-    let path = send_to_peer(&a, b_device_id, &LogEntry::Item(op), None, &client, Duration::from_secs(2))
-        .await
-        .unwrap();
+    let path = send_to_peer(
+        &a,
+        b_device_id,
+        &LogEntry::Item(op),
+        None,
+        &client,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
     assert_eq!(path, SendPath::Relay);
 
     let summary = pull_and_apply(&mut b, &client, now()).await.unwrap();
-    assert_eq!(summary, SyncSummary { applied: 1, rejected: 0 });
+    assert_eq!(
+        summary,
+        SyncSummary {
+            applied: 1,
+            rejected: 0
+        }
+    );
     assert_eq!(b.get_item(&item_id).unwrap().inline_payload, b"no address known");
 }
 
@@ -187,7 +218,13 @@ async fn send_to_peer_falls_back_to_relay_when_direct_is_refused() {
     assert_eq!(path, SendPath::Relay);
 
     let summary = pull_and_apply(&mut b, &client, now()).await.unwrap();
-    assert_eq!(summary, SyncSummary { applied: 1, rejected: 0 });
+    assert_eq!(
+        summary,
+        SyncSummary {
+            applied: 1,
+            rejected: 0
+        }
+    );
     assert_eq!(b.get_item(&item_id).unwrap().inline_payload, b"direct is stale");
 }
 
@@ -213,7 +250,13 @@ async fn device_offline_during_rotation_recovers_by_polling_its_control_token() 
     assert!(d.current_epoch() != a.current_epoch());
 
     let recovery_summary = pull_and_apply_control(&mut d, &client, now()).await.unwrap();
-    assert_eq!(recovery_summary, SyncSummary { applied: 1, rejected: 0 });
+    assert_eq!(
+        recovery_summary,
+        SyncSummary {
+            applied: 1,
+            rejected: 0
+        }
+    );
     assert_eq!(d.current_epoch(), a.current_epoch());
 }
 
@@ -226,7 +269,9 @@ async fn pair_response_delivered_via_relay_survives_an_unrelated_control_poll() 
 
     let request = new_device.pair_request();
     let response = existing.accept_pair_request(&request).unwrap();
-    deliver_pair_response(&client, &new_device.device_id(), &response).await.unwrap();
+    deliver_pair_response(&client, &new_device.device_id(), &response)
+        .await
+        .unwrap();
 
     let control_summary = pull_and_apply_control(&mut new_device, &client, now()).await.unwrap();
     assert_eq!(control_summary, SyncSummary::default());
@@ -260,7 +305,13 @@ async fn device_offline_across_multiple_rotations_catches_up_in_one_poll() {
     assert_eq!(d.current_epoch(), epoch_1.as_ref());
 
     let recovery_summary = pull_and_apply_control(&mut d, &client, now()).await.unwrap();
-    assert_eq!(recovery_summary, SyncSummary { applied: 2, rejected: 0 });
+    assert_eq!(
+        recovery_summary,
+        SyncSummary {
+            applied: 2,
+            rejected: 0
+        }
+    );
     assert_eq!(d.current_epoch(), a.current_epoch());
     assert_eq!(d.current_epoch().unwrap().epoch, 3);
 }

@@ -183,6 +183,9 @@ mod tests {
         // 23:00Z the day before is "yesterday" in UTC but "today" at UTC+2.
         let late_yesterday = NOW - 13 * 60 * 60 * 1000;
         assert_eq!(DateBucket::of(late_yesterday, NOW, 0), DateBucket::Yesterday);
-        assert_eq!(DateBucket::of(late_yesterday, NOW, 2 * 60 * 60 * 1000), DateBucket::Today);
+        assert_eq!(
+            DateBucket::of(late_yesterday, NOW, 2 * 60 * 60 * 1000),
+            DateBucket::Today
+        );
     }
 }

@@ -5,13 +5,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{broadcast, Mutex as AsyncMutex};
+use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use tokio::task::JoinHandle;
 
 use stash_transport::{DirectListener, MailboxClient, TransportError};
 
-use crate::sync::{self, SyncError, SyncSummary};
 use crate::Engine;
+use crate::sync::{self, SyncError, SyncSummary};
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -148,10 +148,7 @@ mod tests {
         (MailboxClient::new(format!("http://{addr}")), dir)
     }
 
-    async fn recv_matching<F: Fn(&SyncTick) -> bool>(
-        rx: &mut broadcast::Receiver<SyncTick>,
-        predicate: F,
-    ) -> SyncTick {
+    async fn recv_matching<F: Fn(&SyncTick) -> bool>(rx: &mut broadcast::Receiver<SyncTick>, predicate: F) -> SyncTick {
         timeout(Duration::from_secs(5), async {
             loop {
                 let tick = rx.recv().await.unwrap();
@@ -222,10 +219,16 @@ mod tests {
             _ => unreachable!(),
         };
         let mut conn = stash_transport::DirectConnection::connect(addr).await.unwrap();
-        sync::send_over_direct(&mut conn, &a, b_device_id, &LogEntry::Item(op)).await.unwrap();
+        sync::send_over_direct(&mut conn, &a, b_device_id, &LogEntry::Item(op))
+            .await
+            .unwrap();
         drop(conn); // close the write side so the accepted connection's read loop can finish
 
-        recv_matching(&mut ticks, |t| matches!(t, SyncTick::DirectReceived(s) if s.applied > 0)).await;
+        recv_matching(
+            &mut ticks,
+            |t| matches!(t, SyncTick::DirectReceived(s) if s.applied > 0),
+        )
+        .await;
 
         let guard = b.lock().await;
         assert_eq!(guard.get_item(&item_id).unwrap().inline_payload, b"via direct accept");
@@ -254,10 +257,18 @@ mod tests {
         let b = Engine::new_genesis(DeviceIdentity::generate());
         let b = Arc::new(AsyncMutex::new(b));
 
-        let background = BackgroundSync::spawn(Arc::clone(&b), MailboxClient::disabled(), None, Duration::from_millis(10));
+        let background = BackgroundSync::spawn(
+            Arc::clone(&b),
+            MailboxClient::disabled(),
+            None,
+            Duration::from_millis(10),
+        );
         let mut ticks = background.subscribe();
 
         let outcome = timeout(Duration::from_millis(100), ticks.recv()).await;
-        assert!(outcome.is_err(), "no relay configured should never produce a MailboxPolled/ControlPolled tick");
+        assert!(
+            outcome.is_err(),
+            "no relay configured should never produce a MailboxPolled/ControlPolled tick"
+        );
     }
 }

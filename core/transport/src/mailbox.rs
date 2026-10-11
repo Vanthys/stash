@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures_util::StreamExt;
 
-use stash_schema::{framing, hex, MailboxToken};
+use stash_schema::{MailboxToken, framing, hex};
 
 const PROGRESS_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -263,7 +263,8 @@ mod tests {
 
     async fn spawn_test_relay_private(accepted: [u8; 32]) -> (String, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        let state = stash_server::AppState::open_private(dir.path(), Some(std::collections::HashSet::from([accepted]))).unwrap();
+        let state = stash_server::AppState::open_private(dir.path(), Some(std::collections::HashSet::from([accepted])))
+            .unwrap();
         let router = stash_server::build_router(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -359,7 +360,11 @@ mod tests {
         let upload_progress = upload_progress.lock().unwrap().clone();
         assert!(upload_progress.len() > 1, "expected more than one progress callback");
         assert!(upload_progress.iter().all(|&(_, t)| t == total));
-        assert_eq!(upload_progress.last().unwrap().0, total, "last callback should reach the full size");
+        assert_eq!(
+            upload_progress.last().unwrap().0,
+            total,
+            "last callback should reach the full size"
+        );
         assert!(
             upload_progress.windows(2).all(|w| w[0].0 <= w[1].0),
             "bytes-sent should only ever increase"
@@ -419,10 +424,25 @@ mod tests {
     async fn disabled_fails_every_method_with_no_relay_configured() {
         let client = MailboxClient::disabled();
 
-        assert!(matches!(client.push(&[7u8; 32], b"hello".to_vec()).await, Err(TransportError::NoRelayConfigured)));
-        assert!(matches!(client.pull(&[7u8; 32]).await, Err(TransportError::NoRelayConfigured)));
-        assert!(matches!(client.put_blob(b"ciphertext".to_vec()).await, Err(TransportError::NoRelayConfigured)));
-        assert!(matches!(client.get_blob(&[0u8; 32]).await, Err(TransportError::NoRelayConfigured)));
-        assert!(matches!(client.ack_blob(&[0u8; 32]).await, Err(TransportError::NoRelayConfigured)));
+        assert!(matches!(
+            client.push(&[7u8; 32], b"hello".to_vec()).await,
+            Err(TransportError::NoRelayConfigured)
+        ));
+        assert!(matches!(
+            client.pull(&[7u8; 32]).await,
+            Err(TransportError::NoRelayConfigured)
+        ));
+        assert!(matches!(
+            client.put_blob(b"ciphertext".to_vec()).await,
+            Err(TransportError::NoRelayConfigured)
+        ));
+        assert!(matches!(
+            client.get_blob(&[0u8; 32]).await,
+            Err(TransportError::NoRelayConfigured)
+        ));
+        assert!(matches!(
+            client.ack_blob(&[0u8; 32]).await,
+            Err(TransportError::NoRelayConfigured)
+        ));
     }
 }

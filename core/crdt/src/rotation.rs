@@ -2,10 +2,10 @@
 
 use std::collections::HashMap;
 
-use stash_crypto::{verify_signature, CryptoError, DeviceIdentity};
+use stash_crypto::{CryptoError, DeviceIdentity, verify_signature};
 use stash_schema::{
-    leave_signing_bytes, DeviceId, DevicePublicIdentity, EpochCatchupRequest,
-    EpochCatchupResponse, EpochRotate, EpochWrap, MembershipOp,
+    DeviceId, DevicePublicIdentity, EpochCatchupRequest, EpochCatchupResponse, EpochRotate, EpochWrap, MembershipOp,
+    leave_signing_bytes,
 };
 
 #[derive(Debug)]
@@ -78,10 +78,7 @@ impl MembershipSet {
                 removed_by,
                 signature,
             } => {
-                let remover = self
-                    .members
-                    .get(removed_by)
-                    .ok_or(RotationError::NotActiveMember)?;
+                let remover = self.members.get(removed_by).ok_or(RotationError::NotActiveMember)?;
                 verify_signature(
                     &remover.ed25519_public,
                     &leave_signing_bytes(device_id, removed_by),
@@ -172,10 +169,13 @@ pub fn initiate_rotation(
     };
     rotate.signature = identity.sign(&rotate.signing_bytes());
 
-    Ok((rotate, EpochState {
-        epoch: next_epoch,
-        secret,
-    }))
+    Ok((
+        rotate,
+        EpochState {
+            epoch: next_epoch,
+            secret,
+        },
+    ))
 }
 
 pub fn apply_rotation(
@@ -186,12 +186,8 @@ pub fn apply_rotation(
     let initiator = membership
         .get(&rotate.initiator)
         .ok_or(RotationError::NotActiveMember)?;
-    verify_signature(
-        &initiator.ed25519_public,
-        &rotate.signing_bytes(),
-        &rotate.signature,
-    )
-    .map_err(|_| RotationError::BadSignature)?;
+    verify_signature(&initiator.ed25519_public, &rotate.signing_bytes(), &rotate.signature)
+        .map_err(|_| RotationError::BadSignature)?;
 
     let my_id = identity.device_id();
     match rotate.wraps.iter().find(|w| w.recipient == my_id) {
@@ -232,11 +228,7 @@ pub fn apply_catchup_response(
     responder_x25519_public: &[u8; 32],
     response: &EpochCatchupResponse,
 ) -> Result<EpochState, RotationError> {
-    let secret = identity.unwrap_secret(
-        responder_x25519_public,
-        &response.wrap.nonce,
-        &response.wrap.ciphertext,
-    )?;
+    let secret = identity.unwrap_secret(responder_x25519_public, &response.wrap.nonce, &response.wrap.ciphertext)?;
     Ok(EpochState {
         epoch: response.epoch,
         secret,

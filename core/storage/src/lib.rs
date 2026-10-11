@@ -28,7 +28,9 @@ pub enum StorageError {
     /// Decrypted, but the plaintext didn't decode.
     Malformed,
     /// Table exists in an older layout. No migration; the app offers a local data reset.
-    IncompatibleSchema { table: &'static str },
+    IncompatibleSchema {
+        table: &'static str,
+    },
 }
 
 impl From<rusqlite::Error> for StorageError {
@@ -67,7 +69,9 @@ pub(crate) fn ensure_columns(
     required: &[&str],
 ) -> Result<(), StorageError> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let existing: Vec<String> = stmt.query_map([], |row| row.get::<_, String>(1))?.collect::<Result<_, _>>()?;
+    let existing: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
     if existing.is_empty() || required.iter().all(|c| existing.iter().any(|e| e == c)) {
         Ok(())
     } else {

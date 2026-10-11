@@ -2,10 +2,10 @@
 //! self-signed `MembershipOp::Join`. Trust comes from the human completing the
 //! out-of-band exchange (QR, NFC), not from any pre-shared key.
 
-use stash_crypto::{hmac_sha256, verify_signature, CryptoError, DeviceIdentity};
+use stash_crypto::{CryptoError, DeviceIdentity, hmac_sha256, verify_signature};
 use stash_schema::{DeviceId, EpochWrap, MailboxToken, MembershipOp, PairResponse};
 
-use crate::rotation::{self_signed_join, EpochState};
+use crate::rotation::{EpochState, self_signed_join};
 
 /// Stable pairing-response address. Must differ from `control_token`, because
 /// the control-channel drain would discard a `PairResponse` found there.
@@ -83,15 +83,27 @@ pub fn apply_pair_response(
     else {
         return Err(PairingError::InvalidRequest);
     };
-    verify_signature(&sender_device.ed25519_public, &sender_device.signing_bytes(), sender_join_sig)
-        .map_err(|_| PairingError::InvalidRequest)?;
-    verify_signature(&sender_device.ed25519_public, &response.signing_bytes(), &response.signature)
-        .map_err(|_| PairingError::BadSignature)?;
+    verify_signature(
+        &sender_device.ed25519_public,
+        &sender_device.signing_bytes(),
+        sender_join_sig,
+    )
+    .map_err(|_| PairingError::InvalidRequest)?;
+    verify_signature(
+        &sender_device.ed25519_public,
+        &response.signing_bytes(),
+        &response.signature,
+    )
+    .map_err(|_| PairingError::BadSignature)?;
 
     if response.wrap.recipient != identity.device_id() {
         return Err(PairingError::WrongRecipient);
     }
-    let secret = identity.unwrap_secret(&sender_device.x25519_public, &response.wrap.nonce, &response.wrap.ciphertext)?;
+    let secret = identity.unwrap_secret(
+        &sender_device.x25519_public,
+        &response.wrap.nonce,
+        &response.wrap.ciphertext,
+    )?;
 
     Ok((
         response.sender_join.clone(),

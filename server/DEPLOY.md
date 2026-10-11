@@ -5,11 +5,29 @@ never sees plaintext or keys. TLS in front of it only hides metadata.
 
 ## Quickstart
 
+The image is published to `ghcr.io/vanthys/stash-relay`, which is private.
+Log in once with a classic personal access token that has the
+`read:packages` scope:
+
 ```sh
-cd server
+echo <token> | docker login ghcr.io -u <github-user> --password-stdin
+```
+
+Then, with `compose.yml` (and optionally `.env.example`) in a directory:
+
+```sh
 mkdir -p data && sudo chown 10001:10001 data   # the container runs as uid 10001
 cp .env.example .env                           # optional: only for a private relay
-docker compose up -d --build
+docker compose up -d
+```
+
+`:main` follows the main branch. Pin a release with `:<version>` or a
+commit with `:sha-<short>` instead.
+
+To build from source instead, from the repository root:
+
+```sh
+docker build -f server/Dockerfile -t ghcr.io/vanthys/stash-relay:main .
 ```
 
 It listens on `127.0.0.1:7420`. Put your reverse proxy in front of it, for
@@ -60,6 +78,8 @@ curl -I http://127.0.0.1:7420/mailbox/$(printf '%064x' 1)
 - Blobs live in `data/` and expire after 7 days if never fetched. Mailbox
   entries are in memory only and vanish on restart; devices catch up from
   their own logs on the next sync.
-- Update: `git pull && docker compose up -d --build`. Logs:
+- Update: `docker compose pull && docker compose up -d`. Logs:
   `docker compose logs -f`.
 - One instance only: the in-memory mailbox isn't shared between replicas.
+- The image is just the static binary, with no shell, so `docker exec … sh`
+  won't work. Use the logs, or inspect `data/` from the host.

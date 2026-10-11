@@ -53,17 +53,24 @@ fn a_device_offline_during_rotation_recovers_via_the_control_channel() {
     let (leave, rotate) = a.remove_device(c.device_id(), 2).unwrap();
     let _ = leave;
 
-    let (_regular_token, regular_envelope) = a.seal_for(d.device_id(), &LogEntry::EpochRotate(rotate.clone())).unwrap();
+    let (_regular_token, regular_envelope) = a
+        .seal_for(d.device_id(), &LogEntry::EpochRotate(rotate.clone()))
+        .unwrap();
     assert!(
         d.open_from_mailbox(now(), &regular_envelope).is_err(),
         "a stale device cannot open a mailbox envelope sealed under an epoch it doesn't have"
     );
 
-    let control_envelope = a.seal_for_control(d.device_id(), &LogEntry::EpochRotate(rotate)).unwrap();
+    let control_envelope = a
+        .seal_for_control(d.device_id(), &LogEntry::EpochRotate(rotate))
+        .unwrap();
     assert_eq!(control_envelope.control_token, d.own_control_token());
 
     let event = d.open_from_control(now(), &control_envelope).unwrap();
-    assert!(matches!(event, InboundEvent::EpochRotationApplied(RotationOutcome::Included(_))));
+    assert!(matches!(
+        event,
+        InboundEvent::EpochRotationApplied(RotationOutcome::Included(_))
+    ));
     assert_eq!(d.current_epoch(), a.current_epoch());
 }
 
@@ -86,7 +93,10 @@ fn pairing_then_item_sync_converges_two_engines() {
     let (_token, envelope) = existing.seal_for(new_device.device_id(), &LogEntry::Item(op)).unwrap();
     new_device.open_from_mailbox(now(), &envelope).unwrap();
 
-    assert_eq!(new_device.get_item(&item_id).unwrap().inline_payload, b"paired for real");
+    assert_eq!(
+        new_device.get_item(&item_id).unwrap().inline_payload,
+        b"paired for real"
+    );
 }
 
 #[test]
@@ -117,7 +127,11 @@ fn accepting_a_pair_request_broadcasts_the_new_member_like_any_join() {
     existing.accept_pair_request(&request).unwrap();
 
     let sealed = existing.seal_for_all_members(&LogEntry::Membership(request)).unwrap();
-    assert_eq!(sealed.len(), 2, "every other member gets notified, including the new device itself");
+    assert_eq!(
+        sealed.len(),
+        2,
+        "every other member gets notified, including the new device itself"
+    );
     let third_token = existing.current_epoch().unwrap().mailbox_token(&third.device_id());
     let (_token, envelope) = sealed
         .iter()
@@ -180,10 +194,7 @@ fn item_log_survives_a_real_restart() {
 
     let same_identity = DeviceIdentity::from_secret_bytes(ed25519_seed, x25519_secret);
     let reopened = Engine::open(same_identity, dir.path(), TEST_STORAGE_KEY).unwrap();
-    assert_eq!(
-        reopened.get_item(&id).unwrap().inline_payload,
-        b"edited before restart"
-    );
+    assert_eq!(reopened.get_item(&id).unwrap().inline_payload, b"edited before restart");
 }
 
 #[test]
@@ -214,7 +225,10 @@ fn membership_and_epoch_survive_a_real_restart() {
     let item_id = item_id_of(&op);
     let (_token, envelope) = existing.seal_for(reopened.device_id(), &LogEntry::Item(op)).unwrap();
     reopened.open_from_mailbox(now(), &envelope).unwrap();
-    assert_eq!(reopened.get_item(&item_id).unwrap().inline_payload, b"after your reboot");
+    assert_eq!(
+        reopened.get_item(&item_id).unwrap().inline_payload,
+        b"after your reboot"
+    );
 }
 
 fn item_id_of(op: &ItemOp) -> ItemId {
@@ -262,7 +276,8 @@ fn open_from_mailbox_roundtrips_a_membership_op() {
 #[test]
 fn add_attachment_then_get_plaintext_roundtrips() {
     let dir = tempfile::tempdir().unwrap();
-    let mut engine = Engine::new_genesis_with_storage(DeviceIdentity::generate(), dir.path(), TEST_STORAGE_KEY).unwrap();
+    let mut engine =
+        Engine::new_genesis_with_storage(DeviceIdentity::generate(), dir.path(), TEST_STORAGE_KEY).unwrap();
 
     let op = engine
         .add_attachment(now(), "image/png", "image/png", b"fake png bytes")
@@ -270,7 +285,10 @@ fn add_attachment_then_get_plaintext_roundtrips() {
     let id = item_id_of(&op);
 
     let item = engine.get_item(&id).unwrap();
-    assert!(item.inline_payload.is_empty(), "attachment items carry no inline payload");
+    assert!(
+        item.inline_payload.is_empty(),
+        "attachment items carry no inline payload"
+    );
     let attachment = item.attachment.as_ref().unwrap();
     // 16-byte Poly1305 tag.
     assert_eq!(attachment.size_bytes, b"fake png bytes".len() as u64 + 16);
@@ -291,7 +309,8 @@ fn add_attachment_without_storage_is_refused() {
 #[test]
 fn attachment_from_a_peer_with_no_local_blob_yet_is_blob_missing() {
     let dir = tempfile::tempdir().unwrap();
-    let mut engine = Engine::new_genesis_with_storage(DeviceIdentity::generate(), dir.path(), TEST_STORAGE_KEY).unwrap();
+    let mut engine =
+        Engine::new_genesis_with_storage(DeviceIdentity::generate(), dir.path(), TEST_STORAGE_KEY).unwrap();
 
     let id = new_item_id();
     let ts = 1;

@@ -7,7 +7,7 @@ use std::ops::Bound;
 use stash_schema::{HlcTimestamp, ItemId, StashItem};
 
 use crate::query::{DateBucket, Group, GroupBy, GroupKey, Query, SortOrder};
-use crate::{classify, tokenize, ItemKind};
+use crate::{ItemKind, classify, tokenize};
 
 #[derive(Debug, Clone)]
 struct Doc {
@@ -332,14 +332,20 @@ mod tests {
     fn sorts_ascending_and_by_modified() {
         let mut index = sample();
         assert_eq!(
-            ids(&index.query(&Query { sort: SortOrder::CreatedAsc, ..query("") })),
+            ids(&index.query(&Query {
+                sort: SortOrder::CreatedAsc,
+                ..query("")
+            })),
             [5, 1, 2, 3, 4]
         );
         let mut edited = note(1, NOW - 3 * DAY, "Meeting notes");
         edited.modified_at = pack(NOW + 1000, 0, 0);
         index.upsert(&edited);
         assert_eq!(
-            ids(&index.query(&Query { sort: SortOrder::ModifiedDesc, ..query("") })),
+            ids(&index.query(&Query {
+                sort: SortOrder::ModifiedDesc,
+                ..query("")
+            })),
             [1, 4, 3, 2, 5]
         );
     }
@@ -372,7 +378,12 @@ mod tests {
         let summary: Vec<_> = groups.iter().map(|g| (g.key.id(), g.items.len())).collect();
         assert_eq!(
             summary,
-            [("date:today", 1), ("date:yesterday", 1), ("date:past_week", 2), ("date:older", 1)]
+            [
+                ("date:today", 1),
+                ("date:yesterday", 1),
+                ("date:past_week", 2),
+                ("date:older", 1)
+            ]
         );
     }
 
@@ -400,6 +411,9 @@ mod tests {
 
         let rebuilt = index(&[note(1, NOW, "final version")]);
         assert_eq!(incremental.postings, rebuilt.postings);
-        assert_eq!(incremental.docs.keys().collect::<Vec<_>>(), rebuilt.docs.keys().collect::<Vec<_>>());
+        assert_eq!(
+            incremental.docs.keys().collect::<Vec<_>>(),
+            rebuilt.docs.keys().collect::<Vec<_>>()
+        );
     }
 }
