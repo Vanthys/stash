@@ -134,6 +134,12 @@ class StashService extends ChangeNotifier {
 
   void _rerunQuery() => unawaited(_runQuery().then((_) => notifyListeners()));
 
+  /// Coalesces item event bursts into at most one query per window.
+  void _scheduleQuery() {
+    if (_queryDebounce?.isActive ?? false) return;
+    _queryDebounce = Timer(const Duration(milliseconds: 250), _rerunQuery);
+  }
+
   Future<void> _runQuery() async {
     if (!hasHandle) return;
     final generation = ++_queryGeneration;
@@ -406,14 +412,14 @@ class StashService extends ChangeNotifier {
         }
         // A finished upload always ends in an ItemUpsert.
         transferProgress.remove(_cacheKey(field0.id));
-        _rerunQuery();
+        _scheduleQuery();
       case StashEvent_ItemRemoved(:final id):
         items.removeWhere((i) => _bytesEqual(i.id, id));
         _attachmentCache.remove(_cacheKey(id));
         _thumbnailCache.remove(_cacheKey(id));
         transferProgress.remove(_cacheKey(id));
         unawaited(_deleteThumbnailFile(_cacheKey(id)));
-        _rerunQuery();
+        _scheduleQuery();
       case StashEvent_TransferProgress(:final itemId, :final direction, :final sentBytes, :final totalBytes):
         transferProgress[_cacheKey(itemId)] = TransferProgressInfo(
           direction: direction,
@@ -442,7 +448,9 @@ class StashService extends ChangeNotifier {
         lastSyncSummary = summary;
         lastSyncAt = DateTime.now();
         // Items pulled from peers get no ItemUpsert of their own.
-        unawaited(Future.wait([_refreshItems(), _refreshMembers()]).then((_) => notifyListeners()));
+        if (summary.applied > BigInt.zero) {
+          unawaited(Future.wait([_refreshItems(), _refreshMembers()]).then((_) => notifyListeners()));
+        }
     }
     notifyListeners();
   }
@@ -757,7 +765,7 @@ class StashService extends ChangeNotifier {
       final summary = await handle.syncNow();
       lastSyncSummary = summary;
       lastSyncAt = DateTime.now();
-      await Future.wait([_refreshItems(), _refreshMembers()]);
+      if (summary.applied > BigInt.zero) await Future.wait([_refreshItems(), _refreshMembers()]);
       return summary;
     } finally {
       syncing = false;
