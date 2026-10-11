@@ -73,6 +73,7 @@ class _ItemCardState extends State<ItemCard> {
       return null;
     } finally {
       await document?.dispose();
+      service.releaseAttachmentTempFile(path);
     }
   }
 
@@ -83,12 +84,12 @@ class _ItemCardState extends State<ItemCard> {
     if (cached != null) return cached;
     final path = await service.attachmentTempFilePath(widget.item);
     if (path == null) return null;
-    final bytes = await FcNativeVideoThumbnail().saveThumbnailToBytes(
-      srcFile: path,
-      width: 400,
-      height: 400,
-      quality: 60,
-    );
+    final Uint8List? bytes;
+    try {
+      bytes = await FcNativeVideoThumbnail().saveThumbnailToBytes(srcFile: path, width: 400, height: 400, quality: 60);
+    } finally {
+      service.releaseAttachmentTempFile(path);
+    }
     if (bytes != null) await service.cacheThumbnail(widget.item.id, bytes);
     return bytes;
   }
