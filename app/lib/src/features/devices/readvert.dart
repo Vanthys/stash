@@ -17,7 +17,7 @@ class _ResyncAllButtonState extends State<ResyncAllButton> {
   bool _busy = false;
 
   Future<void> _run() async {
-    final service = context.read<StashService>();
+    final service = context.read<SyncModel>();
     setState(() => _busy = true);
     try {
       final count = await service.resyncAll();

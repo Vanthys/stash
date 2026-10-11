@@ -69,7 +69,10 @@ stash/
         │   ├── rust/                # FRB-generated Dart bindings (gitignored; `just codegen`)
         │   ├── core/                # App services, themes, router
         │   │   └── services/
-        │   │       └── stash_service.dart  # Wraps the FRB Rust runtime & streams
+        │   │       ├── stash_service.dart  # Session: Rust handle, lifecycle, relay, routes events to the models
+        │   │       ├── items_model.dart    # Items, query, attachments, transfer progress
+        │   │       ├── sync_model.dart     # Sync status and the background loop
+        │   │       └── devices_model.dart  # Members, pending devices, nicknames
         │   └── features/            # Feature-first UI
         │       ├── home/            # Item grid, cards & viewer
         │       ├── compose/         # Text / Link / File composer

@@ -39,19 +39,19 @@ class _DebugBodyState extends State<DebugBody> {
 
   List<(String, String)> _rows(StashService service) {
     final id = service.ownDeviceId;
-    final pending = service.members.where((m) => !m.isSelf && service.isPendingMember(m.deviceId)).length;
-    final lastSync = service.lastSyncAt;
+    final pending = service.devices.members.where((m) => !m.isSelf && service.devices.isPendingMember(m.deviceId)).length;
+    final lastSync = service.sync.lastSyncAt;
     return [
       ('App version', _version ?? '…'),
       ('Platform', '${Platform.operatingSystem} ${Platform.operatingSystemVersion}'),
       ('Device ID', id == null ? '—' : base64Url.encode(id).replaceAll('=', '')),
       ('Stash state', service.lifecycle.name),
       ('Relay', _relayUrl ?? (service.hasRelay ? 'configured' : 'none')),
-      ('Background sync', service.backgroundSyncOn ? 'on' : 'off'),
+      ('Background sync', service.sync.backgroundSyncOn ? 'on' : 'off'),
       ('Last sync', lastSync == null ? 'never' : lastSync.toIso8601String()),
-      ('Sync error', service.syncError ?? 'none'),
-      ('Items', '${service.items.length}'),
-      ('Devices', '${service.members.length}${pending > 0 ? ' ($pending pending)' : ''}'),
+      ('Sync error', service.sync.syncError ?? 'none'),
+      ('Items', '${service.items.items.length}'),
+      ('Devices', '${service.devices.members.length}${pending > 0 ? ' ($pending pending)' : ''}'),
       ('Data folder', _dataDir ?? '…'),
     ];
   }
@@ -68,6 +68,9 @@ class _DebugBodyState extends State<DebugBody> {
   @override
   Widget build(BuildContext context) {
     final service = context.watch<StashService>();
+    context.watch<ItemsModel>();
+    context.watch<SyncModel>();
+    context.watch<DevicesModel>();
     final rows = _rows(service);
     return Padding(
       padding: const EdgeInsets.all(16),
@@ -102,10 +105,10 @@ class _DebugBodyState extends State<DebugBody> {
                 label: const Text('Copy diagnostics'),
               ),
               OutlinedButton.icon(
-                onPressed: service.syncing
+                onPressed: service.sync.syncing
                     ? null
                     : () => _run('Sync', () async {
-                        await service.syncNow();
+                        await service.sync.syncNow();
                         return 'Sync finished';
                       }),
                 icon: const Icon(Icons.sync),
@@ -113,7 +116,7 @@ class _DebugBodyState extends State<DebugBody> {
               ),
               OutlinedButton.icon(
                 onPressed: () => _run('Resend', () async {
-                  final n = await service.resyncAll();
+                  final n = await service.sync.resyncAll();
                   return 'Resent $n item${n == 1 ? '' : 's'}';
                 }),
                 icon: const Icon(Icons.upload),

@@ -48,11 +48,11 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   bool get _dirty => _editing && _editController!.text != _editBase;
 
   /// `widget.item` goes stale on edits; falls back to it once removed.
-  ItemView get _item => context.read<StashService>().itemById(widget.item.id) ?? widget.item;
+  ItemView get _item => context.read<ItemsModel>().itemById(widget.item.id) ?? widget.item;
 
-  late final StashService _service = context.read<StashService>();
+  late final ItemsModel _service = context.read<ItemsModel>();
 
-  bool get _removed => context.read<StashService>().itemById(widget.item.id) == null;
+  bool get _removed => context.read<ItemsModel>().itemById(widget.item.id) == null;
 
   @override
   void initState() {
@@ -149,7 +149,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     if (!mounted) return;
     setState(() => _saving = true);
     try {
-      final saved = await context.read<StashService>().editTextItem(widget.item.id, text);
+      final saved = await context.read<ItemsModel>().editTextItem(widget.item.id, text);
       if (!mounted) return;
       if (saved) {
         _stopEditing();
@@ -194,7 +194,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
         await SharePlus.instance.share(ShareParams(files: [XFile(path)], fileNameOverrides: [widget.item.contentType]));
         return;
       }
-      final bytes = await context.read<StashService>().attachmentBytes(widget.item.id);
+      final bytes = await context.read<ItemsModel>().attachmentBytes(widget.item.id);
       if (bytes == null) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Attachment unavailable')));
@@ -222,7 +222,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
 
   @override
   Widget build(BuildContext context) {
-    final service = context.watch<StashService>();
+    final service = context.watch<ItemsModel>();
     final item = _item;
     final removed = _removed;
     return PopScope(
@@ -289,7 +289,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
 
   Widget _viewerScaffold(
     BuildContext context,
-    StashService service,
+    ItemsModel service,
     ItemView item,
     bool removed,
   ) {

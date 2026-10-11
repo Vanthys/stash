@@ -48,14 +48,14 @@ class ShareIntentService {
       try {
         switch (file.type) {
           case SharedMediaType.text:
-            await _stash.addTextItem(file.path);
+            await _stash.items.addTextItem(file.path);
           case SharedMediaType.url:
-            await _stash.addLinkItem(file.path);
+            await _stash.items.addLinkItem(file.path);
           case SharedMediaType.image:
           case SharedMediaType.video:
           case SharedMediaType.file:
             final bytes = await File(file.path).readAsBytes();
-            await _stash.addFileItem(
+            await _stash.items.addFileItem(
               mimeType: file.mimeType ?? 'application/octet-stream',
               fileName: file.path.split(Platform.pathSeparator).last,
               bytes: bytes,

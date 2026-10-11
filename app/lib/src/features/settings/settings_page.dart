@@ -80,11 +80,11 @@ class _SettingsPageState extends State<SettingsPage> {
         return '$mode · ${theme.useSystemColors ? 'system colors' : '${theme.accent.label} accent'}';
       case _Group.sync:
         if (!service.hasRelay) return 'No relay · items stay on this device';
-        if (service.syncError != null) return 'Relay problem · tap for details';
-        return 'Relay configured · background sync ${service.backgroundSyncOn ? 'on' : 'off'}';
+        if (service.sync.syncError != null) return 'Relay problem · tap for details';
+        return 'Relay configured · background sync ${service.sync.backgroundSyncOn ? 'on' : 'off'}';
       case _Group.devices:
-        final count = service.members.length;
-        final pending = service.members.where((m) => !m.isSelf && service.isPendingMember(m.deviceId)).length;
+        final count = service.devices.members.length;
+        final pending = service.devices.members.where((m) => !m.isSelf && service.devices.isPendingMember(m.deviceId)).length;
         return '$count device${count == 1 ? '' : 's'}${pending > 0 ? ' · $pending waiting to connect' : ''}';
       case _Group.links:
         return links.enabled ? 'On' : 'Off';
@@ -110,7 +110,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }) {
     final scheme = Theme.of(context).colorScheme;
     final danger = group == _Group.leave;
-    final warn = group == _Group.sync && service.hasRelay && service.syncError != null;
+    final warn = group == _Group.sync && service.hasRelay && service.sync.syncError != null;
     final color = danger || warn ? scheme.error : null;
     return ListTile(
       leading: Icon(group.icon, color: color),
@@ -159,6 +159,8 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     final service = context.watch<StashService>();
+    context.watch<SyncModel>();
+    context.watch<DevicesModel>();
     final theme = context.watch<ThemeSettings>();
     final links = context.watch<LinkPreviewService>();
     return LayoutBuilder(
@@ -264,9 +266,10 @@ class _RelayStatusState extends State<_RelayStatus> {
   @override
   Widget build(BuildContext context) {
     final service = context.watch<StashService>();
+    context.watch<SyncModel>();
     if (_loadedFor != service.hasRelay) _load(service);
     final scheme = Theme.of(context).colorScheme;
-    final lastSync = service.lastSyncAt;
+    final lastSync = service.sync.lastSyncAt;
 
     final IconData icon;
     final String title;
@@ -279,10 +282,10 @@ class _RelayStatusState extends State<_RelayStatus> {
       detail = 'Items stay on this device and nothing syncs. Add a relay below.';
       background = scheme.surfaceContainerHighest;
       foreground = scheme.onSurface;
-    } else if (service.syncError != null) {
+    } else if (service.sync.syncError != null) {
       icon = Icons.sync_problem_outlined;
       title = "Can't reach the relay";
-      detail = service.syncError;
+      detail = service.sync.syncError;
       background = scheme.errorContainer;
       foreground = scheme.onErrorContainer;
     } else {
@@ -347,7 +350,7 @@ class _SyncSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final service = context.watch<StashService>();
+    final service = context.watch<SyncModel>();
     final lastSync = service.lastSyncAt;
     final summary = service.lastSyncSummary;
     final path = service.lastSyncPath;
