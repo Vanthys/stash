@@ -12,7 +12,7 @@ import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
 
 import '../../core/services/stash_service.dart';
 import '../../core/utils/relative_time.dart';
-import '../../rust/api.dart';
+import '../../rust_api.dart';
 import 'item_viewer.dart';
 import 'link_preview_card.dart';
 import 'note_markdown.dart';

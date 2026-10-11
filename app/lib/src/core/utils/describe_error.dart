@@ -1,4 +1,4 @@
-import '../../rust/api.dart';
+import '../../rust_api.dart';
 
 /// Use instead of interpolating errors: the generated `ApiError` has no
 /// `toString()` override.

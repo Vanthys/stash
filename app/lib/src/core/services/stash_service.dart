@@ -1,52 +1,25 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 import 'package:flutter/services.dart' show PlatformException;
-import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../rust/api.dart';
+import '../../rust_api.dart';
 import '../utils/describe_error.dart';
-import 'app_log.dart';
+import '../utils/item_ids.dart';
 import '../utils/looks_like_url.dart';
+import 'app_log.dart';
+import 'attachment_store.dart';
 import 'identity_store.dart';
+import 'item_query.dart';
+import 'pending_members.dart';
+import 'transfer_progress.dart';
 
-extension ItemQueryCopy on ItemQuery {
-  ItemQuery copyWith({
-    String? text,
-    List<ItemKind>? kinds,
-    bool? unsyncedOnly,
-    SortOrder? sort,
-    GroupBy? groupBy,
-  }) =>
-      ItemQuery(
-        text: text ?? this.text,
-        kinds: kinds ?? this.kinds,
-        createdAfterMs: createdAfterMs,
-        createdBeforeMs: createdBeforeMs,
-        unsyncedOnly: unsyncedOnly ?? this.unsyncedOnly,
-        sort: sort ?? this.sort,
-        groupBy: groupBy ?? this.groupBy,
-      );
-
-  /// Drops every filter but keeps the view (sort and grouping).
-  ItemQuery cleared() => StashService.defaultQuery.copyWith(sort: sort, groupBy: groupBy);
-}
-
-class TransferProgressInfo {
-  final TransferDirection direction;
-  final int sentBytes;
-  final int totalBytes;
-
-  const TransferProgressInfo({required this.direction, required this.sentBytes, required this.totalBytes});
-
-  /// Null when `totalBytes` is unknown.
-  double? get fraction => totalBytes > 0 ? sentBytes / totalBytes : null;
-}
+export 'item_query.dart';
+export 'transfer_progress.dart';
 
 enum StashLifecycle {
   loading,
@@ -67,7 +40,6 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
   static const _viewSortKey = 'stash.view_sort';
   static const _viewGroupKey = 'stash.view_group';
   static const _joinPendingKey = 'stash.join_pending';
-  static const _pendingMembersKey = 'stash.pending_members';
 
   StashLifecycle lifecycle = StashLifecycle.loading;
   StashHandle? _handle;
@@ -84,18 +56,12 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
   /// Null if the item is no longer in the list.
   ItemView? itemById(Uint8List id) {
     for (final item in items) {
-      if (_bytesEqual(item.id, id)) return item;
+      if (bytesEqual(item.id, id)) return item;
     }
     return null;
   }
 
-  static const defaultQuery = ItemQuery(
-    text: '',
-    kinds: [],
-    unsyncedOnly: false,
-    sort: SortOrder.createdDesc,
-    groupBy: GroupBy.none,
-  );
+  static const defaultQuery = defaultItemQuery;
 
   /// Filtered in Rust. [items] stays unfiltered.
   ItemQuery query = defaultQuery;
@@ -171,13 +137,9 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
 
   StreamSubscription<StashEvent>? _eventSub;
 
-  /// Decrypted attachment bytes by item id. Unbounded.
-  final Map<String, Uint8List> _attachmentCache = {};
+  late final AttachmentStore _attachments = AttachmentStore(() => handle, onDownloadFinished: _clearProgress);
 
-  static const _tempFilePrefix = 'stash_attachment_';
-
-  /// Decrypted temp files by path, with how many callers hold each.
-  final Map<String, int> _tempFileHolders = {};
+  final PendingMembers _pending = PendingMembers();
 
   /// One-shot toast for outcomes that land while the causing screen is replaced.
   String? pendingNotice;
@@ -188,12 +150,6 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
     return notice;
   }
 
-  static String _cacheKey(Uint8List id) => base64Encode(id);
-
-  /// Also persisted to disk, since Android readily kills backgrounded apps.
-  final Map<String, Uint8List> _thumbnailCache = {};
-  Directory? _thumbnailCacheDir;
-
   /// Local only, never replicated.
   final Map<String, String> _deviceNicknames = {};
 
@@ -203,7 +159,7 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
   final Map<String, ValueNotifier<TransferProgressInfo?>> _transferProgress = {};
 
   /// Null while no transfer is running.
-  ValueListenable<TransferProgressInfo?> transferProgress(Uint8List id) => _progressNotifier(_cacheKey(id));
+  ValueListenable<TransferProgressInfo?> transferProgress(Uint8List id) => _progressNotifier(idKey(id));
 
   ValueNotifier<TransferProgressInfo?> _progressNotifier(String key) =>
       _transferProgress.putIfAbsent(key, () => ValueNotifier(null));
@@ -212,7 +168,7 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> bootstrap() async {
     WidgetsBinding.instance.addObserver(this);
-    unawaited(_purgeTempFiles());
+    unawaited(_attachments.purgeTempFiles());
     try {
       final identity = await _identityStore.read();
       if (identity == null) {
@@ -320,12 +276,11 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_joinPendingKey);
       await prefs.remove(_backgroundSyncKey);
-      await prefs.remove(_pendingMembersKey);
-      _pendingMembers = null;
+      await _pending.clearStored();
     });
     // `wipeAll` deletes secrets first, so the next launch starts clean anyway.
     await step('wipe', _identityStore.wipeAll);
-    await step('temp files', _purgeTempFiles);
+    await step('temp files', _attachments.purgeTempFiles);
     bootstrapError = failure == null ? null : 'Some local files could not be deleted: $failure';
     lifecycle = StashLifecycle.needsOnboarding;
     notifyListeners();
@@ -338,7 +293,7 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
     _handle = null;
     _pendingTimer?.cancel();
     _pendingTimer = null;
-    _pendingMembers = null;
+    _pending.unload();
     // Not awaited: cancelling this subscription can hang.
     final sub = _eventSub;
     _eventSub = null;
@@ -368,8 +323,7 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
     syncing = false;
     lastError = null;
     syncError = null;
-    _attachmentCache.clear();
-    _thumbnailCache.clear();
+    _attachments.clearMemory();
     _deviceNicknames.clear();
     for (final progress in _transferProgress.values) {
       progress.value = null;
@@ -383,7 +337,7 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
     _deviceNicknames
       ..clear()
       ..addAll(await _identityStore.allDeviceNicknames());
-    _thumbnailCacheDir = await _initThumbnailCacheDir();
+    await _attachments.init();
     await _loadView();
     await Future.wait([_refreshItems(), _refreshMembers()]);
     _watchPending();
@@ -419,37 +373,35 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
   void _onEvent(StashEvent event) {
     switch (event) {
       case StashEvent_ItemUpsert(:final field0):
-        final idx = items.indexWhere((i) => _bytesEqual(i.id, field0.id));
+        final idx = items.indexWhere((i) => bytesEqual(i.id, field0.id));
         if (idx >= 0) {
           items[idx] = field0;
         } else {
           items.insert(0, field0);
         }
         // A finished upload always ends in an ItemUpsert.
-        _clearProgress(_cacheKey(field0.id));
+        _clearProgress(idKey(field0.id));
         _scheduleQuery();
       case StashEvent_ItemRemoved(:final id):
-        items.removeWhere((i) => _bytesEqual(i.id, id));
-        _attachmentCache.remove(_cacheKey(id));
-        _thumbnailCache.remove(_cacheKey(id));
-        _clearProgress(_cacheKey(id));
-        unawaited(_deleteThumbnailFile(_cacheKey(id)));
+        items.removeWhere((i) => bytesEqual(i.id, id));
+        _attachments.forget(id);
+        _clearProgress(idKey(id));
         _scheduleQuery();
       case StashEvent_TransferProgress(:final itemId, :final direction, :final sentBytes, :final totalBytes):
-        _progressNotifier(_cacheKey(itemId)).value = TransferProgressInfo(
+        _progressNotifier(idKey(itemId)).value = TransferProgressInfo(
           direction: direction,
           sentBytes: sentBytes.toInt(),
           totalBytes: totalBytes.toInt(),
         );
         return;
       case StashEvent_MemberJoined(:final field0):
-        AppLog.instance.info('member joined: ${_cacheKey(Uint8List.fromList(field0.deviceId)).substring(0, 8)}');
-        if (!members.any((m) => _bytesEqual(m.deviceId, field0.deviceId))) {
+        AppLog.instance.info('member joined: ${idKey(Uint8List.fromList(field0.deviceId)).substring(0, 8)}');
+        if (!members.any((m) => bytesEqual(m.deviceId, field0.deviceId))) {
           members.add(field0);
         }
       case StashEvent_MemberLeft(:final deviceId):
-        AppLog.instance.info('member left: ${_cacheKey(Uint8List.fromList(deviceId)).substring(0, 8)}');
-        members.removeWhere((m) => _bytesEqual(m.deviceId, deviceId));
+        AppLog.instance.info('member left: ${idKey(Uint8List.fromList(deviceId)).substring(0, 8)}');
+        members.removeWhere((m) => bytesEqual(m.deviceId, deviceId));
       case StashEvent_EpochChanged():
         // Always accompanies a MemberLeft.
         break;
@@ -480,42 +432,14 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _refreshMembers() async {
     members = await handle.membersList();
-    await _reconcilePending();
+    await _pending.reconcile(members, (id) => handle.memberHeardFrom(deviceId: id));
   }
 
-  /// Accepted devices not heard from yet, as base64 ids. A join that never
-  /// completes would otherwise look like a working one.
-  Set<String>? _pendingMembers;
-
-  bool isPendingMember(Uint8List deviceId) => _pendingMembers?.contains(_cacheKey(deviceId)) ?? false;
-
-  Future<Set<String>> _loadPending() async {
-    final cached = _pendingMembers;
-    if (cached != null) return cached;
-    final prefs = await SharedPreferences.getInstance();
-    return _pendingMembers = (prefs.getStringList(_pendingMembersKey) ?? const []).toSet();
-  }
-
-  Future<void> _savePending() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(_pendingMembersKey, (_pendingMembers ?? {}).toList());
-  }
-
-  Future<void> _reconcilePending() async {
-    final pending = await _loadPending();
-    if (pending.isEmpty) return;
-    final before = pending.length;
-    final present = {for (final m in members) _cacheKey(m.deviceId): m.deviceId};
-    for (final key in pending.toList()) {
-      final id = present[key];
-      if (id == null || await handle.memberHeardFrom(deviceId: id)) pending.remove(key);
-    }
-    if (pending.length != before) await _savePending();
-  }
+  /// Accepted devices not heard from yet.
+  bool isPendingMember(Uint8List deviceId) => _pending.contains(deviceId);
 
   Future<void> _markPending(Uint8List deviceId) async {
-    (await _loadPending()).add(_cacheKey(deviceId));
-    await _savePending();
+    await _pending.add(deviceId);
     _watchPending();
   }
 
@@ -524,10 +448,9 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
   /// The join announcement sits unread in the mailbox while background sync
   /// is off, so poll while any device is pending.
   void _watchPending() {
-    if (_pendingTimer != null || !(_pendingMembers?.isNotEmpty ?? false)) return;
+    if (_pendingTimer != null || _pending.isEmpty) return;
     _pendingTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
-      final pending = _pendingMembers;
-      if (_handle == null || pending == null || pending.isEmpty) {
+      if (_handle == null || _pending.isEmpty) {
         _pendingTimer?.cancel();
         _pendingTimer = null;
         return;
@@ -580,142 +503,25 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> removeItem(Uint8List id) => _guarded(() => handle.itemRemove(id: id));
 
-  Future<Uint8List?> attachmentBytes(Uint8List id) => _guarded(() async {
-    final key = _cacheKey(id);
-    final cached = _attachmentCache[key];
-    if (cached != null) return cached;
-    try {
-      final bytes = await handle.itemGetAttachment(id: id);
-      if (bytes != null) _attachmentCache[key] = bytes;
-      return bytes;
-    } finally {
-      // Downloads get no ItemUpsert, so nothing else clears their progress.
-      _clearProgress(key);
-    }
-  });
+  Future<Uint8List?> attachmentBytes(Uint8List id) => _guarded(() => _attachments.bytes(id));
 
   /// A cache miss still decrypts the full attachment.
-  Future<Uint8List?> thumbnailBytes(Uint8List id, {int maxDimension = 400}) => _guarded(() async {
-    final key = _cacheKey(id);
-    final cached = await _cachedThumbnail(key);
-    if (cached != null) return cached;
-    final full = await attachmentBytes(id);
-    if (full == null) return null;
-    final thumb = await _downscale(full, maxDimension);
-    await _storeThumbnail(key, thumb);
-    return thumb;
-  });
+  Future<Uint8List?> thumbnailBytes(Uint8List id, {int maxDimension = 400}) =>
+      _guarded(() => _attachments.thumbnail(id, maxDimension: maxDimension));
 
   /// Doesn't generate a thumbnail on a miss.
-  Future<Uint8List?> cachedThumbnail(Uint8List id) => _cachedThumbnail(_cacheKey(id));
+  Future<Uint8List?> cachedThumbnail(Uint8List id) => _attachments.cachedThumbnail(id);
 
-  Future<void> cacheThumbnail(Uint8List id, Uint8List bytes) => _storeThumbnail(_cacheKey(id), bytes);
+  Future<void> cacheThumbnail(Uint8List id, Uint8List bytes) => _attachments.cacheThumbnail(id, bytes);
 
-  Future<Uint8List?> _cachedThumbnail(String key) async {
-    final mem = _thumbnailCache[key];
-    if (mem != null) return mem;
-    final file = _thumbnailDiskFile(key);
-    if (file == null || !await file.exists()) return null;
-    final bytes = await file.readAsBytes();
-    _thumbnailCache[key] = bytes;
-    return bytes;
-  }
+  /// For APIs that need a file path. Plaintext on disk: callers must pass the
+  /// path to [releaseAttachmentTempFile].
+  Future<String?> attachmentTempFilePath(ItemView item) => _guarded(() => _attachments.tempFilePath(item));
 
-  Future<void> _storeThumbnail(String key, Uint8List bytes) async {
-    _thumbnailCache[key] = bytes;
-    final file = _thumbnailDiskFile(key);
-    if (file == null) return;
-    try {
-      await file.writeAsBytes(bytes, flush: true);
-    } catch (_) {
-      // Best-effort.
-    }
-  }
+  void releaseAttachmentTempFile(String path) => _attachments.releaseTempFile(path);
 
-  Future<void> _deleteThumbnailFile(String key) async {
-    final file = _thumbnailDiskFile(key);
-    if (file == null) return;
-    try {
-      if (await file.exists()) await file.delete();
-    } catch (_) {
-      // Best-effort.
-    }
-  }
-
-  File? _thumbnailDiskFile(String key) {
-    final dir = _thumbnailCacheDir;
-    if (dir == null) return null;
-    return File('${dir.path}/${key.replaceAll('/', '_')}.bin');
-  }
-
-  Future<Directory> _initThumbnailCacheDir() async {
-    final base = await getApplicationCacheDirectory();
-    final dir = Directory('${base.path}/thumbnails');
-    if (!await dir.exists()) await dir.create(recursive: true);
-    return dir;
-  }
-
-  static Future<Uint8List> _downscale(Uint8List bytes, int maxDimension) async {
-    // Width only, to keep the aspect ratio.
-    final codec = await ui.instantiateImageCodec(bytes, targetWidth: maxDimension, allowUpscaling: false);
-    final frame = await codec.getNextFrame();
-    final data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
-    frame.image.dispose();
-    return data!.buffer.asUint8List();
-  }
-
-  /// For APIs that need a file path. `contentType` holds the original file name.
-  /// Plaintext on disk: callers must pass the path to [releaseAttachmentTempFile].
-  Future<String?> attachmentTempFilePath(ItemView item) => _guarded(() async {
-    final bytes = await attachmentBytes(item.id);
-    if (bytes == null) return null;
-    final dir = await getTemporaryDirectory();
-    final name = item.contentType.isNotEmpty ? item.contentType : 'attachment';
-    final file = File('${dir.path}/$_tempFilePrefix${_cacheKey(item.id).replaceAll('/', '_')}_$name');
-    // Held before writing, so a concurrent release can't delete it mid-write.
-    _tempFileHolders.update(file.path, (n) => n + 1, ifAbsent: () => 1);
-    try {
-      if (!await file.exists() || await file.length() != bytes.length) {
-        await file.writeAsBytes(bytes, flush: true);
-      }
-    } catch (_) {
-      releaseAttachmentTempFile(file.path);
-      rethrow;
-    }
-    return file.path;
-  });
-
-  /// Deletes the file once nothing holds it. Sync, so a new holder can't see
-  /// it half-deleted. Leftovers (e.g. still open on Windows) go at next start.
-  void releaseAttachmentTempFile(String path) {
-    final holders = (_tempFileHolders[path] ?? 1) - 1;
-    if (holders > 0) {
-      _tempFileHolders[path] = holders;
-      return;
-    }
-    _tempFileHolders.remove(path);
-    try {
-      File(path).deleteSync();
-    } catch (_) {
-      // Best-effort.
-    }
-  }
-
-  Future<void> _purgeTempFiles() async {
-    try {
-      final dir = await getTemporaryDirectory();
-      await for (final entity in dir.list()) {
-        final name = entity.uri.pathSegments.last;
-        if (entity is File && name.startsWith(_tempFilePrefix) && !_tempFileHolders.containsKey(entity.path)) {
-          await entity.delete();
-        }
-      }
-    } catch (e) {
-      debugPrint('_purgeTempFiles: $e');
-    }
-  }
-
-  Future<Uint8List> pairingRequestBytes() => _guarded(() => handle.pairingRequestBytes());
+  Future<Uint8List> pairingRequestBytes()
+ => _guarded(() => handle.pairingRequestBytes());
 
   /// Also re-announces every item: the relay keeps only a short buffer, so
   /// the new device would miss older ones.
@@ -758,11 +564,11 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> removeMember(Uint8List deviceId) => _guarded(() => handle.memberRemove(deviceId: deviceId));
 
-  String? nicknameFor(Uint8List deviceId) => _deviceNicknames[_cacheKey(deviceId)];
+  String? nicknameFor(Uint8List deviceId) => _deviceNicknames[idKey(deviceId)];
 
   Future<void> setNickname(Uint8List deviceId, String? nickname) async {
     await _identityStore.saveDeviceNickname(deviceId, nickname);
-    final key = _cacheKey(deviceId);
+    final key = idKey(deviceId);
     if (nickname == null || nickname.trim().isEmpty) {
       _deviceNicknames.remove(key);
     } else {
@@ -863,12 +669,4 @@ class StashService extends ChangeNotifier with WidgetsBindingObserver {
     _queryDebounce?.cancel();
     super.dispose();
   }
-}
-
-bool _bytesEqual(Uint8List a, Uint8List b) {
-  if (a.length != b.length) return false;
-  for (var i = 0; i < a.length; i++) {
-    if (a[i] != b[i]) return false;
-  }
-  return true;
 }

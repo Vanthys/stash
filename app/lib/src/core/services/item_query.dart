@@ -1,0 +1,31 @@
+import '../../rust_api.dart';
+
+const defaultItemQuery = ItemQuery(
+  text: '',
+  kinds: [],
+  unsyncedOnly: false,
+  sort: SortOrder.createdDesc,
+  groupBy: GroupBy.none,
+);
+
+extension ItemQueryCopy on ItemQuery {
+  ItemQuery copyWith({
+    String? text,
+    List<ItemKind>? kinds,
+    bool? unsyncedOnly,
+    SortOrder? sort,
+    GroupBy? groupBy,
+  }) =>
+      ItemQuery(
+        text: text ?? this.text,
+        kinds: kinds ?? this.kinds,
+        createdAfterMs: createdAfterMs,
+        createdBeforeMs: createdBeforeMs,
+        unsyncedOnly: unsyncedOnly ?? this.unsyncedOnly,
+        sort: sort ?? this.sort,
+        groupBy: groupBy ?? this.groupBy,
+      );
+
+  /// Drops every filter but keeps the view (sort and grouping).
+  ItemQuery cleared() => defaultItemQuery.copyWith(sort: sort, groupBy: groupBy);
+}

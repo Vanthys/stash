@@ -16,7 +16,7 @@ import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
-import '../../rust/api.dart';
+import '../../rust_api.dart';
 import 'item_status.dart';
 import 'link_preview_card.dart';
 import 'note_markdown.dart';

@@ -10,7 +10,7 @@ import 'package:mime/mime.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
-import '../../rust/api.dart';
+import '../../rust_api.dart';
 import '../compose/compose.dart';
 import '../settings/settings_page.dart';
 import 'item_card.dart';

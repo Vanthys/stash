@@ -70,9 +70,10 @@ just run     # build and launch the app
 just test    # Rust tests (just test-app for Flutter tests, just lint for both linters)
 ```
 
-The FFI bindings (`bridge/src/frb_generated.rs`, `app/lib/src/rust/*.dart`)
-are generated and gitignored; `build`/`test`/`run` regenerate them
-automatically when missing or when `bridge/src/api.rs` changed.
+The FFI bindings (`bridge/src/frb_generated.rs`, `app/lib/src/rust/`) are
+generated and gitignored; `build`/`test`/`run` regenerate them automatically
+when missing or when anything in `bridge/src/api/` changed. App code imports
+them through `app/lib/src/rust_api.dart`.
 
 The Rust workspace (`core/*`, `bridge/`, `server/`) backs the Flutter app in
 `app/`. See [docs/layout.md](docs/layout.md) for what lives where, and the
