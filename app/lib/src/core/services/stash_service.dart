@@ -196,8 +196,18 @@ class StashService extends ChangeNotifier {
   /// Local only, never replicated.
   final Map<String, String> _deviceNicknames = {};
 
-  /// Cleared when the transfer finishes. `synced` reports the outcome.
-  final Map<String, TransferProgressInfo> transferProgress = {};
+  /// Per item, so a progress tick rebuilds only what shows that item, not
+  /// every listener of the service. Cleared when the transfer finishes;
+  /// `synced` reports the outcome.
+  final Map<String, ValueNotifier<TransferProgressInfo?>> _transferProgress = {};
+
+  /// Null while no transfer is running.
+  ValueListenable<TransferProgressInfo?> transferProgress(Uint8List id) => _progressNotifier(_cacheKey(id));
+
+  ValueNotifier<TransferProgressInfo?> _progressNotifier(String key) =>
+      _transferProgress.putIfAbsent(key, () => ValueNotifier(null));
+
+  void _clearProgress(String key) => _transferProgress[key]?.value = null;
 
   Future<void> bootstrap() async {
     unawaited(_purgeTempFiles());
@@ -358,7 +368,9 @@ class StashService extends ChangeNotifier {
     _attachmentCache.clear();
     _thumbnailCache.clear();
     _deviceNicknames.clear();
-    transferProgress.clear();
+    for (final progress in _transferProgress.values) {
+      progress.value = null;
+    }
   }
 
   Future<void> _attach(StashHandle handle, {bool joining = false}) async {
@@ -411,21 +423,22 @@ class StashService extends ChangeNotifier {
           items.insert(0, field0);
         }
         // A finished upload always ends in an ItemUpsert.
-        transferProgress.remove(_cacheKey(field0.id));
+        _clearProgress(_cacheKey(field0.id));
         _scheduleQuery();
       case StashEvent_ItemRemoved(:final id):
         items.removeWhere((i) => _bytesEqual(i.id, id));
         _attachmentCache.remove(_cacheKey(id));
         _thumbnailCache.remove(_cacheKey(id));
-        transferProgress.remove(_cacheKey(id));
+        _clearProgress(_cacheKey(id));
         unawaited(_deleteThumbnailFile(_cacheKey(id)));
         _scheduleQuery();
       case StashEvent_TransferProgress(:final itemId, :final direction, :final sentBytes, :final totalBytes):
-        transferProgress[_cacheKey(itemId)] = TransferProgressInfo(
+        _progressNotifier(_cacheKey(itemId)).value = TransferProgressInfo(
           direction: direction,
           sentBytes: sentBytes.toInt(),
           totalBytes: totalBytes.toInt(),
         );
+        return;
       case StashEvent_MemberJoined(:final field0):
         AppLog.instance.info('member joined: ${_cacheKey(Uint8List.fromList(field0.deviceId)).substring(0, 8)}');
         if (!members.any((m) => _bytesEqual(m.deviceId, field0.deviceId))) {
@@ -572,7 +585,7 @@ class StashService extends ChangeNotifier {
       return bytes;
     } finally {
       // Downloads get no ItemUpsert, so nothing else clears their progress.
-      if (transferProgress.remove(key) != null) notifyListeners();
+      _clearProgress(key);
     }
   });
 

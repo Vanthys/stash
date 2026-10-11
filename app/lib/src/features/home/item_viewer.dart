@@ -225,7 +225,6 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     final service = context.watch<StashService>();
     final item = _item;
     final removed = _removed;
-    final progress = service.transferProgress[base64Encode(item.id)];
     return PopScope(
       canPop: !_dirty,
       onPopInvokedWithResult: (didPop, _) async {
@@ -236,12 +235,12 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
         }
       },
       child: _editing
-          ? _editorScaffold(context, item, progress)
-          : _viewerScaffold(context, service, item, removed, progress),
+          ? _editorScaffold(context, item)
+          : _viewerScaffold(context, service, item, removed),
     );
   }
 
-  Widget _editorScaffold(BuildContext context, ItemView item, TransferProgressInfo? progress) {
+  Widget _editorScaffold(BuildContext context, ItemView item) {
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
@@ -293,7 +292,6 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     StashService service,
     ItemView item,
     bool removed,
-    TransferProgressInfo? progress,
   ) {
     return Scaffold(
       appBar: AppBar(
@@ -326,10 +324,13 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Row(
               children: [
-                ItemStatusChip(
-                  item: item,
-                  progress: progress,
-                  onRetry: item.synced ? null : () => service.retrySyncItem(item.id),
+                ValueListenableBuilder(
+                  valueListenable: service.transferProgress(item.id),
+                  builder: (context, progress, _) => ItemStatusChip(
+                    item: item,
+                    progress: progress,
+                    onRetry: item.synced ? null : () => service.retrySyncItem(item.id),
+                  ),
                 ),
                 const SizedBox(width: 8),
                 Tooltip(
