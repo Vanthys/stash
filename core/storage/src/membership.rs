@@ -2,7 +2,7 @@
 
 use std::sync::Mutex;
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use stash_schema::{DeviceId, MembershipOp};
 
 pub struct MembershipOpStore {

@@ -8,6 +8,6 @@ mod query;
 mod tokenize;
 
 pub use index::SearchIndex;
-pub use kind::{classify, ItemKind};
+pub use kind::{ItemKind, classify};
 pub use query::{DateBucket, Group, GroupBy, GroupKey, Query, SortOrder};
 pub use tokenize::tokenize;

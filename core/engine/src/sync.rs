@@ -9,7 +9,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use stash_schema::{wire, DeviceId, LogEntry, WireEnvelope};
+use stash_schema::{DeviceId, LogEntry, WireEnvelope, wire};
 use stash_transport::{DirectConnection, DirectError, MailboxClient, TransportError};
 
 use crate::{Engine, EngineError};
@@ -149,7 +149,9 @@ pub async fn poll_pair_response(
 ) -> Result<Option<stash_schema::PairResponse>, SyncError> {
     let token = stash_crdt::pair_response_token(own_device_id);
     let raw = client.pull(&token).await?;
-    Ok(raw.iter().find_map(|bytes| wire::decode::<stash_schema::PairResponse>(bytes).ok()))
+    Ok(raw
+        .iter()
+        .find_map(|bytes| wire::decode::<stash_schema::PairResponse>(bytes).ok()))
 }
 
 pub async fn send_over_direct(
@@ -206,7 +208,10 @@ pub async fn send_to_peer(
             let mut conn = DirectConnection::connect(addr).await?;
             send_over_direct(&mut conn, engine, recipient, entry).await
         };
-        if tokio::time::timeout(direct_timeout, attempt).await.is_ok_and(|r| r.is_ok()) {
+        if tokio::time::timeout(direct_timeout, attempt)
+            .await
+            .is_ok_and(|r| r.is_ok())
+        {
             return Ok(SendPath::Direct);
         }
     }
@@ -216,7 +221,6 @@ pub async fn send_to_peer(
     mailbox_client.push(&token, bytes).await?;
     Ok(SendPath::Relay)
 }
-
 
 #[cfg(test)]
 #[path = "sync_tests.rs"]

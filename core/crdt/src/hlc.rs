@@ -117,7 +117,10 @@ mod tests {
         let b_ts = b.next(10_000);
 
         let a_ts = a.observe(1_000, b_ts);
-        assert!(a_ts > b_ts, "A's next timestamp must be strictly after what it observed");
+        assert!(
+            a_ts > b_ts,
+            "A's next timestamp must be strictly after what it observed"
+        );
 
         let a_ts2 = a.next(1_001);
         assert!(a_ts2 > a_ts);

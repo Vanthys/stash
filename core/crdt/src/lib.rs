@@ -11,12 +11,12 @@ pub mod items;
 pub mod pairing;
 pub mod rotation;
 
-pub use control::{control_token, open_control_entry, seal_control_entry, ControlError};
-pub use envelope::{open_log_entry, seal_log_entry, EnvelopeError};
+pub use control::{ControlError, control_token, open_control_entry, seal_control_entry};
+pub use envelope::{EnvelopeError, open_log_entry, seal_log_entry};
 pub use hlc::HlcClock;
-pub use items::{new_item_id, ItemLog};
-pub use pairing::{accept_pair_request, apply_pair_response, pair_response_token, PairingError};
+pub use items::{ItemLog, new_item_id};
+pub use pairing::{PairingError, accept_pair_request, apply_pair_response, pair_response_token};
 pub use rotation::{
-    apply_catchup_response, apply_rotation, handle_catchup_request, initiate_rotation,
-    self_signed_join, signed_leave, EpochState, MembershipSet, RotationError, RotationOutcome,
+    EpochState, MembershipSet, RotationError, RotationOutcome, apply_catchup_response, apply_rotation,
+    handle_catchup_request, initiate_rotation, self_signed_join, signed_leave,
 };

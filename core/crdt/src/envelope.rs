@@ -1,7 +1,7 @@
 //! Seal/open a `LogEntry` into a signed, encrypted `WireEnvelope`.
 
-use stash_crypto::{aead_open, aead_seal, random_nonce, verify_signature, CryptoError, DeviceIdentity};
-use stash_schema::{wire, LogEntry, MailboxToken, WireEnvelope};
+use stash_crypto::{CryptoError, DeviceIdentity, aead_open, aead_seal, random_nonce, verify_signature};
+use stash_schema::{LogEntry, MailboxToken, WireEnvelope, wire};
 
 use crate::rotation::{EpochState, MembershipSet};
 

@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 use crate::{StorageError, StorageKey};
 
@@ -55,9 +55,11 @@ impl EpochStore {
             .conn
             .lock()
             .unwrap()
-            .query_row("SELECT epoch, nonce, ciphertext FROM epoch_state WHERE id = 0", [], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
+            .query_row(
+                "SELECT epoch, nonce, ciphertext FROM epoch_state WHERE id = 0",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
             .map(Some)
             .or_else(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => Ok(None),

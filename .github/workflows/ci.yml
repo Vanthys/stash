@@ -1,0 +1,63 @@
+# Advisory checks for PRs into main. Nothing is required to merge.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.6
+          channel: stable
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-expand,flutter_rust_bridge_codegen@2.13.0
+
+      # The FFI bindings are gitignored, so everything below needs them.
+      - id: codegen
+        run: just codegen
+
+      # Each check runs even if an earlier one failed, so one run shows all problems.
+      - name: cargo fmt
+        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        run: cargo fmt --all --check
+
+      - name: clippy
+        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        run: cargo test --workspace
+
+      - name: flutter analyze
+        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        working-directory: app
+        run: flutter analyze
+
+      - name: flutter test
+        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        working-directory: app
+        run: flutter test

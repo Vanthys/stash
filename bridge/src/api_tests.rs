@@ -16,7 +16,8 @@ async fn spawn_test_relay() -> (String, tempfile::TempDir) {
 async fn spawn_test_relay_private(passphrase: &str) -> (String, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let token = stash_crypto::derive_relay_token(passphrase.as_bytes());
-    let state = stash_server::AppState::open_private(dir.path(), Some(std::collections::HashSet::from([token]))).unwrap();
+    let state =
+        stash_server::AppState::open_private(dir.path(), Some(std::collections::HashSet::from([token]))).unwrap();
     let router = stash_server::build_router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -85,7 +86,10 @@ async fn item_add_against_a_private_relay_syncs_with_the_right_passphrase() {
     let response_bytes = a.pairing_accept(request_bytes).await.unwrap().response_bytes;
     b.pairing_apply_response(response_bytes).await.unwrap();
 
-    let view = a.item_add("text/plain".to_string(), b"should sync".to_vec()).await.unwrap();
+    let view = a
+        .item_add("text/plain".to_string(), b"should sync".to_vec())
+        .await
+        .unwrap();
     assert!(view.synced, "the matching passphrase must authenticate successfully");
 }
 
@@ -94,7 +98,10 @@ async fn create_new_then_add_item_lists_it() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;
     let (handle, _dir) = new_handle(&relay_url).await;
 
-    let view = handle.item_add("text/plain".to_string(), b"hello".to_vec()).await.unwrap();
+    let view = handle
+        .item_add("text/plain".to_string(), b"hello".to_vec())
+        .await
+        .unwrap();
     assert_eq!(view.content_type, "text/plain");
     assert_eq!(view.inline_payload, b"hello");
     assert!(!view.has_attachment);
@@ -118,9 +125,15 @@ async fn create_new_with_no_relay_still_works_as_a_local_item_store() {
     .await
     .unwrap();
 
-    let view = handle.item_add("text/plain".to_string(), b"local only".to_vec()).await.unwrap();
+    let view = handle
+        .item_add("text/plain".to_string(), b"local only".to_vec())
+        .await
+        .unwrap();
     assert_eq!(view.inline_payload, b"local only");
-    assert!(view.synced, "single-device broadcast is a no-op (no fellow member), so this counts as synced");
+    assert!(
+        view.synced,
+        "single-device broadcast is a no-op (no fellow member), so this counts as synced"
+    );
 
     let items = handle.items_list().await.unwrap();
     assert_eq!(items, vec![view]);
@@ -145,12 +158,21 @@ async fn item_add_with_no_relay_against_a_real_group_marks_the_item_unsynced_not
     let (b, _b_dir) = new_unpaired_handle(&relay_url).await;
     let request_bytes = b.pairing_request_bytes().await.unwrap();
     let accepted = a.pairing_accept(request_bytes).await.unwrap();
-    assert!(!accepted.relay_delivered, "A has no relay, so automatic delivery can't have happened");
+    assert!(
+        !accepted.relay_delivered,
+        "A has no relay, so automatic delivery can't have happened"
+    );
     assert!(accepted.relay_error.is_some());
     b.pairing_apply_response(accepted.response_bytes).await.unwrap();
 
-    let view = a.item_add("text/plain".to_string(), b"no relay".to_vec()).await.unwrap();
-    assert!(!view.synced, "no relay configured means broadcasting to a real fellow member fails");
+    let view = a
+        .item_add("text/plain".to_string(), b"no relay".to_vec())
+        .await
+        .unwrap();
+    assert!(
+        !view.synced,
+        "no relay configured means broadcasting to a real fellow member fails"
+    );
 }
 
 /// Items added within the same millisecond must still order by full HLC.
@@ -161,12 +183,20 @@ async fn items_list_is_always_newest_first() {
 
     let mut added = Vec::new();
     for i in 0..8 {
-        added.push(handle.item_add("text/plain".to_string(), format!("item {i}").into_bytes()).await.unwrap());
+        added.push(
+            handle
+                .item_add("text/plain".to_string(), format!("item {i}").into_bytes())
+                .await
+                .unwrap(),
+        );
     }
 
     let listed = handle.items_list().await.unwrap();
     let expected: Vec<ItemView> = added.into_iter().rev().collect();
-    assert_eq!(listed, expected, "items_list() must return newest-added-first, deterministically");
+    assert_eq!(
+        listed, expected,
+        "items_list() must return newest-added-first, deterministically"
+    );
 }
 
 #[tokio::test]
@@ -179,11 +209,20 @@ async fn pairing_then_sync_now_converges_two_handles() {
     let response_bytes = a.pairing_accept(request_bytes).await.unwrap().response_bytes;
     b.pairing_apply_response(response_bytes).await.unwrap();
 
-    let view = a.item_add("text/plain".to_string(), b"via bridge".to_vec()).await.unwrap();
+    let view = a
+        .item_add("text/plain".to_string(), b"via bridge".to_vec())
+        .await
+        .unwrap();
 
     // The Join broadcast from `pairing_accept` also counts as applied.
     let summary = b.sync_now().await.unwrap();
-    assert_eq!(summary, SyncSummaryView { applied: 2, rejected: 0 });
+    assert_eq!(
+        summary,
+        SyncSummaryView {
+            applied: 2,
+            rejected: 0
+        }
+    );
 
     let items = b.items_list().await.unwrap();
     assert_eq!(items, vec![view]);
@@ -199,12 +238,23 @@ async fn pairing_accept_auto_delivers_a_response_the_new_device_can_poll_for() {
 
     let request_bytes = b.pairing_request_bytes().await.unwrap();
     let accepted = a.pairing_accept(request_bytes).await.unwrap();
-    assert!(accepted.relay_delivered, "relay delivery should succeed: {:?}", accepted.relay_error);
+    assert!(
+        accepted.relay_delivered,
+        "relay delivery should succeed: {:?}",
+        accepted.relay_error
+    );
 
-    let response_bytes = b.pairing_poll_response().await.unwrap().expect("accept should have delivered a response");
+    let response_bytes = b
+        .pairing_poll_response()
+        .await
+        .unwrap()
+        .expect("accept should have delivered a response");
     b.pairing_apply_response(response_bytes).await.unwrap();
 
-    let view = a.item_add("text/plain".to_string(), b"via relay auto-delivery".to_vec()).await.unwrap();
+    let view = a
+        .item_add("text/plain".to_string(), b"via relay auto-delivery".to_vec())
+        .await
+        .unwrap();
     b.sync_now().await.unwrap();
     assert_eq!(b.items_list().await.unwrap(), vec![view]);
 }
@@ -239,7 +289,10 @@ async fn a_synced_peer_can_fetch_an_attachment_it_never_uploaded() {
         .item_add_attachment("photo.png".to_string(), "image/png".to_string(), b"real bytes".to_vec())
         .await
         .unwrap();
-    assert!(view.synced, "upload succeeded against a real relay, should read as synced");
+    assert!(
+        view.synced,
+        "upload succeeded against a real relay, should read as synced"
+    );
 
     b.sync_now().await.unwrap();
     let synced_items = b.items_list().await.unwrap();
@@ -272,7 +325,12 @@ async fn uploading_a_large_attachment_emits_progress_reaching_full_size() {
             .unwrap()
             .unwrap();
         match event {
-            StashEvent::TransferProgress { direction, sent_bytes, total_bytes, .. } => {
+            StashEvent::TransferProgress {
+                direction,
+                sent_bytes,
+                total_bytes,
+                ..
+            } => {
                 assert_eq!(direction, TransferDirection::Upload);
                 progress.push((sent_bytes, total_bytes));
             }
@@ -315,7 +373,10 @@ async fn resync_all_recovers_an_item_whose_blob_upload_initially_failed() {
     let items = handle.items_list().await.unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].id, view.id);
-    assert!(items[0].synced, "resync_all should retry the failed blob upload and succeed now the relay is up");
+    assert!(
+        items[0].synced,
+        "resync_all should retry the failed blob upload and succeed now the relay is up"
+    );
 }
 
 #[tokio::test]
@@ -324,7 +385,11 @@ async fn item_edit_then_remove_updates_the_list() {
     let (handle, _dir) = new_handle(&relay_url).await;
 
     let added = handle.item_add("text/plain".to_string(), b"v1".to_vec()).await.unwrap();
-    let edited = handle.item_edit(added.id.clone(), b"v2".to_vec()).await.unwrap().unwrap();
+    let edited = handle
+        .item_edit(added.id.clone(), b"v2".to_vec())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(edited.inline_payload, b"v2");
     assert_eq!(handle.items_list().await.unwrap(), vec![edited]);
 
@@ -363,7 +428,10 @@ async fn resync_all_lets_a_late_joining_member_see_a_pre_existing_item() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;
     let (a, _a_dir) = new_handle(&relay_url).await;
 
-    let view = a.item_add("text/plain".to_string(), b"added before c existed".to_vec()).await.unwrap();
+    let view = a
+        .item_add("text/plain".to_string(), b"added before c existed".to_vec())
+        .await
+        .unwrap();
 
     let (c, _c_dir) = new_unpaired_handle(&relay_url).await;
     let request_bytes = c.pairing_request_bytes().await.unwrap();
@@ -379,7 +447,13 @@ async fn resync_all_lets_a_late_joining_member_see_a_pre_existing_item() {
     assert_eq!(resynced, 1);
 
     let summary = c.sync_now().await.unwrap();
-    assert_eq!(summary, SyncSummaryView { applied: 1, rejected: 0 });
+    assert_eq!(
+        summary,
+        SyncSummaryView {
+            applied: 1,
+            rejected: 0
+        }
+    );
     assert_eq!(c.items_list().await.unwrap(), vec![view]);
 }
 
@@ -389,7 +463,10 @@ async fn subscribe_events_observes_an_item_upsert() {
     let (handle, _dir) = new_handle(&relay_url).await;
 
     let mut events = Box::pin(handle.events_stream());
-    let view = handle.item_add("text/plain".to_string(), b"observed".to_vec()).await.unwrap();
+    let view = handle
+        .item_add("text/plain".to_string(), b"observed".to_vec())
+        .await
+        .unwrap();
 
     let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.next())
         .await
@@ -443,7 +520,10 @@ async fn items_query_searches_filters_and_groups() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;
     let (handle, _dir) = new_handle(&relay_url).await;
 
-    let note = handle.item_add("text/plain".to_string(), b"Rust sync design notes".to_vec()).await.unwrap();
+    let note = handle
+        .item_add("text/plain".to_string(), b"Rust sync design notes".to_vec())
+        .await
+        .unwrap();
     let link = handle
         .item_add("text/uri-list".to_string(), b"https://docs.rs/rusqlite".to_vec())
         .await
@@ -470,7 +550,10 @@ async fn items_query_searches_filters_and_groups() {
         kinds: vec![ItemKind::Text],
         ..query("rus")
     };
-    assert_eq!(handle.items_query(only_notes, 0).await.unwrap()[0].items, vec![note.clone()]);
+    assert_eq!(
+        handle.items_query(only_notes, 0).await.unwrap()[0].items,
+        vec![note.clone()]
+    );
 
     let by_kind = ItemQuery {
         group_by: GroupBy::Kind,
