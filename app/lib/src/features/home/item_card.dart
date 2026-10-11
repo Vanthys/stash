@@ -274,7 +274,7 @@ class _ItemCardState extends State<ItemCard> {
   Widget build(BuildContext context) {
     final service = context.read<StashService>();
     final item = widget.item;
-    final progress = service.transferProgress[base64Encode(item.id)];
+    final progress = service.transferProgress(item.id);
     return Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -288,17 +288,25 @@ class _ItemCardState extends State<ItemCard> {
               // Other kinds draw their own icon in the preview.
               if (_kind == ItemKind.text) ...[Icon(_icon, size: 28), const SizedBox(height: 8)],
               Expanded(child: _preview(context)),
-              if (progress != null) ...[
-                const SizedBox(height: 4),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(2),
-                  child: LinearProgressIndicator(minHeight: 3, value: progress.fraction),
-                ),
-              ],
+              ValueListenableBuilder(
+                valueListenable: progress,
+                builder: (context, progress, _) => progress == null
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(2),
+                          child: LinearProgressIndicator(minHeight: 3, value: progress.fraction),
+                        ),
+                      ),
+              ),
               const SizedBox(height: 4),
               Row(
                 children: [
-                  _statusIcon(context, service, progress),
+                  ValueListenableBuilder(
+                    valueListenable: progress,
+                    builder: (context, progress, _) => _statusIcon(context, service, progress),
+                  ),
                   const SizedBox(width: 4),
                   Expanded(
                     child: Tooltip(
