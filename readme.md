@@ -1,16 +1,56 @@
 # Stash
 
-A decentralized, end-to-end encrypted personal sync protocol for atomic
-items — notes, links, and small files — across your own devices. LAN-direct
-sync is an optimization; a blind relay is the always-available fallback.
+End-to-end encrypted sync for notes, links and files across your own
+devices. Devices sync through a relay that only ever sees ciphertext, and a
+single device works without one.
 
-- **Protocol & architecture**: [docs/technical.md](docs/technical.md)
-- **Workspace layout**: [docs/layout.md](docs/layout.md)
-- **App**: [app/](app/) (Flutter, via `flutter_rust_bridge`)
-- **Relay deployment**: [server/DEPLOY.md](server/DEPLOY.md)
-- **Roadmap & known limitations**: [docs/roadmap.md](docs/roadmap.md)
+**Status:** early and in active use by its author. Storage and wire formats
+can still change between versions.
 
-## Getting started
+## Features
+
+- Notes in Markdown (with math), links, images, videos, PDFs and other files
+- Search, filters and grouping on the dashboard
+- Notes are edited in place, with a warning if another device changed them
+- Pair a device by scanning a QR code; removing one rotates the group key
+- Optional private relay, protected by a passphrase
+- Local data is encrypted at rest on desktop
+
+## Platforms
+
+| Platform | Status |
+|---|---|
+| Linux | Supported |
+| Windows | Supported |
+| Android | Supported |
+| macOS | Planned |
+| iOS | Planned |
+| Web | Not a target |
+
+## How it works
+
+Each device keeps its own log of items (a CRDT), so edits merge without a
+server deciding. Devices exchange signed, encrypted envelopes through a
+blind relay: a mailbox kept in memory plus a blob store that drops files
+after 7 days. The relay can't read anything it stores. Details are in [docs/technical.md](docs/technical.md); what's missing
+or deliberately left out is in [docs/roadmap.md](docs/roadmap.md).
+
+## Run a relay
+
+Every device in a stash uses the same relay. To run your own:
+
+```sh
+cd server
+mkdir -p data && sudo chown 10001:10001 data
+docker compose up -d
+```
+
+It listens on `127.0.0.1:7420`; put a reverse proxy with TLS in front of it.
+[server/DEPLOY.md](server/DEPLOY.md) covers logging in to the image
+registry, making the relay private, and troubleshooting. For local
+development, `just run-server` runs it without Docker.
+
+## Development
 
 Prerequisites:
 
@@ -34,13 +74,10 @@ The FFI bindings (`bridge/src/frb_generated.rs`, `app/lib/src/rust/*.dart`)
 are generated and gitignored; `build`/`test`/`run` regenerate them
 automatically when missing or when `bridge/src/api.rs` changed.
 
-To sync between devices you need a relay: run your own (`just run-server`
-locally, or see [server/DEPLOY.md](server/DEPLOY.md)). Every device in a
-stash uses the same relay URL and passphrase; a joining device picks them up
-from the pairing code.
+The Rust workspace (`core/*`, `bridge/`, `server/`) backs the Flutter app in
+`app/`. See [docs/layout.md](docs/layout.md) for what lives where, and the
+`justfile` for all tasks.
 
-## Workspace
+## License
 
-A Cargo workspace (`core/*` — crypto, schema, CRDT, storage, transport,
-engine — plus `bridge/` and `server/`) backing a Flutter app in `app/`.
-See the `justfile` for the common tasks: build, test, codegen, run.
+[MIT](LICENSE)
