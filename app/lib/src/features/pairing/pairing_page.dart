@@ -9,7 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../core/services/stash_service.dart';
-import '../../rust/api.dart' show PairAcceptResult;
+import '../../rust_api.dart' show PairAcceptResult;
 import '../../core/utils/describe_error.dart';
 import 'pair_envelope.dart';
 import 'qr_scanner_page.dart';

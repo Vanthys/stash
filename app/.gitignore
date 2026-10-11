@@ -56,7 +56,7 @@ app.*.map.json
 # `just codegen` from the repo root (see ../flutter_rust_bridge.yaml), then
 # `dart run build_runner build` here for api.freezed.dart. lib/src/rust/
 # keeps only README.md tracked, explaining that.
-/lib/src/rust/*.dart
+/lib/src/rust/**/*.dart
 
 # Widget Preview related
 .widget_preview/

@@ -1,4 +1,4 @@
-//! Rust <-> Dart FFI boundary. `api.rs` is the surface flutter_rust_bridge_codegen
+//! Rust <-> Dart FFI boundary. `api/` is the surface flutter_rust_bridge_codegen
 //! reads (per flutter_rust_bridge.yaml) to generate app/lib/src/rust/.
 
 mod api;

@@ -8,7 +8,7 @@ import '../../core/services/theme_settings.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/looks_like_url.dart';
 import '../../core/utils/relative_time.dart';
-import '../../rust/api.dart';
+import '../../rust_api.dart';
 import '../devices/nodes.dart';
 import 'about_section.dart';
 import 'appearance_section.dart';

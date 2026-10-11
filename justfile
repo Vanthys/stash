@@ -34,11 +34,11 @@ codegen:
     flutter_rust_bridge_codegen generate
     cd app && dart run build_runner build --delete-conflicting-outputs
 
-# Bindings are gitignored: generate if missing or older than bridge/src/api.rs
+# Bindings are gitignored: generate if missing or older than anything in bridge/src/api/
 _ensure-codegen:
     #!/usr/bin/env sh
     if [ ! -f bridge/src/frb_generated.rs ] || [ ! -f app/lib/src/rust/api.dart ] \
-        || [ bridge/src/api.rs -nt bridge/src/frb_generated.rs ]; then
+        || [ -n "$(find bridge/src/api -newer bridge/src/frb_generated.rs)" ]; then
         just codegen
     fi
 

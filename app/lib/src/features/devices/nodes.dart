@@ -5,7 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
-import '../../rust/api.dart';
+import '../../rust_api.dart';
 import '../pairing/pairing_page.dart';
 import 'readvert.dart';
 
