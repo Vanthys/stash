@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -59,7 +60,7 @@ enum StashLifecycle {
   ready,
 }
 
-class StashService extends ChangeNotifier {
+class StashService extends ChangeNotifier with WidgetsBindingObserver {
   final IdentityStore _identityStore = IdentityStore();
 
   static const _backgroundSyncKey = 'stash.background_sync_enabled';
@@ -210,6 +211,7 @@ class StashService extends ChangeNotifier {
   void _clearProgress(String key) => _transferProgress[key]?.value = null;
 
   Future<void> bootstrap() async {
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_purgeTempFiles());
     try {
       final identity = await _identityStore.read();
@@ -362,6 +364,7 @@ class StashService extends ChangeNotifier {
     lastSyncPath = null;
     lastSyncAt = null;
     backgroundSyncOn = false;
+    _syncPausedInBackground = false;
     syncing = false;
     lastError = null;
     syncError = null;
@@ -451,6 +454,8 @@ class StashService extends ChangeNotifier {
         // Always accompanies a MemberLeft.
         break;
       case StashEvent_SyncError(:final message):
+        // From a poll that was still running when the app was paused.
+        if (_syncPausedInBackground) return;
         // Repeats on every poll. Only rebuild on change.
         if (message == syncError) return;
         syncError = message;
@@ -809,8 +814,51 @@ class StashService extends ChangeNotifier {
     await reopen();
   }
 
+  /// Mobile OSes cut network access for backgrounded apps, so polling then
+  /// only produces errors. The loop stops while paused and restarts on resume,
+  /// polling once right away.
+  bool _syncPausedInBackground = false;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
+    switch (state) {
+      case AppLifecycleState.paused:
+        unawaited(_pauseBackgroundSync());
+      case AppLifecycleState.resumed:
+        unawaited(_resumeBackgroundSync());
+      default:
+        break;
+    }
+  }
+
+  Future<void> _pauseBackgroundSync() async {
+    if (!hasHandle || !backgroundSyncOn || _syncPausedInBackground) return;
+    _syncPausedInBackground = true;
+    try {
+      await handle.syncStop();
+    } catch (e) {
+      debugPrint('_pauseBackgroundSync: $e');
+    }
+  }
+
+  Future<void> _resumeBackgroundSync() async {
+    if (!_syncPausedInBackground) return;
+    _syncPausedInBackground = false;
+    syncError = null;
+    notifyListeners();
+    if (!hasHandle || !backgroundSyncOn) return;
+    try {
+      await handle.syncStart(directListenAddr: null);
+    } on ApiError catch (e) {
+      lastError = e.message;
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _eventSub?.cancel();
     _queryDebounce?.cancel();
     super.dispose();
