@@ -8,15 +8,15 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use crate::frb_generated::StreamSink;
-use tokio::sync::{broadcast, Mutex as AsyncMutex};
+use tokio::sync::{Mutex as AsyncMutex, broadcast};
 
 use stash_crypto::DeviceIdentity;
 use stash_engine::background::{BackgroundSync, SyncTick};
 use stash_engine::sync;
 use stash_engine::{AttachmentError, Engine};
 use stash_schema::{
-    wire, AttachmentRef, DeviceId, DevicePublicIdentity, ItemId, ItemOp, LogEntry, MembershipOp,
-    PairResponse, StashItem,
+    AttachmentRef, DeviceId, DevicePublicIdentity, ItemId, ItemOp, LogEntry, MembershipOp, PairResponse, StashItem,
+    wire,
 };
 use stash_transport::{DirectListener, MailboxClient};
 
@@ -192,7 +192,6 @@ impl ItemView {
             kind: stash_search::classify(item).into(),
         }
     }
-
 }
 
 fn stash_crdt_hlc_unpack(hlc: u64) -> (u64, u16, u8) {
@@ -244,11 +243,20 @@ pub enum TransferDirection {
 #[derive(Debug, Clone)]
 pub enum StashEvent {
     ItemUpsert(ItemView),
-    ItemRemoved { id: Vec<u8> },
+    ItemRemoved {
+        id: Vec<u8>,
+    },
     MemberJoined(DeviceView),
-    MemberLeft { device_id: Vec<u8> },
-    EpochChanged { epoch: u64 },
-    SyncCompleted { path: SyncPathView, summary: SyncSummaryView },
+    MemberLeft {
+        device_id: Vec<u8>,
+    },
+    EpochChanged {
+        epoch: u64,
+    },
+    SyncCompleted {
+        path: SyncPathView,
+        summary: SyncSummaryView,
+    },
     /// `total_bytes` is 0 when unknown.
     TransferProgress {
         item_id: Vec<u8>,
@@ -257,7 +265,9 @@ pub enum StashEvent {
         total_bytes: u64,
     },
     /// A background poll failed.
-    SyncError { message: String },
+    SyncError {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -432,9 +442,13 @@ impl StashHandle {
     /// since the pair response may switch relays.
     pub async fn pairing_announce(&self) -> Result<(), ApiError> {
         let engine = self.engine.lock().await;
-        sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Membership(engine.own_join_op()))
-            .await
-            .map_err(err)
+        sync::broadcast(
+            &engine,
+            &self.mailbox_client,
+            &LogEntry::Membership(engine.own_join_op()),
+        )
+        .await
+        .map_err(err)
     }
 
     /// Whether `device_id` has sent anything valid since the process started.
@@ -448,7 +462,9 @@ impl StashHandle {
     /// Checks the relay for a pair response. `Ok(None)` means nothing yet; keep polling.
     pub async fn pairing_poll_response(&self) -> Result<Option<Vec<u8>>, ApiError> {
         let own_id = self.engine.lock().await.device_id();
-        let response = sync::poll_pair_response(&self.mailbox_client, &own_id).await.map_err(err)?;
+        let response = sync::poll_pair_response(&self.mailbox_client, &own_id)
+            .await
+            .map_err(err)?;
         response.map(|r| wire::encode(&r).map_err(err)).transpose()
     }
 
@@ -478,9 +494,7 @@ impl StashHandle {
 
     /// `utc_offset_minutes` makes `GroupBy::Date` follow the viewer's local days.
     pub async fn items_query(&self, query: ItemQuery, utc_offset_minutes: i32) -> Result<Vec<ItemGroup>, ApiError> {
-        let only = query
-            .unsynced_only
-            .then(|| self.pending_sync.lock().unwrap().clone());
+        let only = query.unsynced_only.then(|| self.pending_sync.lock().unwrap().clone());
         let search_query = stash_search::Query {
             text: query.text,
             kinds: query.kinds.into_iter().map(Into::into).collect(),
@@ -559,15 +573,19 @@ impl StashHandle {
         for item in items {
             let item_id = item.item_id;
             let attachment = item.attachment.clone();
-            let mut synced =
-                match sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(ItemOp::Add(item.clone()))).await
-                {
-                    Ok(()) => true,
-                    Err(e) => {
-                        eprintln!("stash-bridge: failed to re-broadcast item during resync: {e}");
-                        false
-                    }
-                };
+            let mut synced = match sync::broadcast(
+                &engine,
+                &self.mailbox_client,
+                &LogEntry::Item(ItemOp::Add(item.clone())),
+            )
+            .await
+            {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("stash-bridge: failed to re-broadcast item during resync: {e}");
+                    false
+                }
+            };
             if let Some(attachment) = &attachment {
                 if !self.upload_attachment_blob(&engine, item_id, attachment).await {
                     synced = false;
@@ -588,8 +606,12 @@ impl StashHandle {
             return Ok(None);
         };
         let attachment = item.attachment.clone();
-        let mut synced = match sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(ItemOp::Add(item.clone())))
-            .await
+        let mut synced = match sync::broadcast(
+            &engine,
+            &self.mailbox_client,
+            &LogEntry::Item(ItemOp::Add(item.clone())),
+        )
+        .await
         {
             Ok(()) => true,
             Err(e) => {
@@ -744,7 +766,10 @@ impl StashHandle {
     pub async fn members_list(&self) -> Result<Vec<DeviceView>, ApiError> {
         let engine = self.engine.lock().await;
         let me = engine.device_id();
-        Ok(engine.active_members().map(|d| DeviceView::from_identity(d, me)).collect())
+        Ok(engine
+            .active_members()
+            .map(|d| DeviceView::from_identity(d, me))
+            .collect())
     }
 
     /// Removes `device_id` and rotates the epoch.
@@ -812,7 +837,9 @@ impl StashHandle {
     pub async fn sync_now(&self) -> Result<SyncSummaryView, ApiError> {
         let mut engine = self.engine.lock().await;
         let now = now_ms();
-        let mailbox = sync::pull_and_apply(&mut engine, &self.mailbox_client, now).await.map_err(err)?;
+        let mailbox = sync::pull_and_apply(&mut engine, &self.mailbox_client, now)
+            .await
+            .map_err(err)?;
         let control = sync::pull_and_apply_control(&mut engine, &self.mailbox_client, now)
             .await
             .map_err(err)?;
@@ -855,7 +882,6 @@ impl StashHandle {
         });
     }
 }
-
 
 #[cfg(test)]
 #[path = "api_tests.rs"]

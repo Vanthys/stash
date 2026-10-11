@@ -94,8 +94,7 @@ mod tests {
     async fn connected_pair() -> (DirectConnection, DirectConnection) {
         let listener = DirectListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let (client_res, accept_res) =
-            tokio::join!(DirectConnection::connect(addr), listener.accept());
+        let (client_res, accept_res) = tokio::join!(DirectConnection::connect(addr), listener.accept());
         (client_res.unwrap(), accept_res.unwrap().0)
     }
 

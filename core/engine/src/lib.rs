@@ -6,19 +6,18 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use stash_crdt::{
-    accept_pair_request as crdt_accept_pair_request, apply_catchup_response as crdt_apply_catchup_response,
-    apply_pair_response as crdt_apply_pair_response, apply_rotation,
-    handle_catchup_request as crdt_handle_catchup_request, initiate_rotation, new_item_id,
-    open_log_entry, seal_log_entry, self_signed_join, signed_leave, ControlError, EnvelopeError,
-    EpochState, HlcClock, ItemLog, MembershipSet, PairingError, RotationError, RotationOutcome,
+    ControlError, EnvelopeError, EpochState, HlcClock, ItemLog, MembershipSet, PairingError, RotationError,
+    RotationOutcome, accept_pair_request as crdt_accept_pair_request,
+    apply_catchup_response as crdt_apply_catchup_response, apply_pair_response as crdt_apply_pair_response,
+    apply_rotation, handle_catchup_request as crdt_handle_catchup_request, initiate_rotation, new_item_id,
+    open_log_entry, seal_log_entry, self_signed_join, signed_leave,
 };
 use stash_crypto::{CryptoError, DeviceIdentity};
-use stash_search::{GroupKey, Query, SearchIndex};
 use stash_schema::{
-    AttachmentRef, DeviceId, DevicePublicIdentity, EpochCatchupRequest, EpochCatchupResponse,
-    EpochRotate, ItemId, ItemOp, LogEntry, MailboxToken, MembershipOp, PairResponse, StashItem,
-    WireEnvelope,
+    AttachmentRef, DeviceId, DevicePublicIdentity, EpochCatchupRequest, EpochCatchupResponse, EpochRotate, ItemId,
+    ItemOp, LogEntry, MailboxToken, MembershipOp, PairResponse, StashItem, WireEnvelope,
 };
+use stash_search::{GroupKey, Query, SearchIndex};
 use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, StorageError, StorageKey};
 
 pub mod background;
@@ -253,7 +252,11 @@ impl Engine {
 
     /// Resumes a persisted device. A wrong `storage_key` fails with
     /// `OpenError::Storage` rather than returning bad data.
-    pub fn open(identity: DeviceIdentity, data_dir: impl AsRef<Path>, storage_key: StorageKey) -> Result<Self, OpenError> {
+    pub fn open(
+        identity: DeviceIdentity,
+        data_dir: impl AsRef<Path>,
+        storage_key: StorageKey,
+    ) -> Result<Self, OpenError> {
         let data_dir = data_dir.as_ref();
 
         let item_store = ItemOpStore::open(data_dir.join("items.sqlite3"), storage_key)?;
@@ -436,10 +439,7 @@ impl Engine {
         }
     }
 
-    pub fn handle_catchup_request(
-        &self,
-        request: &EpochCatchupRequest,
-    ) -> Result<EpochCatchupResponse, RotationError> {
+    pub fn handle_catchup_request(&self, request: &EpochCatchupRequest) -> Result<EpochCatchupResponse, RotationError> {
         let current = self.epoch.as_ref().ok_or(RotationError::NotActiveMember)?;
         crdt_handle_catchup_request(&self.identity, &self.membership, current, request)
     }
@@ -489,10 +489,7 @@ impl Engine {
 
     pub fn remove_item(&mut self, now_ms: u64, item_id: ItemId) -> ItemOp {
         let tombstone_at = self.clock.next(now_ms);
-        let op = ItemOp::Remove {
-            item_id,
-            tombstone_at,
-        };
+        let op = ItemOp::Remove { item_id, tombstone_at };
         self.apply_item_op(&op);
         op
     }
@@ -588,7 +585,12 @@ impl Engine {
         self.search
             .query(query)
             .into_iter()
-            .map(|group| (group.key, group.items.iter().filter_map(|id| self.items.get(id)).collect()))
+            .map(|group| {
+                (
+                    group.key,
+                    group.items.iter().filter_map(|id| self.items.get(id)).collect(),
+                )
+            })
             .collect()
     }
 
@@ -641,11 +643,19 @@ impl Engine {
         recipient: DeviceId,
         entry: &LogEntry,
     ) -> Result<stash_schema::ControlEnvelope, EngineError> {
-        Ok(stash_crdt::seal_control_entry(&self.identity, &self.membership, recipient, entry)?)
+        Ok(stash_crdt::seal_control_entry(
+            &self.identity,
+            &self.membership,
+            recipient,
+            entry,
+        )?)
     }
 
     /// Used to double-deliver `EpochRotate` as a durable breadcrumb.
-    pub fn seal_for_control_all_members(&self, entry: &LogEntry) -> Result<Vec<stash_schema::ControlEnvelope>, EngineError> {
+    pub fn seal_for_control_all_members(
+        &self,
+        entry: &LogEntry,
+    ) -> Result<Vec<stash_schema::ControlEnvelope>, EngineError> {
         let me = self.identity.device_id();
         self.membership
             .active_members()
@@ -666,7 +676,12 @@ impl Engine {
         self.dispatch_log_entry(now_ms, sender_id, entry)
     }
 
-    fn dispatch_log_entry(&mut self, now_ms: u64, sender_id: DeviceId, entry: LogEntry) -> Result<InboundEvent, EngineError> {
+    fn dispatch_log_entry(
+        &mut self,
+        now_ms: u64,
+        sender_id: DeviceId,
+        entry: LogEntry,
+    ) -> Result<InboundEvent, EngineError> {
         match entry {
             LogEntry::Item(op) => {
                 self.apply_remote_item_op(now_ms, op);

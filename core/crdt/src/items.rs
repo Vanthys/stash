@@ -28,10 +28,7 @@ impl ItemLog {
     pub fn apply(&mut self, op: ItemOp) {
         match op {
             ItemOp::Add(item) => self.apply_add(item),
-            ItemOp::Remove {
-                item_id,
-                tombstone_at,
-            } => self.apply_remove(item_id, tombstone_at),
+            ItemOp::Remove { item_id, tombstone_at } => self.apply_remove(item_id, tombstone_at),
         }
     }
 

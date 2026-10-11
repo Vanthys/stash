@@ -7,8 +7,8 @@
 //! No outer signature is needed: the AEAD key is pairwise X25519, so a
 //! successful decrypt already authenticates the sender.
 
-use stash_crypto::{hmac_sha256, CryptoError, DeviceIdentity};
-use stash_schema::{wire, ControlEnvelope, ControlToken, DeviceId, LogEntry};
+use stash_crypto::{CryptoError, DeviceIdentity, hmac_sha256};
+use stash_schema::{ControlEnvelope, ControlToken, DeviceId, LogEntry, wire};
 
 use crate::rotation::MembershipSet;
 

@@ -3,8 +3,8 @@
 
 use std::sync::Mutex;
 
-use rusqlite::{params, Connection};
-use stash_schema::{wire, ItemOp};
+use rusqlite::{Connection, params};
+use stash_schema::{ItemOp, wire};
 
 use crate::{StorageError, StorageKey};
 
@@ -117,7 +117,9 @@ mod tests {
             )
             .unwrap();
 
-        let err = ItemOpStore::open(&path, KEY).err().expect("old layout must be rejected");
+        let err = ItemOpStore::open(&path, KEY)
+            .err()
+            .expect("old layout must be rejected");
         assert!(matches!(err, StorageError::IncompatibleSchema { table: "item_ops" }));
     }
 
@@ -196,7 +198,10 @@ mod tests {
 
         let store = ItemOpStore::open(&path, KEY).unwrap();
         assert_eq!(store.len().unwrap(), 1);
-        assert_eq!(store.all_ops().unwrap()[0], ItemOp::Add(item(id, 100, 100, "persisted")));
+        assert_eq!(
+            store.all_ops().unwrap()[0],
+            ItemOp::Add(item(id, 100, 100, "persisted"))
+        );
     }
 
     #[test]
