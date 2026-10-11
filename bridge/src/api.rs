@@ -586,10 +586,10 @@ impl StashHandle {
                     false
                 }
             };
-            if let Some(attachment) = &attachment {
-                if !self.upload_attachment_blob(&engine, item_id, attachment).await {
-                    synced = false;
-                }
+            if let Some(attachment) = &attachment
+                && !self.upload_attachment_blob(&engine, item_id, attachment).await
+            {
+                synced = false;
             }
             self.set_synced(item_id, synced);
             // Clears the UI's TransferProgress entry for this item.
@@ -619,10 +619,10 @@ impl StashHandle {
                 false
             }
         };
-        if let Some(attachment) = &attachment {
-            if !self.upload_attachment_blob(&engine, item_id, attachment).await {
-                synced = false;
-            }
+        if let Some(attachment) = &attachment
+            && !self.upload_attachment_blob(&engine, item_id, attachment).await
+        {
+            synced = false;
         }
         self.set_synced(item_id, synced);
         let view = ItemView::from_item(&item, synced);
@@ -711,10 +711,10 @@ impl StashHandle {
             }
         };
         // The log entry only carries metadata. The blob is uploaded separately.
-        if let Some(attachment) = &item.attachment {
-            if !self.upload_attachment_blob(&engine, item.item_id, attachment).await {
-                synced = false;
-            }
+        if let Some(attachment) = &item.attachment
+            && !self.upload_attachment_blob(&engine, item.item_id, attachment).await
+        {
+            synced = false;
         }
         self.set_synced(item.item_id, synced);
         let view = ItemView::from_item(&item, synced);

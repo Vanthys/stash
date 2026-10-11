@@ -107,10 +107,10 @@ fn decode_token(hex: &str) -> Option<[u8; 32]> {
     stash_schema::hex::decode(hex)?.try_into().ok()
 }
 
-fn decode_token_or_bad_request(context: &str, hex: &str) -> Result<[u8; 32], Response> {
+fn decode_token_or_bad_request(context: &str, hex: &str) -> Result<[u8; 32], StatusCode> {
     decode_token(hex).ok_or_else(|| {
         warn!(hex, "{context}: malformed hex path segment");
-        StatusCode::BAD_REQUEST.into_response()
+        StatusCode::BAD_REQUEST
     })
 }
 
@@ -125,7 +125,7 @@ async fn put_blob(State(state): State<AppState>, body: Bytes) -> Response {
 async fn get_blob(State(state): State<AppState>, Path(blob_id_hex): Path<String>) -> Response {
     let blob_id = match decode_token_or_bad_request("get_blob", &blob_id_hex) {
         Ok(id) => id,
-        Err(resp) => return resp,
+        Err(status) => return status.into_response(),
     };
     let blobs = state.blobs.lock().unwrap();
     match blobs.get(&blob_id) {
@@ -138,7 +138,7 @@ async fn get_blob(State(state): State<AppState>, Path(blob_id_hex): Path<String>
 async fn ack_blob(State(state): State<AppState>, Path(blob_id_hex): Path<String>) -> Response {
     let blob_id = match decode_token_or_bad_request("ack_blob", &blob_id_hex) {
         Ok(id) => id,
-        Err(resp) => return resp,
+        Err(status) => return status.into_response(),
     };
     let mut blobs = state.blobs.lock().unwrap();
     match blobs.ack(&blob_id) {
@@ -150,7 +150,7 @@ async fn ack_blob(State(state): State<AppState>, Path(blob_id_hex): Path<String>
 async fn push_mailbox(State(state): State<AppState>, Path(token_hex): Path<String>, body: Bytes) -> Response {
     let token = match decode_token_or_bad_request("push_mailbox", &token_hex) {
         Ok(token) => token,
-        Err(resp) => return resp,
+        Err(status) => return status.into_response(),
     };
     state.mailbox.lock().unwrap().push(token, body.to_vec());
     StatusCode::ACCEPTED.into_response()
@@ -159,7 +159,7 @@ async fn push_mailbox(State(state): State<AppState>, Path(token_hex): Path<Strin
 async fn pull_mailbox(State(state): State<AppState>, Path(token_hex): Path<String>) -> Response {
     let token = match decode_token_or_bad_request("pull_mailbox", &token_hex) {
         Ok(token) => token,
-        Err(resp) => return resp,
+        Err(status) => return status.into_response(),
     };
     let payloads = state.mailbox.lock().unwrap().pull(&token);
     (StatusCode::OK, stash_schema::framing::encode_frames(&payloads)).into_response()
