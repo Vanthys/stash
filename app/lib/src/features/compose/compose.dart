@@ -50,7 +50,7 @@ class _ComposeSheetState extends State<_ComposeSheet> {
       setState(() => _error = invalid);
       return;
     }
-    final service = context.read<StashService>();
+    final service = context.read<ItemsModel>();
     setState(() {
       _busy = true;
       _error = null;

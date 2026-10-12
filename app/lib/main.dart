@@ -9,6 +9,7 @@ import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'src/core/services/app_log.dart';
 import 'src/core/services/link_preview.dart';
 import 'src/core/services/share_intent_service.dart';
+import 'src/core/services/stash_providers.dart';
 import 'src/core/services/stash_service.dart';
 import 'src/core/services/theme_settings.dart';
 import 'src/core/theme.dart';
@@ -32,7 +33,7 @@ class StashApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
-        ChangeNotifierProvider(create: (_) => StashService()..bootstrap()),
+        ...stashProviders(() => StashService()..bootstrap()),
         ChangeNotifierProvider(create: (_) => ThemeSettings()..load()),
         ChangeNotifierProvider(create: (_) => LinkPreviewService()..load()),
       ],

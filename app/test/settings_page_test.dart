@@ -4,13 +4,14 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:stash/src/core/services/link_preview.dart';
+import 'package:stash/src/core/services/stash_providers.dart';
 import 'package:stash/src/core/services/stash_service.dart';
 import 'package:stash/src/core/services/theme_settings.dart';
 import 'package:stash/src/features/settings/settings_page.dart';
 
 Widget _app() => MultiProvider(
   providers: [
-    ChangeNotifierProvider(create: (_) => StashService()),
+    ...stashProviders(StashService.new),
     ChangeNotifierProvider(create: (_) => ThemeSettings()),
     ChangeNotifierProvider(create: (_) => LinkPreviewService()),
   ],

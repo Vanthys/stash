@@ -53,15 +53,19 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _closeSearch() {
-    final service = context.read<StashService>();
+    final service = context.read<ItemsModel>();
     setState(() => _searching = false);
     service.setQuery(service.query.cleared());
   }
 
   @override
   Widget build(BuildContext context) {
-    final service = context.watch<StashService>();
-    final hasItems = service.items.isNotEmpty;
+    final items = context.watch<ItemsModel>();
+    // Single values, so a sync poll doesn't rebuild the grid.
+    final hasRelay = context.select<StashService, bool>((s) => s.hasRelay);
+    final syncError = context.select<SyncModel, String?>((s) => s.syncError);
+    final syncing = context.select<SyncModel, bool>((s) => s.syncing);
+    final hasItems = items.items.isNotEmpty;
     return PopScope(
       canPop: !_searching,
       onPopInvokedWithResult: (didPop, _) {
@@ -75,10 +79,10 @@ class _HomePageState extends State<HomePage> {
         child: Focus(
           autofocus: true,
           child: Scaffold(
-            appBar: _searching ? _searchAppBar() : _defaultAppBar(context, service, hasItems),
+            appBar: _searching ? _searchAppBar() : _defaultAppBar(context, syncing, hasItems),
             body: Column(
               children: [
-                if (!service.hasRelay)
+                if (!hasRelay)
                   _StatusBanner(
                     icon: Icons.cloud_off_outlined,
                     text: 'No relay configured — items stay on this device and nothing syncs.',
@@ -86,10 +90,10 @@ class _HomePageState extends State<HomePage> {
                     onAction: () => Navigator.of(context)
                         .push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
                   )
-                else if (service.syncError != null)
+                else if (syncError != null)
                   _StatusBanner(
                     icon: Icons.sync_problem_outlined,
-                    text: 'Background sync is failing: ${service.syncError}',
+                    text: 'Background sync is failing: $syncError',
                     actionLabel: 'Relay settings',
                     isError: true,
                     onAction: () => Navigator.of(context)
@@ -100,9 +104,9 @@ class _HomePageState extends State<HomePage> {
                     onRefresh: () => _syncNow(context),
                     child: _HomeDropTarget(
                       child: _ItemGrid(
-                        groups: service.results,
+                        groups: items.results,
                         stashEmpty: !hasItems,
-                        filtering: service.isFiltering,
+                        filtering: items.isFiltering,
                       ),
                     ),
                   ),
@@ -119,7 +123,7 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  AppBar _defaultAppBar(BuildContext context, StashService service, bool hasItems) {
+  AppBar _defaultAppBar(BuildContext context, bool syncing, bool hasItems) {
     return AppBar(
       title: const Text('Stash'),
       actions: [
@@ -129,10 +133,10 @@ class _HomePageState extends State<HomePage> {
         ],
         IconButton(
           tooltip: 'Sync now',
-          icon: service.syncing
+          icon: syncing
               ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
               : const Icon(Icons.sync),
-          onPressed: service.syncing ? null : () => _syncNow(context),
+          onPressed: syncing ? null : () => _syncNow(context),
         ),
         IconButton(
           tooltip: 'Settings',
@@ -144,7 +148,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   AppBar _searchAppBar() {
-    final service = context.read<StashService>();
+    final service = context.read<ItemsModel>();
     return AppBar(
       leading: IconButton(tooltip: 'Close search', icon: const Icon(Icons.arrow_back), onPressed: _closeSearch),
       title: SearchField(focusNode: _searchFocus, onClose: _closeSearch),
@@ -165,7 +169,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _syncNow(BuildContext context) async {
-    final service = context.read<StashService>();
+    final service = context.read<SyncModel>();
     try {
       await service.syncNow();
     } on ApiError catch (e) {
@@ -234,7 +238,7 @@ class _HomeDropTargetState extends State<_HomeDropTarget> {
   bool get _supportsDrop => !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
   Future<void> _handleDrop(DropDoneDetails details) async {
-    final service = context.read<StashService>();
+    final service = context.read<ItemsModel>();
     for (final file in details.files) {
       try {
         await service.addFileItem(
@@ -317,7 +321,7 @@ class _ItemGrid extends StatelessWidget {
       return const _EmptyState(child: Text('Nothing here yet. Tap + to add a note, link, or file.', textAlign: TextAlign.center));
     }
     if (groups.isEmpty && filtering) {
-      final service = context.read<StashService>();
+      final service = context.read<ItemsModel>();
       return _EmptyState(
         child: Column(
           mainAxisSize: MainAxisSize.min,

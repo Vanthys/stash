@@ -35,7 +35,7 @@ class _ItemCardState extends State<ItemCard> {
   void initState() {
     super.initState();
     if (_kind == ItemKind.image) {
-      _thumbnailBytes = context.read<StashService>().thumbnailBytes(widget.item.id);
+      _thumbnailBytes = context.read<ItemsModel>().thumbnailBytes(widget.item.id);
     } else if (_kind == ItemKind.video && _supportsVideoThumbnail) {
       _thumbnailBytes = _loadVideoThumbnail();
     } else if (_kind == ItemKind.pdf) {
@@ -45,7 +45,7 @@ class _ItemCardState extends State<ItemCard> {
 
   /// Null for a corrupt or password-protected PDF.
   Future<Uint8List?> _loadPdfThumbnail() async {
-    final service = context.read<StashService>();
+    final service = context.read<ItemsModel>();
     final cached = await service.cachedThumbnail(widget.item.id);
     if (cached != null) return cached;
     final path = await service.attachmentTempFilePath(widget.item);
@@ -79,7 +79,7 @@ class _ItemCardState extends State<ItemCard> {
 
   /// Decrypts the whole video, since the protocol can't fetch a partial slice.
   Future<Uint8List?> _loadVideoThumbnail() async {
-    final service = context.read<StashService>();
+    final service = context.read<ItemsModel>();
     final cached = await service.cachedThumbnail(widget.item.id);
     if (cached != null) return cached;
     final path = await service.attachmentTempFilePath(widget.item);
@@ -208,7 +208,7 @@ class _ItemCardState extends State<ItemCard> {
     );
   }
 
-  Widget _statusIcon(BuildContext context, StashService service, TransferProgressInfo? progress) {
+  Widget _statusIcon(BuildContext context, ItemsModel service, TransferProgressInfo? progress) {
     if (progress != null) {
       final pct = progress.fraction;
       final verb = progress.direction == TransferDirection.upload ? 'Uploading' : 'Downloading';
@@ -232,7 +232,7 @@ class _ItemCardState extends State<ItemCard> {
     );
   }
 
-  Widget _actionsMenu(BuildContext context, StashService service) {
+  Widget _actionsMenu(BuildContext context, ItemsModel service) {
     return PopupMenuButton<VoidCallback>(
       icon: const Icon(Icons.more_vert, size: 18),
       padding: EdgeInsets.zero,
@@ -272,7 +272,7 @@ class _ItemCardState extends State<ItemCard> {
 
   @override
   Widget build(BuildContext context) {
-    final service = context.read<StashService>();
+    final service = context.read<ItemsModel>();
     final item = widget.item;
     final progress = service.transferProgress(item.id);
     return Card(
@@ -328,7 +328,7 @@ class _ItemCardState extends State<ItemCard> {
     );
   }
 
-  Future<void> _confirmRemove(BuildContext context, StashService service) async {
+  Future<void> _confirmRemove(BuildContext context, ItemsModel service) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
