@@ -289,6 +289,15 @@ async fn a_synced_peer_can_fetch_an_attachment_it_never_uploaded() {
         .item_add_attachment("photo.png".to_string(), "image/png".to_string(), b"real bytes".to_vec())
         .await
         .unwrap();
+    assert!(!view.synced, "adding only stores locally");
+
+    b.sync_now().await.unwrap();
+    assert!(
+        b.items_list().await.unwrap().is_empty(),
+        "peers shouldn't see the item before its blob is uploaded"
+    );
+
+    let view = a.item_retry_sync(view.id).await.unwrap().unwrap();
     assert!(
         view.synced,
         "upload succeeded against a real relay, should read as synced"
@@ -316,7 +325,12 @@ async fn uploading_a_large_attachment_emits_progress_reaching_full_size() {
         .item_add_attachment("big.bin".to_string(), "application/octet-stream".to_string(), payload)
         .await
         .unwrap();
-    assert!(view.synced);
+    // Shows up before the upload starts.
+    match events.next().await.unwrap() {
+        StashEvent::ItemUpsert(added) => assert!(added.id == view.id && !added.synced),
+        other => panic!("unexpected event: {other:?}"),
+    }
+    assert!(handle.item_retry_sync(view.id).await.unwrap().unwrap().synced);
 
     let mut progress = Vec::new();
     loop {
@@ -359,6 +373,7 @@ async fn resync_all_recovers_an_item_whose_blob_upload_initially_failed() {
         .item_add_attachment("photo.png".to_string(), "image/png".to_string(), b"bytes".to_vec())
         .await
         .unwrap();
+    let view = handle.item_retry_sync(view.id).await.unwrap().unwrap();
     assert!(!view.synced, "nothing was listening yet, the upload should have failed");
 
     let relay_dir = tempfile::tempdir().unwrap();

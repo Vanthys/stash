@@ -105,7 +105,9 @@ class _HomePageState extends State<HomePage> {
                     child: _HomeDropTarget(
                       child: _ItemGrid(
                         groups: items.results,
-                        stashEmpty: !hasItems,
+                        pending: items.pendingFiles,
+                        query: items.query,
+                        stashEmpty: !hasItems && items.pendingFiles.isEmpty,
                         filtering: items.isFiltering,
                       ),
                     ),
@@ -244,7 +246,7 @@ class _HomeDropTargetState extends State<_HomeDropTarget> {
         await service.addFileItem(
           mimeType: lookupMimeType(file.name) ?? 'application/octet-stream',
           fileName: file.name,
-          bytes: await file.readAsBytes(),
+          readBytes: file.readAsBytes,
         );
       } catch (e) {
         if (mounted) {
@@ -303,10 +305,18 @@ class _HomeDropTargetState extends State<_HomeDropTarget> {
 
 class _ItemGrid extends StatelessWidget {
   final List<ItemGroup> groups;
+  final List<PendingFile> pending;
+  final ItemQuery query;
   final bool stashEmpty;
   final bool filtering;
 
-  const _ItemGrid({required this.groups, required this.stashEmpty, required this.filtering});
+  const _ItemGrid({
+    required this.groups,
+    required this.pending,
+    required this.query,
+    required this.stashEmpty,
+    required this.filtering,
+  });
 
   static const _gridDelegate = SliverGridDelegateWithMaxCrossAxisExtent(
     maxCrossAxisExtent: 220,
@@ -320,7 +330,8 @@ class _ItemGrid extends StatelessWidget {
     if (stashEmpty) {
       return const _EmptyState(child: Text('Nothing here yet. Tap + to add a note, link, or file.', textAlign: TextAlign.center));
     }
-    if (groups.isEmpty && filtering) {
+    final grid = _placePending(groups, pending, query);
+    if (grid.isEmpty && filtering) {
       final service = context.read<ItemsModel>();
       return _EmptyState(
         child: Column(
@@ -341,13 +352,13 @@ class _ItemGrid extends StatelessWidget {
       // So pull-to-refresh works with few items.
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
-        for (final group in groups) ...[
+        for (final group in grid) ...[
           if (group.label.isNotEmpty)
             SliverToBoxAdapter(
               key: ValueKey('header:${group.key}'),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                child: Text('${group.label} · ${group.items.length}', style: headerStyle),
+                child: Text('${group.label} · ${group.entries.length}', style: headerStyle),
               ),
             ),
           SliverPadding(
@@ -355,14 +366,87 @@ class _ItemGrid extends StatelessWidget {
             padding: const EdgeInsets.all(12),
             sliver: SliverGrid.builder(
               gridDelegate: _gridDelegate,
-              itemCount: group.items.length,
+              itemCount: group.entries.length,
               // Keyed by id: cards hold thumbnail state that must not move to another item on reorder.
-              itemBuilder: (context, index) =>
-                  ItemCard(key: ValueKey(base64Encode(group.items[index].id)), item: group.items[index]),
+              itemBuilder: (context, index) => switch (group.entries[index]) {
+                final ItemView item => ItemCard(key: ValueKey(base64Encode(item.id)), item: item),
+                final PendingFile file => _PendingFileCard(key: ObjectKey(file), name: file.name),
+                _ => throw StateError('unexpected grid entry'),
+              },
             ),
           ),
         ],
       ],
+    );
+  }
+}
+
+/// A group of [ItemView]s and [PendingFile]s.
+class _GridGroup {
+  _GridGroup(this.key, this.label, this.entries);
+
+  final String key;
+  final String label;
+  final List<Object> entries;
+}
+
+/// Puts each pending file where its item will land, following the grouping
+/// and sort done in core/search/src/index.rs. Hidden during a text search,
+/// since its match can't be predicted.
+List<_GridGroup> _placePending(List<ItemGroup> groups, List<PendingFile> pending, ItemQuery query) {
+  final grid = [for (final g in groups) _GridGroup(g.key, g.label, [...g.items])];
+  if (query.text.trim().isNotEmpty) return grid;
+  final oldestFirst = query.sort == SortOrder.createdAsc;
+  // Oldest first, so the newest file ends up at the far end.
+  for (final file in pending.reversed) {
+    if (query.kinds.isNotEmpty && !query.kinds.contains(file.kind)) continue;
+    final (key, label) = switch (query.groupBy) {
+      GroupBy.none => ('all', ''),
+      GroupBy.kind => ('kind:${file.kind.name}', kindLabel(file.kind)),
+      GroupBy.date => ('date:today', 'Today'),
+    };
+    var group = grid.where((g) => g.key == key).firstOrNull;
+    if (group == null) {
+      group = _GridGroup(key, label, []);
+      // Kind groups have a fixed order. Today comes first, or last when oldest first.
+      final index = switch (query.groupBy) {
+        GroupBy.kind => grid.indexWhere(
+          (g) => ItemKind.values.indexWhere((k) => 'kind:${k.name}' == g.key) > file.kind.index,
+        ),
+        _ => oldestFirst ? -1 : 0,
+      };
+      grid.insert(index < 0 ? grid.length : index, group);
+    }
+    oldestFirst ? group.entries.add(file) : group.entries.insert(0, file);
+  }
+  return grid;
+}
+
+class _PendingFileCard extends StatelessWidget {
+  final String name;
+
+  const _PendingFileCard({super.key, required this.name});
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.attach_file, size: 28),
+            const SizedBox(height: 8),
+            Expanded(
+              child: Text(name, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+            ),
+            ClipRRect(borderRadius: BorderRadius.circular(2), child: const LinearProgressIndicator(minHeight: 3)),
+            const SizedBox(height: 4),
+            Text('Preparing…', style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ),
+      ),
     );
   }
 }

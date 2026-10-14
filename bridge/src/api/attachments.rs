@@ -1,6 +1,8 @@
 use super::*;
 
 impl StashHandle {
+    /// Stores the attachment locally and returns right away, unsynced. Call
+    /// `item_retry_sync` to upload the blob and broadcast the item.
     pub async fn item_add_attachment(
         &self,
         content_type: String,
@@ -11,26 +13,13 @@ impl StashHandle {
         let op = engine
             .add_attachment(now_ms(), content_type, mime_type, &plaintext)
             .map_err(err)?;
-        let item = match &op {
-            ItemOp::Add(item) => item.clone(),
+        let item = match op {
+            ItemOp::Add(item) => item,
             ItemOp::Remove { .. } => unreachable!("add_attachment always produces ItemOp::Add"),
         };
-        let mut synced = match sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(op)).await {
-            Ok(()) => true,
-            Err(e) => {
-                eprintln!("stash-bridge: failed to broadcast new attachment: {e}");
-                false
-            }
-        };
-        // The log entry only carries metadata. The blob is uploaded separately.
-        if let Some(attachment) = &item.attachment
-            && !self.upload_attachment_blob(&engine, item.item_id, attachment).await
-        {
-            synced = false;
-        }
-        self.set_synced(item.item_id, synced);
-        let view = ItemView::from_item(&item, synced);
         drop(engine);
+        self.set_synced(item.item_id, false);
+        let view = ItemView::from_item(&item, false);
         self.emit(StashEvent::ItemUpsert(view.clone()));
         Ok(view)
     }
