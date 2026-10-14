@@ -20,6 +20,7 @@ futures-util = "0.3.34"
 stash-crdt = { version = "0.1.0", path = "../core/crdt" }
 stash-search = { version = "0.1.0", path = "../core/search" }
 stash-storage = { version = "0.1.0", path = "../core/storage" }
+webp = { version = "0.3.1", default-features = false }
 
 [dev-dependencies]
 axum = "0.7"

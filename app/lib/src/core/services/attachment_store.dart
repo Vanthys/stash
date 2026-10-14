@@ -122,9 +122,17 @@ class AttachmentStore {
     // Width only, to keep the aspect ratio.
     final codec = await ui.instantiateImageCodec(bytes, targetWidth: maxDimension, allowUpscaling: false);
     final frame = await codec.getNextFrame();
-    final data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
-    frame.image.dispose();
-    return data!.buffer.asUint8List();
+    try {
+      return await encodeThumbnail(frame.image);
+    } finally {
+      frame.image.dispose();
+    }
+  }
+
+  /// WebP, encoded in Rust: dart:ui only writes PNG, which is ~17x larger.
+  static Future<Uint8List> encodeThumbnail(ui.Image image) async {
+    final rgba = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
+    return thumbnailEncodeWebp(rgba: rgba!.buffer.asUint8List(), width: image.width, height: image.height);
   }
 
   /// `contentType` holds the original file name. Plaintext on disk: callers

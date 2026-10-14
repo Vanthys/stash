@@ -19,9 +19,13 @@ license = "MIT"
 
 # Crypto and hashing take seconds unoptimized (the relay passphrase KDF,
 # sealing a 40 MB attachment). Our own crates stay debuggable, except
-# stash-crypto, where the generic cipher code gets compiled.
+# stash-crypto, where the generic cipher code gets compiled, and
+# stash-bridge, whose generated FFI code copies byte buffers one at a time.
 [profile.dev.package."*"]
 opt-level = 3
 
 [profile.dev.package.stash-crypto]
+opt-level = 3
+
+[profile.dev.package.stash-bridge]
 opt-level = 3

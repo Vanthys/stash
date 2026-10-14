@@ -7,6 +7,7 @@ pub mod items;
 pub mod members;
 pub mod pairing;
 pub mod syncing;
+pub mod thumbnails;
 pub mod types;
 
 pub use types::*;
