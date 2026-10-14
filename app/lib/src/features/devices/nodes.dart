@@ -5,7 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
-import '../../rust/api.dart';
+import '../../rust_api.dart';
 import '../pairing/pairing_page.dart';
 import 'readvert.dart';
 
@@ -17,7 +17,7 @@ class DevicesPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final service = context.watch<StashService>();
+    final service = context.watch<DevicesModel>();
     return Scaffold(
       appBar: embedded ? null : AppBar(title: const Text('Devices')),
       backgroundColor: embedded ? Colors.transparent : null,
@@ -49,7 +49,7 @@ class _DeviceTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final service = context.watch<StashService>();
+    final service = context.watch<DevicesModel>();
     final nickname = member.isSelf ? null : service.nicknameFor(member.deviceId);
     final pending = !member.isSelf && service.isPendingMember(member.deviceId);
     final scheme = Theme.of(context).colorScheme;
@@ -70,7 +70,7 @@ class _DeviceTile extends StatelessWidget {
 
   /// Nicknames are local only and never broadcast.
   Future<void> _editNickname(BuildContext context) async {
-    final service = context.read<StashService>();
+    final service = context.read<DevicesModel>();
     final result = await showDialog<String>(
       context: context,
       builder: (_) => _NicknameDialog(initial: service.nicknameFor(member.deviceId), hint: 'Device $_fingerprint'),
@@ -81,7 +81,7 @@ class _DeviceTile extends StatelessWidget {
   }
 
   Future<void> _confirmRemove(BuildContext context) async {
-    final service = context.read<StashService>();
+    final service = context.read<DevicesModel>();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(

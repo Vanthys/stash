@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
-import '../../rust/api.dart';
+import '../../rust_api.dart';
 
 String kindLabel(ItemKind kind) => switch (kind) {
       ItemKind.text => 'Notes',
@@ -27,12 +27,12 @@ class SearchField extends StatefulWidget {
 
 class _SearchFieldState extends State<SearchField> {
   final _controller = TextEditingController();
-  late final StashService _service;
+  late final ItemsModel _service;
 
   @override
   void initState() {
     super.initState();
-    _service = context.read<StashService>();
+    _service = context.read<ItemsModel>();
     _controller.text = _service.query.text;
     _service.addListener(_followQuery);
   }
@@ -51,7 +51,7 @@ class _SearchFieldState extends State<SearchField> {
 
   @override
   Widget build(BuildContext context) {
-    final service = context.read<StashService>();
+    final service = context.read<ItemsModel>();
     return CallbackShortcuts(
       bindings: {const SingleActivator(LogicalKeyboardKey.escape): widget.onClose},
       child: TextField(
@@ -74,7 +74,7 @@ class SearchFilterChips extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Widget build(BuildContext context) {
-    final service = context.watch<StashService>();
+    final service = context.watch<ItemsModel>();
     final query = service.query;
     return SizedBox(
       height: preferredSize.height,
@@ -123,7 +123,7 @@ class ViewMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final service = context.watch<StashService>();
+    final service = context.watch<ItemsModel>();
     final query = service.query;
     final header = Theme.of(context).textTheme.labelMedium;
     return PopupMenuButton<Object>(

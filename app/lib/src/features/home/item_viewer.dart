@@ -16,7 +16,7 @@ import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
-import '../../rust/api.dart';
+import '../../rust_api.dart';
 import 'item_status.dart';
 import 'link_preview_card.dart';
 import 'note_markdown.dart';
@@ -48,11 +48,11 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   bool get _dirty => _editing && _editController!.text != _editBase;
 
   /// `widget.item` goes stale on edits; falls back to it once removed.
-  ItemView get _item => context.read<StashService>().itemById(widget.item.id) ?? widget.item;
+  ItemView get _item => context.read<ItemsModel>().itemById(widget.item.id) ?? widget.item;
 
-  late final StashService _service = context.read<StashService>();
+  late final ItemsModel _service = context.read<ItemsModel>();
 
-  bool get _removed => context.read<StashService>().itemById(widget.item.id) == null;
+  bool get _removed => context.read<ItemsModel>().itemById(widget.item.id) == null;
 
   @override
   void initState() {
@@ -149,7 +149,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     if (!mounted) return;
     setState(() => _saving = true);
     try {
-      final saved = await context.read<StashService>().editTextItem(widget.item.id, text);
+      final saved = await context.read<ItemsModel>().editTextItem(widget.item.id, text);
       if (!mounted) return;
       if (saved) {
         _stopEditing();
@@ -194,7 +194,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
         await SharePlus.instance.share(ShareParams(files: [XFile(path)], fileNameOverrides: [widget.item.contentType]));
         return;
       }
-      final bytes = await context.read<StashService>().attachmentBytes(widget.item.id);
+      final bytes = await context.read<ItemsModel>().attachmentBytes(widget.item.id);
       if (bytes == null) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Attachment unavailable')));
@@ -222,10 +222,9 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
 
   @override
   Widget build(BuildContext context) {
-    final service = context.watch<StashService>();
+    final service = context.watch<ItemsModel>();
     final item = _item;
     final removed = _removed;
-    final progress = service.transferProgress[base64Encode(item.id)];
     return PopScope(
       canPop: !_dirty,
       onPopInvokedWithResult: (didPop, _) async {
@@ -236,12 +235,12 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
         }
       },
       child: _editing
-          ? _editorScaffold(context, item, progress)
-          : _viewerScaffold(context, service, item, removed, progress),
+          ? _editorScaffold(context, item)
+          : _viewerScaffold(context, service, item, removed),
     );
   }
 
-  Widget _editorScaffold(BuildContext context, ItemView item, TransferProgressInfo? progress) {
+  Widget _editorScaffold(BuildContext context, ItemView item) {
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
@@ -290,10 +289,9 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
 
   Widget _viewerScaffold(
     BuildContext context,
-    StashService service,
+    ItemsModel service,
     ItemView item,
     bool removed,
-    TransferProgressInfo? progress,
   ) {
     return Scaffold(
       appBar: AppBar(
@@ -326,10 +324,13 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Row(
               children: [
-                ItemStatusChip(
-                  item: item,
-                  progress: progress,
-                  onRetry: item.synced ? null : () => service.retrySyncItem(item.id),
+                ValueListenableBuilder(
+                  valueListenable: service.transferProgress(item.id),
+                  builder: (context, progress, _) => ItemStatusChip(
+                    item: item,
+                    progress: progress,
+                    onRetry: item.synced ? null : () => service.retrySyncItem(item.id),
+                  ),
                 ),
                 const SizedBox(width: 8),
                 Tooltip(

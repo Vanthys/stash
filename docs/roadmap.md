@@ -33,7 +33,7 @@ us) has to rediscover by reading code.
   (TCP framing) and `core/engine::sync::send_to_peer`/`recv_over_direct` are
   real and tested, and `BackgroundSync` wires up the *inbound* half
   end-to-end (`sync_start`'s `direct_listen_addr` will accept and apply a
-  direct connection). But nothing in `bridge/src/api.rs` ever calls
+  direct connection). But nothing in `bridge/src/api/` ever calls
   `send_to_peer` — every outbound send (`item_add`, `item_edit`,
   `member_remove`, pairing, everything) goes exclusively through
   `sync::broadcast`, i.e. the relay. There's also no mDNS discovery
@@ -149,7 +149,7 @@ Deliberately deferred until after the above, not because it doesn't matter:
   even gate manually.
 - App-side test coverage — currently one widget test; nothing exercises
   `StashService`, pairing, item CRUD, or sync from the Dart side (Rust-side
-  coverage via `bridge/src/api_tests.rs` etc. is solid on its own).
+  coverage via `bridge/src/api/tests.rs` etc. is solid on its own).
 - Third-party license notices, generated from `Cargo.lock` / `pubspec.lock`
   alongside the MIT `LICENSE` already in the repo root.
 
@@ -180,7 +180,7 @@ Deliberately deferred until after the above, not because it doesn't matter:
   `digest`/`hmac` major version than the rest of `stash-crypto` uses.
   `stash_transport::MailboxClient::with_auth` sends it as `Authorization:
   Bearer <hex>` on every request; `None` (or an empty passphrase, from
-  `bridge/src/api.rs`'s `create_new`/`start_unpaired`/`open`) behaves
+  `bridge/src/api/`'s `create_new`/`start_unpaired`/`open`) behaves
   exactly like the existing `new` — no header, today's public-relay
   behavior, unchanged. `stash-server`'s `AppState::open_private` +
   `require_access_token` middleware check a configured set of accepted
@@ -198,10 +198,10 @@ Deliberately deferred until after the above, not because it doesn't matter:
   `stash_transport::MailboxClient::disabled()` fails every method
   immediately with `TransportError::NoRelayConfigured`, no network attempted,
   rather than requiring `Option<MailboxClient>` handling at each of the ~15
-  call sites in `bridge/src/api.rs`/`core/engine::background` (all of which
+  call sites in `bridge/src/api/`/`core/engine::background` (all of which
   already treat sync failures as best-effort — logged and swallowed, or
   surfaced as a plain error message — so a disabled client needed zero
-  special-casing there). `bridge/src/api.rs`'s `create_new`/`start_unpaired`/
+  special-casing there). `bridge/src/api/`'s `create_new`/`start_unpaired`/
   `open` take `relay_url: Option<String>`; the background poll loop
   specifically suppresses logging `NoRelayConfigured` (an expected steady
   state, not a recurring failure worth alarming on). On the Dart side,

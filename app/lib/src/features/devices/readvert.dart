@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
-import '../../rust/api.dart';
+import '../../rust_api.dart';
 
 class ResyncAllButton extends StatefulWidget {
   const ResyncAllButton({super.key});
@@ -17,7 +17,7 @@ class _ResyncAllButtonState extends State<ResyncAllButton> {
   bool _busy = false;
 
   Future<void> _run() async {
-    final service = context.read<StashService>();
+    final service = context.read<SyncModel>();
     setState(() => _busy = true);
     try {
       final count = await service.resyncAll();

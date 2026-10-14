@@ -9,7 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../core/services/stash_service.dart';
-import '../../rust/api.dart' show PairAcceptResult;
+import '../../rust_api.dart' show PairAcceptResult;
 import '../../core/utils/describe_error.dart';
 import 'pair_envelope.dart';
 import 'qr_scanner_page.dart';
@@ -265,7 +265,7 @@ class _InviteTabState extends State<_InviteTab> {
   }
 
   Future<void> _accept(StashService service, PairEnvelope request) async {
-    final result = await service.pairingAccept(request.bytes);
+    final result = await service.devices.pairingAccept(request.bytes);
     final ownUrl = await service.relayUrl();
     final ownPassphrase = await service.relayPassphrase();
     String? mismatch;
@@ -278,7 +278,7 @@ class _InviteTabState extends State<_InviteTab> {
     final deviceId = Uint8List.fromList(result.deviceId);
     final suggested = (request.deviceName ?? '').trim();
     _name.text = suggested.isEmpty ? 'Unknown device' : suggested;
-    await service.setNickname(deviceId, _name.text);
+    await service.devices.setNickname(deviceId, _name.text);
     setState(() {
       _deviceId = deviceId;
       _result = result;
@@ -298,7 +298,7 @@ class _InviteTabState extends State<_InviteTab> {
     final result = _result;
     // No longer pending means the new device announced itself.
     final deviceId = _deviceId;
-    if (deviceId != null && !_finished && !context.watch<StashService>().isPendingMember(deviceId)) {
+    if (deviceId != null && !_finished && !context.watch<DevicesModel>().isPendingMember(deviceId)) {
       _finished = true;
       final name = _name.text.trim().isEmpty ? 'New device' : _name.text.trim();
       final navigator = Navigator.of(context);
@@ -319,7 +319,7 @@ class _InviteTabState extends State<_InviteTab> {
             TextField(
               controller: _name,
               decoration: const InputDecoration(labelText: 'Device name', border: OutlineInputBorder()),
-              onChanged: (value) => service.setNickname(_deviceId!, value),
+              onChanged: (value) => service.devices.setNickname(_deviceId!, value),
             ),
             const SizedBox(height: 16),
             if (_relayMismatch != null)

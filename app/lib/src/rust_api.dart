@@ -1,0 +1,4 @@
+// The generated bindings are split by Rust module. Import this instead of
+// anything under rust/.
+export 'rust/api.dart';
+export 'rust/api/types.dart';

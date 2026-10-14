@@ -34,8 +34,15 @@ stash/
 ├── bridge/                          # Rust <-> Dart FFI boundary
 │   ├── Cargo.toml                   # Depends on stash-engine & flutter_rust_bridge
 │   └── src/
-│       ├── api.rs                   # Exposed Rust functions & Dart Stream sinks; unit tests split out to api_tests.rs
-│       ├── api_tests.rs
+│       ├── api/                     # Everything flutter_rust_bridge exposes to Dart
+│       │   ├── mod.rs               # StashHandle, ApiError, identity & lifecycle
+│       │   ├── types.rs             # Views, queries and the StashEvent stream type
+│       │   ├── items.rs             # Item CRUD, queries, resync
+│       │   ├── attachments.rs
+│       │   ├── pairing.rs
+│       │   ├── members.rs
+│       │   ├── syncing.rs           # Background loop, sync now, event stream
+│       │   └── tests.rs
 │       └── lib.rs
 │
 ├── server/                          # Standalone Cloud Mailbox / Relay daemon
@@ -62,7 +69,10 @@ stash/
         │   ├── rust/                # FRB-generated Dart bindings (gitignored; `just codegen`)
         │   ├── core/                # App services, themes, router
         │   │   └── services/
-        │   │       └── stash_service.dart  # Wraps the FRB Rust runtime & streams
+        │   │       ├── stash_service.dart  # Session: Rust handle, lifecycle, relay, routes events to the models
+        │   │       ├── items_model.dart    # Items, query, attachments, transfer progress
+        │   │       ├── sync_model.dart     # Sync status and the background loop
+        │   │       └── devices_model.dart  # Members, pending devices, nicknames
         │   └── features/            # Feature-first UI
         │       ├── home/            # Item grid, cards & viewer
         │       ├── compose/         # Text / Link / File composer
@@ -93,5 +103,5 @@ mod tests;
 `foo_tests.rs` still compiles as `foo::tests` with full access to `foo`'s
 private items — nothing about visibility or `use super::*;` changes, only
 where the bytes live. Current examples: `core/engine/src/lib.rs` /
-`lib_tests.rs`, `core/engine/src/sync.rs` / `sync_tests.rs`, and
-`bridge/src/api.rs` / `api_tests.rs`.
+`lib_tests.rs` and `core/engine/src/sync.rs` / `sync_tests.rs`. A module
+that is already a folder just uses `tests.rs`, like `bridge/src/api/`.
