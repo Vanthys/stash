@@ -54,11 +54,10 @@ class ShareIntentService {
           case SharedMediaType.image:
           case SharedMediaType.video:
           case SharedMediaType.file:
-            final bytes = await File(file.path).readAsBytes();
             await _stash.items.addFileItem(
               mimeType: file.mimeType ?? 'application/octet-stream',
               fileName: file.path.split(Platform.pathSeparator).last,
-              bytes: bytes,
+              readBytes: File(file.path).readAsBytes,
             );
         }
       } catch (e) {

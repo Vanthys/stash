@@ -21,6 +21,9 @@ class ItemsModel extends ChangeNotifier {
 
   List<ItemView> items = [];
 
+  /// Files still being read and stored, newest first.
+  final List<PendingFile> pendingFiles = [];
+
   /// Null if the item is no longer in the list.
   ItemView? itemById(Uint8List id) {
     for (final item in items) {
@@ -53,6 +56,7 @@ class ItemsModel extends ChangeNotifier {
   /// Screens update once the next attach loads new data.
   void detach() {
     items = [];
+    pendingFiles.clear();
     _queryDebounce?.cancel();
     _queryGeneration++;
     query = defaultItemQuery;
@@ -156,8 +160,35 @@ class ItemsModel extends ChangeNotifier {
     await _session.handle.itemAdd(contentType: 'text/uri-list', payload: Uint8List.fromList(utf8.encode(url)));
   }
 
-  Future<void> addFileItem({required String mimeType, required String fileName, required Uint8List bytes}) async {
-    await _session.handle.itemAddAttachment(contentType: fileName, mimeType: mimeType, plaintext: bytes);
+  /// Returns once the file is stored locally. The upload runs on, and its
+  /// outcome arrives as an ItemUpsert. A placeholder shows from the start,
+  /// since reading and encrypting a large file takes a moment.
+  Future<void> addFileItem({
+    required String mimeType,
+    required String fileName,
+    required Future<Uint8List> Function() readBytes,
+  }) async {
+    final pending = PendingFile(fileName, _kindOf(mimeType, fileName));
+    pendingFiles.insert(0, pending);
+    notifyListeners();
+    try {
+      final handle = _session.handle;
+      final view = await handle.itemAddAttachment(
+        contentType: fileName,
+        mimeType: mimeType,
+        plaintext: await readBytes(),
+      );
+      unawaited(
+        handle
+            .itemRetrySync(id: view.id)
+            .then((_) {}, onError: (Object e) => debugPrint('addFileItem: sync failed: $e')),
+      );
+      // So the real card replaces the placeholder in one frame, without waiting for the query debounce.
+      await _runQuery();
+    } finally {
+      pendingFiles.remove(pending);
+      notifyListeners();
+    }
   }
 
   /// Last write wins. Keeps the content type. False if the item is gone.
@@ -206,4 +237,20 @@ class ItemsModel extends ChangeNotifier {
     _queryDebounce?.cancel();
     super.dispose();
   }
+}
+
+/// A file being added, shown until its item exists.
+class PendingFile {
+  PendingFile(this.name, this.kind);
+
+  final String name;
+  final ItemKind kind;
+}
+
+/// Mirrors `classify` in core/search/src/kind.rs.
+ItemKind _kindOf(String mimeType, String fileName) {
+  if (mimeType.startsWith('image/')) return ItemKind.image;
+  if (mimeType.startsWith('video/')) return ItemKind.video;
+  if (mimeType == 'application/pdf' || fileName.toLowerCase().endsWith('.pdf')) return ItemKind.pdf;
+  return ItemKind.file;
 }

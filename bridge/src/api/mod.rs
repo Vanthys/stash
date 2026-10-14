@@ -24,8 +24,7 @@ use stash_engine::background::{BackgroundSync, SyncTick};
 use stash_engine::sync;
 use stash_engine::{AttachmentError, Engine};
 use stash_schema::{
-    AttachmentRef, DeviceId, DevicePublicIdentity, ItemId, ItemOp, LogEntry, MembershipOp, PairResponse, StashItem,
-    wire,
+    DeviceId, DevicePublicIdentity, ItemId, ItemOp, LogEntry, MembershipOp, PairResponse, StashItem, wire,
 };
 use stash_transport::{DirectListener, MailboxClient};
 
@@ -96,6 +95,30 @@ pub struct StashHandle {
     background: AsyncMutex<Option<BackgroundSync>>,
     /// Items whose last local add/edit failed to broadcast.
     pending_sync: StdMutex<HashSet<ItemId>>,
+    /// Items with a `sync_item` run in progress.
+    syncing: StdMutex<HashSet<ItemId>>,
+}
+
+/// Marks an item as syncing until dropped. `None` if it already is.
+struct SyncClaim<'a> {
+    syncing: &'a StdMutex<HashSet<ItemId>>,
+    item_id: ItemId,
+}
+
+impl<'a> SyncClaim<'a> {
+    fn new(syncing: &'a StdMutex<HashSet<ItemId>>, item_id: ItemId) -> Option<Self> {
+        syncing
+            .lock()
+            .unwrap()
+            .insert(item_id)
+            .then_some(Self { syncing, item_id })
+    }
+}
+
+impl Drop for SyncClaim<'_> {
+    fn drop(&mut self) {
+        self.syncing.lock().unwrap().remove(&self.item_id);
+    }
 }
 
 impl StashHandle {
@@ -121,6 +144,7 @@ impl StashHandle {
             events,
             background: AsyncMutex::new(None),
             pending_sync: StdMutex::new(HashSet::new()),
+            syncing: StdMutex::new(HashSet::new()),
         }
     }
 
