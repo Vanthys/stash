@@ -68,3 +68,8 @@ flutter:
 dependency_overrides:
   desktop_drop:
     path: third_party/desktop_drop
+  # Patched copy: upstream never calls MFShutdown() and doesn't wait for its
+  # playback thread to exit, so the process hangs on exit after a video plays.
+  # Retire if fixed upstream (https://github.com/jakky1/video_player_win).
+  video_player_win:
+    path: third_party/video_player_win_patched

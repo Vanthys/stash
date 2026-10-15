@@ -26,3 +26,14 @@ whose Android target builds cleanly again (or if this project ever *does*
 want Android drag-and-drop support), delete `third_party/desktop_drop/` and
 the corresponding `dependency_overrides` entry in `../pubspec.yaml`, then
 `flutter pub get`.
+
+## video_player_win_patched
+
+`video_player_win` 3.2.2 with a fix in its Windows plugin: upstream never
+calls `MFShutdown()` and doesn't wait for its playback thread to exit, so
+the process hangs on exit after a video has played (#49).
+
+**To retire this override**: once upstream
+([jakky1/video_player_win](https://github.com/jakky1/video_player_win))
+fixes this, delete `third_party/video_player_win_patched/` and its
+`dependency_overrides` entry in `../pubspec.yaml`, then `flutter pub get`.
