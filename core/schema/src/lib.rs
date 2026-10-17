@@ -5,6 +5,12 @@
 use serde::{Deserialize, Serialize};
 use serde_big_array::BigArray;
 
+/// Bumped on every breaking change to what devices send each other. Devices
+/// only sync with equal versions. The relay carries these messages as opaque
+/// bytes, so its own API is versioned separately. `golden_tests` fails when
+/// an encoding changes, as a reminder.
+pub const PROTOCOL_VERSION: u32 = 1;
+
 pub type DeviceId = [u8; 32];
 
 /// HMAC-derived blind mailbox address. The relay never learns the device id behind it.
@@ -456,5 +462,91 @@ mod signed_type_wire_tests {
         };
         let bytes = wire::encode(&envelope).unwrap();
         assert_eq!(wire::decode::<ControlEnvelope>(&bytes).unwrap(), envelope);
+    }
+}
+
+/// Pins the wire encoding of the messages devices exchange. If one of these
+/// fails, the change breaks compatibility: bump `PROTOCOL_VERSION`, then
+/// update the expected bytes.
+#[cfg(test)]
+mod golden_tests {
+    use super::*;
+
+    fn golden(value: &impl Serialize, expected_hex: &str) {
+        let actual = hex::encode(&wire::encode(value).unwrap());
+        assert_eq!(
+            actual, expected_hex,
+            "wire encoding changed: bump PROTOCOL_VERSION (now {PROTOCOL_VERSION}) and update this test"
+        );
+    }
+
+    #[test]
+    fn protocol_version() {
+        assert_eq!(
+            PROTOCOL_VERSION, 1,
+            "update the golden bytes below together with the version"
+        );
+    }
+
+    #[test]
+    fn item_entry() {
+        let entry = LogEntry::Item(ItemOp::Add(StashItem {
+            item_id: [1u8; 16],
+            created_at: 2,
+            modified_at: 3,
+            content_type: "a.png".to_string(),
+            inline_payload: b"hi".to_vec(),
+            attachment: Some(AttachmentRef {
+                blob_id: [5u8; 32],
+                size_bytes: 4,
+                blob_key: [6u8; 32],
+                mime_type: "image/png".to_string(),
+            }),
+        }));
+        golden(
+            &entry,
+            "000001010101010101010101010101010101020305612e706e6702686901050505050505050505050505050505050505050505050505050505050505050504060606060606060606060606060606060606060606060606060606060606060609696d6167652f706e67",
+        );
+    }
+
+    #[test]
+    fn pair_response() {
+        let response = PairResponse {
+            sender_join: MembershipOp::Join {
+                device: DevicePublicIdentity {
+                    device_id: [1u8; 32],
+                    ed25519_public: [2u8; 32],
+                    x25519_public: [3u8; 32],
+                },
+                signature: [4u8; 64],
+            },
+            epoch: 5,
+            wrap: EpochWrap {
+                recipient: [6u8; 32],
+                nonce: [7u8; 12],
+                ciphertext: vec![8u8],
+            },
+            signature: [9u8; 64],
+        };
+        golden(
+            &response,
+            "0001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030304040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404050606060606060606060606060606060606060606060606060606060606060606070707070707070707070707010809090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909",
+        );
+    }
+
+    #[test]
+    fn wire_envelope() {
+        let envelope = WireEnvelope {
+            mailbox_token: [1u8; 32],
+            epoch: 2,
+            sender_id: [3u8; 32],
+            nonce: [4u8; 12],
+            ciphertext: vec![5u8],
+            signature: [6u8; 64],
+        };
+        golden(
+            &envelope,
+            "0101010101010101010101010101010101010101010101010101010101010101020303030303030303030303030303030303030303030303030303030303030303040404040404040404040404010506060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606",
+        );
     }
 }

@@ -93,6 +93,11 @@ fn open_thumbnails(data_dir: &str, storage_key: stash_storage::StorageKey) -> Re
     ThumbnailStore::open(Path::new(data_dir).join("thumbnails"), storage_key).map_err(err)
 }
 
+/// The wire protocol version, see `stash_schema::PROTOCOL_VERSION`.
+pub fn protocol_version() -> u32 {
+    stash_schema::PROTOCOL_VERSION
+}
+
 /// Owns all state. Dart only sees snapshots and the `StashEvent` stream.
 pub struct StashHandle {
     engine: Arc<AsyncMutex<Engine>>,
