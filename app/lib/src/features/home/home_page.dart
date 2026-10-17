@@ -10,9 +10,11 @@ import 'package:mime/mime.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/utils/item_ids.dart';
 import '../../rust_api.dart';
 import '../compose/compose.dart';
 import '../settings/settings_page.dart';
+import 'group_card.dart';
 import 'item_card.dart';
 import 'item_search_bar.dart';
 
@@ -335,7 +337,7 @@ class _HomeDropTargetState extends State<_HomeDropTarget> {
   }
 }
 
-class _ItemGrid extends StatelessWidget {
+class _ItemGrid extends StatefulWidget {
   final List<ItemGroup> groups;
   final List<PendingItem> pending;
   final ItemQuery query;
@@ -350,6 +352,11 @@ class _ItemGrid extends StatelessWidget {
     required this.filtering,
   });
 
+  @override
+  State<_ItemGrid> createState() => _ItemGridState();
+}
+
+class _ItemGridState extends State<_ItemGrid> {
   static const _gridDelegate = SliverGridDelegateWithMaxCrossAxisExtent(
     maxCrossAxisExtent: 220,
     mainAxisSpacing: 12,
@@ -357,13 +364,21 @@ class _ItemGrid extends StatelessWidget {
     childAspectRatio: 0.85,
   );
 
+  /// Expanded groups, by group id key. Not persisted.
+  final Set<String> _expanded = {};
+
+  void _toggle(Uint8List groupId) {
+    final key = idKey(groupId);
+    setState(() => _expanded.contains(key) ? _expanded.remove(key) : _expanded.add(key));
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (stashEmpty) {
+    if (widget.stashEmpty) {
       return const _EmptyState(child: Text('Nothing here yet. Tap + to add a note, link, or files.', textAlign: TextAlign.center));
     }
-    final grid = _placePending(groups, pending, query);
-    if (grid.isEmpty && filtering) {
+    final grid = _placePending(_collapseGroups(widget.groups, _expanded), widget.pending, widget.query);
+    if (grid.isEmpty && widget.filtering) {
       final service = context.read<ItemsModel>();
       return _EmptyState(
         child: Column(
@@ -390,7 +405,7 @@ class _ItemGrid extends StatelessWidget {
               key: ValueKey('header:${group.key}'),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                child: Text('${group.label} · ${group.entries.length}', style: headerStyle),
+                child: Text('${group.label} · ${group.itemCount}', style: headerStyle),
               ),
             ),
           SliverPadding(
@@ -403,6 +418,16 @@ class _ItemGrid extends StatelessWidget {
               itemBuilder: (context, index) => switch (group.entries[index]) {
                 final ItemView item => ItemCard(key: ValueKey(base64Encode(item.id)), item: item),
                 final PendingItem pending => _PendingItemCard(key: ObjectKey(pending), label: pending.label),
+                _CollapsedGroup(:final members) => GroupCard(
+                  key: ValueKey('group:${idKey(members.first.groupId!)}'),
+                  members: members,
+                  onExpand: () => _toggle(members.first.groupId!),
+                ),
+                _GroupHeader(:final members) => GroupHeaderCard(
+                  key: ValueKey('group-header:${idKey(members.first.groupId!)}'),
+                  members: members,
+                  onCollapse: () => _toggle(members.first.groupId!),
+                ),
                 _ => throw StateError('unexpected grid entry'),
               },
             ),
@@ -413,20 +438,82 @@ class _ItemGrid extends StatelessWidget {
   }
 }
 
-/// A group of [ItemView]s and [PendingItem]s.
+/// A section of grid entries: [ItemView]s, [PendingItem]s, and groups.
 class _GridGroup {
   _GridGroup(this.key, this.label, this.entries);
 
   final String key;
   final String label;
   final List<Object> entries;
+
+  int get itemCount => entries.fold(
+    0,
+    (sum, entry) =>
+        sum +
+        switch (entry) {
+          _CollapsedGroup(:final members) => members.length,
+          _GroupHeader() => 0,
+          _ => 1,
+        },
+  );
+}
+
+/// Several items of one group, shown as one card.
+class _CollapsedGroup {
+  _CollapsedGroup(this.members);
+
+  /// Oldest first.
+  final List<ItemView> members;
+}
+
+/// Leads the items of an expanded group.
+class _GroupHeader {
+  _GroupHeader(this.members);
+
+  final List<ItemView> members;
+}
+
+/// Within each section, the items of a group collapse into one card where
+/// the first of them would be. Expanded groups get a header card, then their
+/// items oldest first. A lone member shows as a plain item.
+List<_GridGroup> _collapseGroups(List<ItemGroup> groups, Set<String> expanded) {
+  return [
+    for (final group in groups)
+      _GridGroup(group.key, group.label, () {
+        final byGroup = <String, List<ItemView>>{};
+        for (final item in group.items) {
+          final groupId = item.groupId;
+          if (groupId != null) byGroup.putIfAbsent(idKey(groupId), () => []).add(item);
+        }
+        for (final members in byGroup.values) {
+          members.sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
+        }
+        final entries = <Object>[];
+        final placed = <String>{};
+        for (final item in group.items) {
+          final key = item.groupId == null ? null : idKey(item.groupId!);
+          final members = key == null ? null : byGroup[key]!;
+          if (key == null || members!.length < 2) {
+            entries.add(item);
+          } else if (placed.add(key)) {
+            if (expanded.contains(key)) {
+              entries
+                ..add(_GroupHeader(members))
+                ..addAll(members);
+            } else {
+              entries.add(_CollapsedGroup(members));
+            }
+          }
+        }
+        return entries;
+      }()),
+  ];
 }
 
 /// Puts each pending item where its item will land, following the grouping
 /// and sort done in core/search/src/index.rs. Hidden during a text search,
 /// since its match can't be predicted.
-List<_GridGroup> _placePending(List<ItemGroup> groups, List<PendingItem> pending, ItemQuery query) {
-  final grid = [for (final g in groups) _GridGroup(g.key, g.label, [...g.items])];
+List<_GridGroup> _placePending(List<_GridGroup> grid, List<PendingItem> pending, ItemQuery query) {
   if (query.text.trim().isNotEmpty) return grid;
   final oldestFirst = query.sort == SortOrder.createdAsc;
   // Oldest first, so the newest one ends up at the far end.

@@ -657,6 +657,30 @@ async fn two_files_and_a_note_sync_as_one_item_and_are_searchable() {
 }
 
 #[tokio::test]
+async fn items_sharing_a_group_id_keep_it_across_sync() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_handle(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_handle(&relay_url).await;
+    pair(&a, &b).await;
+
+    let group = new_group_id();
+    let first = a
+        .item_add("first".into(), Vec::new(), Some(group.clone()))
+        .await
+        .unwrap();
+    let second = a
+        .item_add("second".into(), Vec::new(), Some(group.clone()))
+        .await
+        .unwrap();
+    assert_eq!(first.group_id.as_ref(), Some(&group));
+
+    b.sync_now().await.unwrap();
+    let items = b.items_list().await.unwrap();
+    assert_eq!(items, vec![second, first]);
+    assert!(items.iter().all(|item| item.group_id.as_ref() == Some(&group)));
+}
+
+#[tokio::test]
 async fn item_add_refuses_an_attachment_that_was_never_staged() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;
     let (handle, _dir) = new_handle(&relay_url).await;
@@ -725,4 +749,37 @@ async fn a_removed_device_is_told_once() {
     c.sync_now().await.unwrap();
     let again = tokio::time::timeout(std::time::Duration::from_millis(200), events.next()).await;
     assert!(again.is_err(), "the removal is only reported once");
+}
+
+#[tokio::test]
+async fn a_group_name_syncs_and_reaches_a_late_joiner_through_resync() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_handle(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_handle(&relay_url).await;
+    pair(&a, &b).await;
+
+    let group = new_group_id();
+    a.item_add("photo".into(), Vec::new(), Some(group.clone()))
+        .await
+        .unwrap();
+    a.group_rename(group.clone(), "  Japan trip ".into()).await.unwrap();
+    assert_eq!(
+        a.items_list().await.unwrap()[0].group_name.as_deref(),
+        Some("Japan trip")
+    );
+
+    b.sync_now().await.unwrap();
+    assert_eq!(
+        b.items_list().await.unwrap()[0].group_name.as_deref(),
+        Some("Japan trip")
+    );
+
+    // C joins after the rename went out, and only gets it from the resync.
+    let (c, _c_dir) = new_unpaired_handle(&relay_url).await;
+    pair(&a, &c).await;
+    a.resync_all().await.unwrap();
+    c.sync_now().await.unwrap();
+    let items = c.items_list().await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].group_name.as_deref(), Some("Japan trip"));
 }

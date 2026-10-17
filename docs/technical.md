@@ -97,7 +97,7 @@ message Attachment {
 
 * **Derived kind:** The kind isn't stored. Text only is a note, a bare http(s) URL is a link, and an item with attachments takes their shared kind (image, video, PDF), or "file" when they differ. Kind filters match an item if any of its attachments has that kind.
 * **Edits:** Attachments are fixed once sent, so an edit only replaces `text`, and LWW on the whole item (section 5) stays correct.
-* **Groups:** There is no group record. Items sharing a `group_id` form a group, so LWW stays per item and nothing has to exist before the first member.
+* **Groups:** There is no group record. Items sharing a `group_id` form a group, so LWW stays per item and nothing has to exist before the first member. A group's name is a separate `ItemOp::NameGroup`, last write wins per group id; an empty name falls back to the first item. Searching a group's name finds its items.
 * **Versioning:** `PROTOCOL_VERSION` in `core/schema` is bumped on every breaking change to what devices send each other; golden tests pin the encodings. Local item databases carry their own format version and are reset, not migrated, when it changes.
 
 ---

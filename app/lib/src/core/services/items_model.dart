@@ -32,6 +32,16 @@ class ItemsModel extends ChangeNotifier {
     return null;
   }
 
+  /// Oldest first, which is the order a group is shown in.
+  List<ItemView> itemsInGroup(Uint8List groupId) {
+    final members = [
+      for (final item in items)
+        if (item.groupId != null && bytesEqual(item.groupId!, groupId)) item,
+    ];
+    members.sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
+    return members;
+  }
+
   /// Filtered in Rust. [items] stays unfiltered.
   ItemQuery query = defaultItemQuery;
   List<ItemGroup> results = [];
@@ -194,6 +204,16 @@ class ItemsModel extends ChangeNotifier {
     }
   }
 
+  /// Each file as an item of its own, all in one new group. Text, if any,
+  /// becomes the group's first item, so it titles the group.
+  Future<void> addGroup({String text = '', required List<NewAttachment> files}) async {
+    final groupId = await newGroupId();
+    if (text.trim().isNotEmpty) await addItem(text: text, groupId: groupId);
+    for (final file in files) {
+      await addItem(files: [file], groupId: groupId);
+    }
+  }
+
   /// Last write wins. Attachments stay. False if the item is gone.
   Future<bool> editText(Uint8List id, String text) async {
     final view = await _session.handle.itemEdit(id: id, text: text);
@@ -201,6 +221,15 @@ class ItemsModel extends ChangeNotifier {
   }
 
   Future<void> removeItem(Uint8List id) => _session.handle.itemRemove(id: id);
+
+  /// Last write wins, on every device. An empty name falls back to the first item.
+  Future<void> renameGroup(Uint8List groupId, String name) => _session.handle.groupRename(groupId: groupId, name: name);
+
+  Future<void> removeGroup(Uint8List groupId) async {
+    for (final item in itemsInGroup(groupId)) {
+      await removeItem(item.id);
+    }
+  }
 
   Future<void> retrySyncItem(Uint8List id) async {
     await _session.handle.itemRetrySync(id: id);

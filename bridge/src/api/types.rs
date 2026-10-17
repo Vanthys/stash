@@ -7,6 +7,8 @@ pub struct ItemView {
     pub attachments: Vec<AttachmentView>,
     /// Items with the same group id are shown and handled together.
     pub group_id: Option<Vec<u8>>,
+    /// The group's name, if it has one.
+    pub group_name: Option<String>,
     /// Wall-clock part of the HLC. For display only, not ordering.
     pub created_at_ms: u64,
     pub modified_at_ms: u64,
@@ -120,7 +122,8 @@ pub struct ItemGroup {
 }
 
 impl ItemView {
-    pub(super) fn from_item(item: &StashItem, synced: bool) -> Self {
+    /// The engine supplies the group's name.
+    pub(super) fn from_item(engine: &Engine, item: &StashItem, synced: bool) -> Self {
         let (created_ms, _, _) = stash_crdt_hlc_unpack(item.created_at);
         let (modified_ms, _, _) = stash_crdt_hlc_unpack(item.modified_at);
         Self {
@@ -128,6 +131,7 @@ impl ItemView {
             text: item.text.clone(),
             attachments: item.attachments.iter().map(AttachmentView::from_attachment).collect(),
             group_id: item.group_id.map(|id| id.to_vec()),
+            group_name: item.group_id.and_then(|id| engine.group_name(&id)).map(str::to_string),
             created_at_ms: created_ms,
             modified_at_ms: modified_ms,
             synced,

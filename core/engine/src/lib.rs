@@ -295,7 +295,11 @@ impl Engine {
             items.apply(op);
         }
         let mut search = SearchIndex::new();
-        search.rebuild(items.active_items());
+        search.rebuild(
+            items
+                .active_items()
+                .map(|item| (item, item.group_id.and_then(|group| items.group_name(&group)))),
+        );
 
         let membership_store = MembershipOpStore::open(data_dir.join("membership.sqlite3"))?;
         let mut membership = MembershipSet::new();
@@ -333,15 +337,32 @@ impl Engine {
     /// log, not from `op`, so an op that loses the LWW merge changes nothing.
     fn apply_item_op(&mut self, op: &ItemOp) {
         self.items.apply(op.clone());
-        let item_id = match op {
-            ItemOp::Add(item) => item.item_id,
-            ItemOp::Remove { item_id, .. } => *item_id,
-        };
-        match self.items.get(&item_id) {
-            Some(item) => self.search.upsert(item),
-            None => self.search.remove(&item_id),
+        match op {
+            ItemOp::Add(StashItem { item_id, .. }) | ItemOp::Remove { item_id, .. } => self.reindex(item_id),
+            // Every member matches the group's name in search.
+            ItemOp::NameGroup { group_id, .. } => {
+                let members: Vec<ItemId> = self
+                    .items
+                    .active_items()
+                    .filter(|item| item.group_id == Some(*group_id))
+                    .map(|item| item.item_id)
+                    .collect();
+                for item_id in &members {
+                    self.reindex(item_id);
+                }
+            }
         }
         self.persist(op);
+    }
+
+    fn reindex(&mut self, item_id: &ItemId) {
+        match self.items.get(item_id) {
+            Some(item) => {
+                let group_name = item.group_id.and_then(|group| self.items.group_name(&group));
+                self.search.upsert(item, group_name);
+            }
+            None => self.search.remove(item_id),
+        }
     }
 
     fn persist(&self, op: &ItemOp) {
@@ -559,6 +580,27 @@ impl Engine {
         op
     }
 
+    /// Last write wins. An empty name clears it.
+    pub fn name_group(&mut self, now_ms: u64, group_id: GroupId, name: impl Into<String>) -> ItemOp {
+        let op = ItemOp::NameGroup {
+            group_id,
+            name: name.into(),
+            named_at: self.clock.next(now_ms),
+        };
+        self.apply_item_op(&op);
+        op
+    }
+
+    /// `None` if the group has no name.
+    pub fn group_name(&self, group_id: &GroupId) -> Option<&str> {
+        self.items.group_name(group_id)
+    }
+
+    /// Every group name as its op, for resending to other devices.
+    pub fn group_name_ops(&self) -> impl Iterator<Item = ItemOp> + '_ {
+        self.items.group_name_ops()
+    }
+
     /// Encrypts `plaintext` under a fresh key into the blob store, for `add_item`.
     pub fn store_attachment(
         &self,
@@ -625,6 +667,7 @@ impl Engine {
         let remote_ts = match &op {
             ItemOp::Add(item) => item.modified_at,
             ItemOp::Remove { tombstone_at, .. } => *tombstone_at,
+            ItemOp::NameGroup { named_at, .. } => *named_at,
         };
         self.clock.observe(now_ms, remote_ts);
         self.apply_item_op(&op);

@@ -34,17 +34,20 @@ impl SearchIndex {
         Self::default()
     }
 
-    pub fn rebuild<'a>(&mut self, items: impl IntoIterator<Item = &'a StashItem>) {
+    /// Each item with its group's name, if it has one.
+    pub fn rebuild<'a>(&mut self, items: impl IntoIterator<Item = (&'a StashItem, Option<&'a str>)>) {
         self.postings.clear();
         self.docs.clear();
-        for item in items {
-            self.upsert(item);
+        for (item, group_name) in items {
+            self.upsert(item, group_name);
         }
     }
 
-    pub fn upsert(&mut self, item: &StashItem) {
+    /// `group_name` makes the item match its group's name. Call again for
+    /// every member when a group is renamed.
+    pub fn upsert(&mut self, item: &StashItem, group_name: Option<&str>) {
         self.remove(&item.item_id);
-        let mut terms = tokenize(&indexed_text(item));
+        let mut terms = tokenize(&indexed_text(item, group_name));
         terms.sort_unstable();
         terms.dedup();
         for term in &terms {
@@ -198,10 +201,14 @@ fn bucket<const N: usize>(
     groups
 }
 
-/// The text plus each attachment's name and MIME type. Attachment contents
-/// aren't indexed; the blob may not be on this device yet.
-fn indexed_text(item: &StashItem) -> String {
+/// The text, each attachment's name and MIME type, and the group's name.
+/// Attachment contents aren't indexed; the blob may not be on this device yet.
+fn indexed_text(item: &StashItem, group_name: Option<&str>) -> String {
     let mut text = item.text.clone();
+    if let Some(name) = group_name {
+        text.push(' ');
+        text.push_str(name);
+    }
     for attachment in &item.attachments {
         text.push(' ');
         text.push_str(&attachment.name);
@@ -260,7 +267,7 @@ mod tests {
 
     fn index(items: &[StashItem]) -> SearchIndex {
         let mut index = SearchIndex::new();
-        index.rebuild(items);
+        index.rebuild(items.iter().map(|item| (item, None)));
         index
     }
 
@@ -317,6 +324,20 @@ mod tests {
         for text in ["homework", "chapter", "worksheet", "docx"] {
             assert_eq!(ids(&index.query(&query(text))), [1], "searching {text:?}");
         }
+    }
+
+    #[test]
+    fn matches_the_group_name() {
+        let photo = StashItem {
+            group_id: Some([9; 16]),
+            ..file(1, NOW, "IMG_0001.jpg", "image/jpeg")
+        };
+        let mut index = SearchIndex::new();
+        index.rebuild([(&photo, Some("Japan trip")), (&note(2, NOW, "unrelated"), None)]);
+        assert_eq!(ids(&index.query(&query("japan"))), [1]);
+
+        index.upsert(&photo, None);
+        assert!(ids(&index.query(&query("japan"))).is_empty());
     }
 
     #[test]
@@ -377,7 +398,7 @@ mod tests {
         );
         let mut edited = note(1, NOW - 3 * DAY, "Meeting notes");
         edited.modified_at = pack(NOW + 1000, 0, 0);
-        index.upsert(&edited);
+        index.upsert(&edited, None);
         assert_eq!(
             ids(&index.query(&Query {
                 sort: SortOrder::ModifiedDesc,
@@ -427,7 +448,7 @@ mod tests {
     #[test]
     fn upsert_replaces_old_terms_and_remove_purges() {
         let mut index = sample();
-        index.upsert(&note(1, NOW - 3 * DAY, "completely different"));
+        index.upsert(&note(1, NOW - 3 * DAY, "completely different"), None);
         assert!(ids(&index.query(&query("meeting"))).is_empty());
         assert_eq!(ids(&index.query(&query("different"))), [1]);
 
@@ -441,9 +462,9 @@ mod tests {
     #[test]
     fn incremental_updates_match_a_rebuild() {
         let mut incremental = SearchIndex::new();
-        incremental.upsert(&note(1, NOW, "first draft"));
-        incremental.upsert(&note(2, NOW, "second"));
-        incremental.upsert(&note(1, NOW, "final version"));
+        incremental.upsert(&note(1, NOW, "first draft"), None);
+        incremental.upsert(&note(2, NOW, "second"), None);
+        incremental.upsert(&note(1, NOW, "final version"), None);
         incremental.remove(&[2; 16]);
 
         let rebuilt = index(&[note(1, NOW, "final version")]);

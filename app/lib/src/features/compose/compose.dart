@@ -22,6 +22,9 @@ class _ComposeSheet extends StatefulWidget {
 class _ComposeSheetState extends State<_ComposeSheet> {
   final _textController = TextEditingController();
   final List<PlatformFile> _files = [];
+
+  /// Each file as its own item in one group, instead of one item with all files.
+  bool _separate = false;
   bool _busy = false;
   String? _error;
 
@@ -55,7 +58,12 @@ class _ComposeSheetState extends State<_ComposeSheet> {
       _error = null;
     });
     try {
-      await service.addItem(text: text, files: _files.map(_attachment).toList());
+      final files = _files.map(_attachment).toList();
+      if (_separate && files.length > 1) {
+        await service.addGroup(text: text, files: files);
+      } else {
+        await service.addItem(text: text, files: files);
+      }
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
       if (mounted) setState(() => _error = describeError(e));
@@ -105,6 +113,14 @@ class _ComposeSheetState extends State<_ComposeSheet> {
               label: Text(_files.isEmpty ? 'Attach files' : 'Attach more'),
             ),
           ),
+          if (_files.length > 1)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Add as separate items'),
+              subtitle: const Text('Each file becomes its own item, grouped together'),
+              value: _separate,
+              onChanged: _busy ? null : (on) => setState(() => _separate = on),
+            ),
           if (_error != null) ...[
             const SizedBox(height: 8),
             Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),

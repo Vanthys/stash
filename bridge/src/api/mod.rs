@@ -123,6 +123,11 @@ pub fn protocol_version() -> u32 {
     stash_schema::PROTOCOL_VERSION
 }
 
+/// A fresh id for `StashHandle::item_add`'s `group_id`.
+pub fn new_group_id() -> Vec<u8> {
+    stash_crdt::new_item_id().to_vec()
+}
+
 /// Owns all state. Dart only sees snapshots and the `StashEvent` stream.
 pub struct StashHandle {
     engine: Arc<AsyncMutex<Engine>>,

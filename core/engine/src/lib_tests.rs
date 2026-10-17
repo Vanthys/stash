@@ -173,6 +173,7 @@ fn op_created_at(op: &ItemOp) -> stash_schema::HlcTimestamp {
     match op {
         ItemOp::Add(item) => item.created_at,
         ItemOp::Remove { tombstone_at, .. } => *tombstone_at,
+        ItemOp::NameGroup { named_at, .. } => *named_at,
     }
 }
 
@@ -231,6 +232,7 @@ fn item_id_of(op: &ItemOp) -> ItemId {
     match op {
         ItemOp::Add(item) => item.item_id,
         ItemOp::Remove { item_id, .. } => *item_id,
+        ItemOp::NameGroup { .. } => unreachable!("not an item op"),
     }
 }
 
@@ -520,4 +522,43 @@ fn search_index_is_rebuilt_on_restart() {
     let same_identity = DeviceIdentity::from_secret_bytes(ed25519_seed, x25519_secret);
     let reopened = Engine::open(same_identity, dir.path(), TEST_STORAGE_KEY).unwrap();
     assert_eq!(search(&reopened, "restart"), ["kept after restart"]);
+}
+
+#[test]
+fn a_group_name_makes_its_items_findable_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let identity = DeviceIdentity::generate();
+    let (ed25519_seed, x25519_secret) = identity.to_secret_bytes();
+    let group = [5u8; 16];
+    {
+        let mut engine = Engine::new_genesis_with_storage(identity, dir.path(), TEST_STORAGE_KEY).unwrap();
+        engine.add_item(now(), "first photo", Vec::new(), Some(group)).unwrap();
+        engine.add_item(now(), "second photo", Vec::new(), Some(group)).unwrap();
+        engine.add_item(now(), "not in it", Vec::new(), None).unwrap();
+
+        engine.name_group(now() + 1, group, "Japan trip");
+        assert_eq!(search(&engine, "japan").len(), 2);
+
+        // A rename replaces the old name in search, too.
+        engine.name_group(now() + 2, group, "Kyoto");
+        assert!(search(&engine, "japan").is_empty());
+    }
+
+    let same_identity = DeviceIdentity::from_secret_bytes(ed25519_seed, x25519_secret);
+    let reopened = Engine::open(same_identity, dir.path(), TEST_STORAGE_KEY).unwrap();
+    assert_eq!(reopened.group_name(&group), Some("Kyoto"));
+    assert_eq!(search(&reopened, "kyoto").len(), 2);
+}
+
+#[test]
+fn a_remote_group_name_arriving_before_its_items_still_applies() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let group = [6u8; 16];
+    let item = a.add_item(now(), "photo", Vec::new(), Some(group)).unwrap();
+    let name = a.name_group(now() + 1, group, "Holiday");
+
+    b.apply_remote_item_op(now(), name);
+    b.apply_remote_item_op(now(), item);
+    assert_eq!(search(&b, "holiday"), ["photo"]);
 }
