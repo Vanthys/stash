@@ -63,6 +63,7 @@ class _HomePageState extends State<HomePage> {
     final items = context.watch<ItemsModel>();
     // Single values, so a sync poll doesn't rebuild the grid.
     final hasRelay = context.select<StashService, bool>((s) => s.hasRelay);
+    final removed = context.select<StashService, bool>((s) => s.removedFromGroup);
     final syncError = context.select<SyncModel, String?>((s) => s.syncError);
     final syncing = context.select<SyncModel, bool>((s) => s.syncing);
     final hasItems = items.items.isNotEmpty;
@@ -82,7 +83,16 @@ class _HomePageState extends State<HomePage> {
             appBar: _searching ? _searchAppBar() : _defaultAppBar(context, syncing, hasItems),
             body: Column(
               children: [
-                if (!hasRelay)
+                if (removed)
+                  _StatusBanner(
+                    icon: Icons.person_off_outlined,
+                    text: 'This device was removed from the stash and no longer syncs. '
+                        'Reset it to start over or join again.',
+                    actionLabel: 'Reset',
+                    isError: true,
+                    onAction: () => _confirmReset(context),
+                  )
+                else if (!hasRelay)
                   _StatusBanner(
                     icon: Icons.cloud_off_outlined,
                     text: 'No relay configured — items stay on this device and nothing syncs.',
@@ -168,6 +178,22 @@ class _HomePageState extends State<HomePage> {
       ],
       bottom: const SearchFilterChips(),
     );
+  }
+
+  Future<void> _confirmReset(BuildContext context) async {
+    final stash = context.read<StashService>();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Reset this device?'),
+        content: const Text('Deletes all local data. Items stay on the devices still in the stash.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Reset')),
+        ],
+      ),
+    );
+    if (confirmed == true) await stash.resetLocalData();
   }
 
   Future<void> _syncNow(BuildContext context) async {

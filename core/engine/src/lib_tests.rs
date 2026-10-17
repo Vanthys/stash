@@ -391,3 +391,84 @@ fn search_index_is_rebuilt_on_restart() {
     let reopened = Engine::open(same_identity, dir.path(), TEST_STORAGE_KEY).unwrap();
     assert_eq!(search(&reopened, "restart"), [b"kept after restart".to_vec()]);
 }
+
+/// Delivers `entry` from `from` to `to` through a sealed envelope.
+fn deliver(from: &Engine, to: &mut Engine, entry: &LogEntry) -> Result<InboundEvent, EngineError> {
+    let (_token, envelope) = from.seal_for(to.device_id(), entry)?;
+    to.open_from_mailbox(now(), &envelope)
+}
+
+fn member_ids(engine: &Engine) -> Vec<DeviceId> {
+    let mut ids: Vec<_> = engine.active_members().map(|d| d.device_id).collect();
+    ids.sort();
+    ids
+}
+
+fn add_and_deliver(from: &mut Engine, others: [&mut Engine; 2], text: &str) {
+    let op = from.add_item(now(), "text/plain", text.as_bytes().to_vec());
+    let id = item_id_of(&op);
+    let entry = LogEntry::Item(op);
+    for to in others {
+        deliver(from, to, &entry).unwrap();
+        assert_eq!(to.get_item(&id).unwrap().inline_payload, text.as_bytes());
+    }
+}
+
+/// C is invited by B and never hears from A before sending.
+#[test]
+fn a_device_invited_by_a_second_member_learns_and_reaches_every_member() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_unpaired(DeviceIdentity::generate());
+    let response = a.accept_pair_request(&b.pair_request()).unwrap();
+    b.apply_pair_response(&response).unwrap();
+
+    let mut c = Engine::new_unpaired(DeviceIdentity::generate());
+    let response = b.accept_pair_request(&c.pair_request()).unwrap();
+    c.apply_pair_response(&response).unwrap();
+
+    let mut everyone = vec![a.device_id(), b.device_id(), c.device_id()];
+    everyone.sort();
+    // From the pair response alone.
+    assert_eq!(member_ids(&c), everyone);
+    assert_eq!(member_ids(&b), everyone);
+
+    // A missed B's broadcast of C's join. C's own announcement still gets through.
+    deliver(&c, &mut a, &LogEntry::Membership(c.own_join_op())).unwrap();
+    assert_eq!(member_ids(&a), everyone);
+
+    add_and_deliver(&mut a, [&mut b, &mut c], "from A");
+    add_and_deliver(&mut b, [&mut a, &mut c], "from B");
+    add_and_deliver(&mut c, [&mut a, &mut b], "from C");
+}
+
+#[test]
+fn a_removed_device_knows_it_and_its_replayed_join_is_refused() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_unpaired(DeviceIdentity::generate());
+    let response = a.accept_pair_request(&b.pair_request()).unwrap();
+    b.apply_pair_response(&response).unwrap();
+    let mut c = Engine::new_unpaired(DeviceIdentity::generate());
+    let response = a.accept_pair_request(&c.pair_request()).unwrap();
+    c.apply_pair_response(&response).unwrap();
+    deliver(&a, &mut b, &LogEntry::Membership(c.own_join_op())).unwrap();
+    assert!(!c.is_removed());
+
+    let (leave, rotate) = a.remove_device(c.device_id(), 2).unwrap();
+    b.apply_epoch_rotation(&rotate).unwrap();
+    deliver(&a, &mut b, &LogEntry::Membership(leave)).unwrap();
+    assert!(!b.is_active_member(&c.device_id()));
+
+    // The rotation alone tells C, before the leave arrives.
+    assert!(matches!(
+        c.apply_epoch_rotation(&rotate).unwrap(),
+        RotationOutcome::Excluded
+    ));
+    assert!(c.is_removed());
+
+    // A late or replayed join doesn't bring it back.
+    assert!(matches!(
+        b.apply_membership_op(&c.own_join_op()),
+        Err(RotationError::Removed)
+    ));
+    assert!(!b.is_active_member(&c.device_id()));
+}

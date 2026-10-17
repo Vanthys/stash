@@ -5,7 +5,7 @@
 use stash_crypto::{CryptoError, DeviceIdentity, hmac_sha256, verify_signature};
 use stash_schema::{DeviceId, EpochWrap, MailboxToken, MembershipOp, PairResponse};
 
-use crate::rotation::{EpochState, self_signed_join};
+use crate::rotation::{EpochState, MembershipSet, self_signed_join};
 
 /// Stable pairing-response address. Must differ from `control_token`, because
 /// the control-channel drain would discard a `PairResponse` found there.
@@ -42,10 +42,12 @@ impl std::fmt::Display for PairingError {
 impl std::error::Error for PairingError {}
 
 /// Existing device's half. Does not touch membership: the caller applies
-/// `request` like any other `Join`.
+/// `request` like any other `Join`. The response carries `membership`'s
+/// history so the new device learns every member, not just this one.
 pub fn accept_pair_request(
     identity: &DeviceIdentity,
     epoch: &EpochState,
+    membership: &MembershipSet,
     request: &MembershipOp,
 ) -> Result<PairResponse, PairingError> {
     let MembershipOp::Join { device, signature } = request else {
@@ -63,6 +65,7 @@ pub fn accept_pair_request(
 
     let mut response = PairResponse {
         sender_join: self_signed_join(identity),
+        members: membership.history(),
         epoch: epoch.epoch,
         wrap,
         signature: [0u8; 64],
@@ -71,7 +74,8 @@ pub fn accept_pair_request(
     Ok(response)
 }
 
-/// New device's half. The caller applies the returned `sender_join` and adopts the epoch.
+/// New device's half. The caller applies the returned `sender_join` and
+/// `response.members`, and adopts the epoch. Member ops are checked on apply.
 pub fn apply_pair_response(
     identity: &DeviceIdentity,
     response: &PairResponse,
@@ -128,7 +132,7 @@ mod tests {
         };
 
         let request = self_signed_join(&new_device);
-        let response = accept_pair_request(&existing, &existing_epoch, &request).unwrap();
+        let response = accept_pair_request(&existing, &existing_epoch, &MembershipSet::new(), &request).unwrap();
 
         let (sender_join, adopted_epoch) = apply_pair_response(&new_device, &response).unwrap();
         assert_eq!(adopted_epoch, existing_epoch);
@@ -146,7 +150,7 @@ mod tests {
         };
 
         let request = self_signed_join(&requester);
-        let response = accept_pair_request(&existing, &epoch, &request).unwrap();
+        let response = accept_pair_request(&existing, &epoch, &MembershipSet::new(), &request).unwrap();
 
         assert!(matches!(
             apply_pair_response(&eavesdropper, &response),
@@ -163,9 +167,28 @@ mod tests {
             secret: [1u8; 32],
         };
         let request = self_signed_join(&requester);
-        let mut response = accept_pair_request(&existing, &epoch, &request).unwrap();
+        let mut response = accept_pair_request(&existing, &epoch, &MembershipSet::new(), &request).unwrap();
 
         response.epoch = 999; // tamper with a signed field
+
+        assert!(matches!(
+            apply_pair_response(&requester, &response),
+            Err(PairingError::BadSignature)
+        ));
+    }
+
+    #[test]
+    fn tampered_member_list_fails_signature_check() {
+        let existing = DeviceIdentity::generate();
+        let requester = DeviceIdentity::generate();
+        let epoch = EpochState {
+            epoch: 1,
+            secret: [1u8; 32],
+        };
+        let request = self_signed_join(&requester);
+        let mut response = accept_pair_request(&existing, &epoch, &MembershipSet::new(), &request).unwrap();
+
+        response.members.push(self_signed_join(&DeviceIdentity::generate()));
 
         assert!(matches!(
             apply_pair_response(&requester, &response),
@@ -186,7 +209,7 @@ mod tests {
             signature: [0u8; 64],
         };
         assert!(matches!(
-            accept_pair_request(&existing, &epoch, &bogus_request),
+            accept_pair_request(&existing, &epoch, &MembershipSet::new(), &bogus_request),
             Err(PairingError::InvalidRequest)
         ));
     }

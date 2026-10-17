@@ -41,6 +41,9 @@ pub struct Engine {
     epoch_store: Option<EpochStore>,
     /// Devices we've received a valid message from since process start.
     heard_from: HashSet<DeviceId>,
+    /// Left out of a rotation. A removal also shows in `membership`, but
+    /// the rotation can arrive first.
+    excluded: bool,
 }
 
 #[derive(Debug)]
@@ -188,6 +191,7 @@ impl Engine {
             search: SearchIndex::new(),
             clock,
             heard_from: HashSet::new(),
+            excluded: false,
             item_store: None,
             blob_store: None,
             membership_store: None,
@@ -291,6 +295,7 @@ impl Engine {
             search,
             clock,
             heard_from: HashSet::new(),
+            excluded: false,
             item_store: Some(item_store),
             blob_store: Some(blob_store),
             membership_store: Some(membership_store),
@@ -373,14 +378,24 @@ impl Engine {
     pub fn accept_pair_request(&mut self, request: &MembershipOp) -> Result<PairResponse, EngineError> {
         self.apply_membership_op(request)?;
         let epoch = self.epoch.as_ref().ok_or(EngineError::NoEpoch)?;
-        Ok(crdt_accept_pair_request(&self.identity, epoch, request)?)
+        Ok(crdt_accept_pair_request(
+            &self.identity,
+            epoch,
+            &self.membership,
+            request,
+        )?)
     }
 
-    /// New device's half: adopts the responder as a member and its epoch.
+    /// New device's half: adopts the responder's members and its epoch.
     pub fn apply_pair_response(&mut self, response: &PairResponse) -> Result<(), EngineError> {
         let (sender_join, epoch_state) = crdt_apply_pair_response(&self.identity, response)?;
-        self.membership.apply(&sender_join)?;
-        self.persist_membership_op(&sender_join);
+        self.apply_membership_op(&sender_join)?;
+        for op in &response.members {
+            // Includes our own join. One bad op shouldn't cost the others.
+            if let Err(e) = self.apply_membership_op(op) {
+                eprintln!("stash-engine: skipped a membership op from the pair response: {e}");
+            }
+        }
         self.epoch = Some(epoch_state);
         self.persist_epoch();
         Ok(())
@@ -407,6 +422,11 @@ impl Engine {
         self.membership.active_members()
     }
 
+    /// Another member removed this device. It can't rejoin with this identity.
+    pub fn is_removed(&self) -> bool {
+        self.excluded || self.membership.is_removed(&self.identity.device_id())
+    }
+
     /// Returns the `Leave` and `EpochRotate` to broadcast (technical.md §9.2).
     pub fn remove_device(
         &mut self,
@@ -424,9 +444,12 @@ impl Engine {
 
     pub fn apply_epoch_rotation(&mut self, rotate: &EpochRotate) -> Result<RotationOutcome, RotationError> {
         let outcome = apply_rotation(&self.identity, &self.membership, rotate)?;
-        if let RotationOutcome::Included(state) = &outcome {
-            self.epoch = Some(state.clone());
-            self.persist_epoch();
+        match &outcome {
+            RotationOutcome::Included(state) => {
+                self.epoch = Some(state.clone());
+                self.persist_epoch();
+            }
+            RotationOutcome::Excluded => self.excluded = true,
         }
         Ok(outcome)
     }

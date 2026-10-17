@@ -9,7 +9,7 @@ use serde_big_array::BigArray;
 /// only sync with equal versions. The relay carries these messages as opaque
 /// bytes, so its own API is versioned separately. `golden_tests` fails when
 /// an encoding changes, as a reminder.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 pub type DeviceId = [u8; 32];
 
@@ -296,6 +296,9 @@ pub struct EpochCatchupResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairResponse {
     pub sender_join: MembershipOp,
+    /// The sender's membership history, so the new device knows every member,
+    /// not just the sender. Each op carries its own signature.
+    pub members: Vec<MembershipOp>,
     pub epoch: u64,
     pub wrap: EpochWrap,
     #[serde(with = "BigArray")]
@@ -303,13 +306,15 @@ pub struct PairResponse {
 }
 
 impl PairResponse {
-    /// `sender_join` is length-prefixed via its wire encoding so the encoding is unambiguous.
+    /// `sender_join` and `members` are length-prefixed via their wire encoding so the encoding is unambiguous.
     pub fn signing_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(b"stash-pair-response");
-        let sender_join_bytes = wire::encode(&self.sender_join).unwrap_or_default();
-        buf.extend_from_slice(&(sender_join_bytes.len() as u32).to_be_bytes());
-        buf.extend_from_slice(&sender_join_bytes);
+        for encoded in [wire::encode(&self.sender_join), wire::encode(&self.members)] {
+            let bytes = encoded.unwrap_or_default();
+            buf.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+            buf.extend_from_slice(&bytes);
+        }
         buf.extend_from_slice(&self.epoch.to_be_bytes());
         buf.extend_from_slice(&self.wrap.recipient);
         buf.extend_from_slice(&self.wrap.nonce);
@@ -438,6 +443,11 @@ mod signed_type_wire_tests {
                 },
                 signature: [4u8; 64],
             },
+            members: vec![MembershipOp::Leave {
+                device_id: [8u8; 32],
+                removed_by: [1u8; 32],
+                signature: [9u8; 64],
+            }],
             epoch: 1,
             wrap: EpochWrap {
                 recipient: [5u8; 32],
@@ -483,7 +493,7 @@ mod golden_tests {
     #[test]
     fn protocol_version() {
         assert_eq!(
-            PROTOCOL_VERSION, 1,
+            PROTOCOL_VERSION, 2,
             "update the golden bytes below together with the version"
         );
     }
@@ -511,15 +521,17 @@ mod golden_tests {
 
     #[test]
     fn pair_response() {
-        let response = PairResponse {
-            sender_join: MembershipOp::Join {
-                device: DevicePublicIdentity {
-                    device_id: [1u8; 32],
-                    ed25519_public: [2u8; 32],
-                    x25519_public: [3u8; 32],
-                },
-                signature: [4u8; 64],
+        let join = MembershipOp::Join {
+            device: DevicePublicIdentity {
+                device_id: [1u8; 32],
+                ed25519_public: [2u8; 32],
+                x25519_public: [3u8; 32],
             },
+            signature: [4u8; 64],
+        };
+        let response = PairResponse {
+            sender_join: join.clone(),
+            members: vec![join],
             epoch: 5,
             wrap: EpochWrap {
                 recipient: [6u8; 32],
@@ -530,7 +542,7 @@ mod golden_tests {
         };
         golden(
             &response,
-            "0001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030304040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404050606060606060606060606060606060606060606060606060606060606060606070707070707070707070707010809090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909",
+            "0001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030304040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404010001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030304040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404050606060606060606060606060606060606060606060606060606060606060606070707070707070707070707010809090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909",
         );
     }
 

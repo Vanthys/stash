@@ -1,6 +1,6 @@
 //! Membership convergence and epoch key rotation (technical.md section 9).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use stash_crypto::{CryptoError, DeviceIdentity, verify_signature};
 use stash_schema::{
@@ -12,6 +12,8 @@ use stash_schema::{
 pub enum RotationError {
     BadSignature,
     NotActiveMember,
+    /// A join for a device that was removed. Rejoining takes a reset, which gives a new identity.
+    Removed,
     Crypto(CryptoError),
 }
 
@@ -26,6 +28,7 @@ impl std::fmt::Display for RotationError {
         match self {
             RotationError::BadSignature => write!(f, "signature verification failed"),
             RotationError::NotActiveMember => write!(f, "device is not an active member"),
+            RotationError::Removed => write!(f, "device was removed from the group"),
             RotationError::Crypto(e) => write!(f, "crypto error: {e}"),
         }
     }
@@ -53,9 +56,15 @@ pub fn signed_leave(identity: &DeviceIdentity, target: DeviceId) -> MembershipOp
 }
 
 /// Active devices. Converges without consensus: signature checks and idempotent apply.
+/// Removal is permanent, so a late or replayed join can't bring a device back.
 #[derive(Debug, Default)]
 pub struct MembershipSet {
     members: HashMap<DeviceId, DevicePublicIdentity>,
+    removed: HashSet<DeviceId>,
+    /// Every verified join, including removed devices', for `history`.
+    joins: HashMap<DeviceId, MembershipOp>,
+    /// Applied leaves, in apply order.
+    leaves: Vec<MembershipOp>,
 }
 
 impl MembershipSet {
@@ -70,7 +79,11 @@ impl MembershipSet {
             MembershipOp::Join { device, signature } => {
                 verify_signature(&device.ed25519_public, &device.signing_bytes(), signature)
                     .map_err(|_| RotationError::BadSignature)?;
+                if self.removed.contains(&device.device_id) {
+                    return Err(RotationError::Removed);
+                }
                 self.members.insert(device.device_id, device.clone());
+                self.joins.entry(device.device_id).or_insert_with(|| op.clone());
                 Ok(())
             }
             MembershipOp::Leave {
@@ -86,6 +99,9 @@ impl MembershipSet {
                 )
                 .map_err(|_| RotationError::BadSignature)?;
                 self.members.remove(device_id);
+                if self.removed.insert(*device_id) {
+                    self.leaves.push(op.clone());
+                }
                 Ok(())
             }
         }
@@ -95,8 +111,33 @@ impl MembershipSet {
         self.members.contains_key(device_id)
     }
 
+    pub fn is_removed(&self, device_id: &DeviceId) -> bool {
+        self.removed.contains(device_id)
+    }
+
+    /// Ops that rebuild this set when applied in order to an empty one: every
+    /// join, then the leaves in the order they were applied. Joins go first so
+    /// each leave's remover is still a member when the leave is checked.
+    pub fn history(&self) -> Vec<MembershipOp> {
+        let mut joins: Vec<_> = self.joins.iter().collect();
+        joins.sort_by_key(|(device_id, _)| **device_id);
+        joins
+            .into_iter()
+            .map(|(_, op)| op.clone())
+            .chain(self.leaves.iter().cloned())
+            .collect()
+    }
+
     pub fn get(&self, device_id: &DeviceId) -> Option<&DevicePublicIdentity> {
         self.members.get(device_id)
+    }
+
+    /// Like `get`, but also finds removed devices, so they can be told.
+    pub fn identity(&self, device_id: &DeviceId) -> Option<&DevicePublicIdentity> {
+        self.members.get(device_id).or_else(|| match self.joins.get(device_id) {
+            Some(MembershipOp::Join { device, .. }) => Some(device),
+            _ => None,
+        })
     }
 
     pub fn active_members(&self) -> impl Iterator<Item = &DevicePublicIdentity> {
@@ -318,6 +359,45 @@ mod tests {
             handle_catchup_request(&b, &membership, &b_epoch2, &c_request),
             Err(RotationError::NotActiveMember)
         ));
+    }
+
+    #[test]
+    fn a_removed_device_cannot_rejoin() {
+        let a = DeviceIdentity::generate();
+        let c = DeviceIdentity::generate();
+        let mut membership = MembershipSet::new();
+        membership.apply(&self_signed_join(&a)).unwrap();
+        membership.apply(&self_signed_join(&c)).unwrap();
+        membership.apply(&signed_leave(&a, c.device_id())).unwrap();
+
+        assert!(matches!(
+            membership.apply(&self_signed_join(&c)),
+            Err(RotationError::Removed)
+        ));
+        assert!(!membership.is_active(&c.device_id()));
+        assert!(membership.is_removed(&c.device_id()));
+    }
+
+    #[test]
+    fn history_rebuilds_the_same_set_even_when_a_remover_was_removed_later() {
+        let a = DeviceIdentity::generate();
+        let b = DeviceIdentity::generate();
+        let c = DeviceIdentity::generate();
+        let mut membership = MembershipSet::new();
+        for identity in [&a, &b, &c] {
+            membership.apply(&self_signed_join(identity)).unwrap();
+        }
+        // B removes C, then A removes B.
+        membership.apply(&signed_leave(&b, c.device_id())).unwrap();
+        membership.apply(&signed_leave(&a, b.device_id())).unwrap();
+
+        let mut rebuilt = MembershipSet::new();
+        for op in membership.history() {
+            rebuilt.apply(&op).unwrap();
+        }
+        let active: Vec<_> = rebuilt.active_members().map(|d| d.device_id).collect();
+        assert_eq!(active, vec![a.device_id()]);
+        assert!(rebuilt.is_removed(&b.device_id()) && rebuilt.is_removed(&c.device_id()));
     }
 
     #[test]

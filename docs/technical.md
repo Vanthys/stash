@@ -201,6 +201,17 @@ replicates through the same `LOG_PUSH`/`LOG_PULL` machinery as the item log (sec
 Any device can emit a signed `DeviceJoin` or `DeviceLeave`. This converges the same way
 the item log does; no rotation logic is needed just to agree on membership.
 
+* **Joining through any member:** `PAIR_RESPONSE` carries the inviter's full membership
+  history (every signed join, then the leaves in order), so a new device knows every
+  member, not just the one that invited it.
+* **Missed joins:** an envelope from a sender that isn't a member yet is accepted only if
+  it decrypts under the current epoch and carries that sender's own self-signed join.
+  Holding the epoch secret means some member admitted it; this device just missed the join.
+* **Removal is permanent:** removed device ids are kept, so a late or replayed join can't
+  bring a device back. Rejoining takes a reset, which gives a new identity. The remover
+  also sends the leave and the rotation to the removed device's control token (section
+  9.6), so it learns it was removed instead of silently going stale.
+
 **Limitation — flat, unilateral admission:** `DeviceJoin` is self-attested (a device
 signs its own identity as proof of key possession) and any active member's copy of the
 log accepts it unconditionally — there is no invitation list, ACL, or second-member

@@ -43,13 +43,14 @@ pub fn control_token(device_id: &DeviceId) -> ControlToken {
     hmac_sha256(device_id, b"stash-control-channel")
 }
 
+/// `recipient` may be a removed device, to tell it about its removal.
 pub fn seal_control_entry(
     identity: &DeviceIdentity,
     membership: &MembershipSet,
     recipient: DeviceId,
     entry: &LogEntry,
 ) -> Result<ControlEnvelope, ControlError> {
-    let recipient_device = membership.get(&recipient).ok_or(ControlError::UnknownDevice)?;
+    let recipient_device = membership.identity(&recipient).ok_or(ControlError::UnknownDevice)?;
     let plaintext = wire::encode(entry).map_err(|_| ControlError::Malformed)?;
     let (nonce, ciphertext) = identity.wrap_bytes(&recipient_device.x25519_public, &plaintext)?;
     Ok(ControlEnvelope {

@@ -93,6 +93,18 @@ fn open_thumbnails(data_dir: &str, storage_key: stash_storage::StorageKey) -> Re
     ThumbnailStore::open(Path::new(data_dir).join("thumbnails"), storage_key).map_err(err)
 }
 
+/// Shared with the background tick loop, which has no `StashHandle`.
+fn report_removal(engine: &Engine, reported: &StdMutex<bool>, events: &broadcast::Sender<StashEvent>) {
+    if !engine.is_removed() {
+        return;
+    }
+    let mut reported = reported.lock().unwrap();
+    if !*reported {
+        *reported = true;
+        let _ = events.send(StashEvent::RemovedFromGroup);
+    }
+}
+
 /// The wire protocol version, see `stash_schema::PROTOCOL_VERSION`.
 pub fn protocol_version() -> u32 {
     stash_schema::PROTOCOL_VERSION
@@ -108,6 +120,8 @@ pub struct StashHandle {
     pending_sync: StdMutex<HashSet<ItemId>>,
     /// Items with a `sync_item` run in progress.
     syncing: StdMutex<HashSet<ItemId>>,
+    /// Set once `StashEvent::RemovedFromGroup` was sent.
+    removal_reported: Arc<StdMutex<bool>>,
     thumbnails: ThumbnailStore,
 }
 
@@ -163,11 +177,17 @@ impl StashHandle {
             pending_sync: StdMutex::new(HashSet::new()),
             thumbnails,
             syncing: StdMutex::new(HashSet::new()),
+            removal_reported: Arc::new(StdMutex::new(false)),
         }
     }
 
     fn emit(&self, event: StashEvent) {
         let _ = self.events.send(event);
+    }
+
+    /// Sends `RemovedFromGroup` the first time the engine reports a removal.
+    fn report_removal(&self, engine: &Engine) {
+        report_removal(engine, &self.removal_reported, &self.events);
     }
 
     fn set_synced(&self, item_id: ItemId, synced: bool) {

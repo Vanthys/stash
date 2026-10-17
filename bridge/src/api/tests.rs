@@ -29,6 +29,12 @@ async fn spawn_test_relay_private(passphrase: &str) -> (String, tempfile::TempDi
 
 const TEST_STORAGE_KEY: [u8; 32] = [7u8; 32];
 
+async fn pair(existing: &StashHandle, new_device: &StashHandle) {
+    let request_bytes = new_device.pairing_request_bytes().await.unwrap();
+    let response_bytes = existing.pairing_accept(request_bytes).await.unwrap().response_bytes;
+    new_device.pairing_apply_response(response_bytes).await.unwrap();
+}
+
 async fn new_handle(relay_url: &str) -> (StashHandle, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let identity = StashHandle::generate_identity();
@@ -424,13 +430,6 @@ async fn member_remove_broadcasts_leave_and_rotation_to_the_third_member() {
         let response_bytes = a.pairing_accept(request_bytes).await.unwrap().response_bytes;
         target.pairing_apply_response(response_bytes).await.unwrap();
     }
-    // Pairing only introduces each new device to its acceptor.
-    {
-        let engine_a = a.engine.lock().await;
-        let mut engine_d = d.engine.lock().await;
-        engine_d.apply_membership_op(&engine_a.own_join_op()).unwrap();
-    }
-
     let c_device_id = { c.engine.lock().await.device_id().to_vec() };
     a.member_remove(c_device_id.clone()).await.unwrap();
 
@@ -579,4 +578,62 @@ async fn items_query_searches_filters_and_groups() {
     assert_eq!(labels, ["Notes", "Links"]);
 
     assert!(handle.items_query(query("nomatch"), 0).await.unwrap().is_empty());
+}
+
+/// #48 over a real relay: C is invited by B, and everyone's items reach everyone.
+#[tokio::test]
+async fn a_device_invited_by_a_second_member_syncs_with_everyone() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_handle(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_handle(&relay_url).await;
+    let (c, _c_dir) = new_unpaired_handle(&relay_url).await;
+    pair(&a, &b).await;
+    b.sync_now().await.unwrap();
+    pair(&b, &c).await;
+    c.pairing_announce().await.unwrap();
+    a.sync_now().await.unwrap();
+
+    for handle in [&a, &b, &c] {
+        assert_eq!(handle.members_list().await.unwrap().len(), 3);
+    }
+
+    let from_a = a.item_add("text/plain".into(), b"from A".to_vec()).await.unwrap();
+    let from_c = c.item_add("text/plain".into(), b"from C".to_vec()).await.unwrap();
+    assert!(from_a.synced && from_c.synced);
+    for handle in [&a, &b, &c] {
+        handle.sync_now().await.unwrap();
+        let texts: Vec<String> = handle
+            .items_list()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|i| String::from_utf8(i.inline_payload).unwrap())
+            .collect();
+        assert!(texts.contains(&"from A".to_string()) && texts.contains(&"from C".to_string()));
+    }
+}
+
+#[tokio::test]
+async fn a_removed_device_is_told_once() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_handle(&relay_url).await;
+    let (c, _c_dir) = new_unpaired_handle(&relay_url).await;
+    pair(&a, &c).await;
+    assert!(!c.is_removed().await);
+
+    let mut events = Box::pin(c.events_stream());
+    let c_device_id = c.own_device_id().await;
+    a.member_remove(c_device_id).await.unwrap();
+
+    c.sync_now().await.unwrap();
+    assert!(c.is_removed().await);
+    let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(event, StashEvent::RemovedFromGroup));
+
+    c.sync_now().await.unwrap();
+    let again = tokio::time::timeout(std::time::Duration::from_millis(200), events.next()).await;
+    assert!(again.is_err(), "the removal is only reported once");
 }

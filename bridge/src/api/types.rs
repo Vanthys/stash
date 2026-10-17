@@ -189,6 +189,8 @@ pub enum StashEvent {
     SyncError {
         message: String,
     },
+    /// Another member removed this device. Sent once; see `StashHandle::is_removed`.
+    RemovedFromGroup,
 }
 
 #[derive(Debug, Clone)]
