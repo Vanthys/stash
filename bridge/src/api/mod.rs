@@ -7,6 +7,7 @@ pub mod items;
 pub mod members;
 pub mod pairing;
 pub mod syncing;
+pub mod thumbnails;
 pub mod types;
 
 pub use types::*;
@@ -24,9 +25,9 @@ use stash_engine::background::{BackgroundSync, SyncTick};
 use stash_engine::sync;
 use stash_engine::{AttachmentError, Engine};
 use stash_schema::{
-    AttachmentRef, DeviceId, DevicePublicIdentity, ItemId, ItemOp, LogEntry, MembershipOp, PairResponse, StashItem,
-    wire,
+    DeviceId, DevicePublicIdentity, ItemId, ItemOp, LogEntry, MembershipOp, PairResponse, StashItem, wire,
 };
+use stash_storage::ThumbnailStore;
 use stash_transport::{DirectListener, MailboxClient};
 
 #[derive(Debug, Clone)]
@@ -88,6 +89,10 @@ fn build_storage_key(storage_key: Vec<u8>) -> Result<stash_storage::StorageKey, 
     })
 }
 
+fn open_thumbnails(data_dir: &str, storage_key: stash_storage::StorageKey) -> Result<ThumbnailStore, ApiError> {
+    ThumbnailStore::open(Path::new(data_dir).join("thumbnails"), storage_key).map_err(err)
+}
+
 /// Owns all state. Dart only sees snapshots and the `StashEvent` stream.
 pub struct StashHandle {
     engine: Arc<AsyncMutex<Engine>>,
@@ -96,10 +101,40 @@ pub struct StashHandle {
     background: AsyncMutex<Option<BackgroundSync>>,
     /// Items whose last local add/edit failed to broadcast.
     pending_sync: StdMutex<HashSet<ItemId>>,
+    /// Items with a `sync_item` run in progress.
+    syncing: StdMutex<HashSet<ItemId>>,
+    thumbnails: ThumbnailStore,
+}
+
+/// Marks an item as syncing until dropped. `None` if it already is.
+struct SyncClaim<'a> {
+    syncing: &'a StdMutex<HashSet<ItemId>>,
+    item_id: ItemId,
+}
+
+impl<'a> SyncClaim<'a> {
+    fn new(syncing: &'a StdMutex<HashSet<ItemId>>, item_id: ItemId) -> Option<Self> {
+        syncing
+            .lock()
+            .unwrap()
+            .insert(item_id)
+            .then_some(Self { syncing, item_id })
+    }
+}
+
+impl Drop for SyncClaim<'_> {
+    fn drop(&mut self) {
+        self.syncing.lock().unwrap().remove(&self.item_id);
+    }
 }
 
 impl StashHandle {
-    async fn from_engine(engine: Engine, relay_url: Option<String>, relay_passphrase: Option<String>) -> Self {
+    async fn from_engine(
+        engine: Engine,
+        thumbnails: ThumbnailStore,
+        relay_url: Option<String>,
+        relay_passphrase: Option<String>,
+    ) -> Self {
         let (events, _) = broadcast::channel(256);
         // An empty passphrase means no auth, not a token derived from "".
         // The KDF is slow, so run it on the blocking pool.
@@ -121,6 +156,8 @@ impl StashHandle {
             events,
             background: AsyncMutex::new(None),
             pending_sync: StdMutex::new(HashSet::new()),
+            thumbnails,
+            syncing: StdMutex::new(HashSet::new()),
         }
     }
 
@@ -165,7 +202,8 @@ impl StashHandle {
         let identity = build_identity(ed25519_seed, x25519_secret)?;
         let storage_key = build_storage_key(storage_key)?;
         let engine = Engine::new_genesis_with_storage(identity, Path::new(&data_dir), storage_key).map_err(err)?;
-        Ok(Self::from_engine(engine, relay_url, relay_passphrase).await)
+        let thumbnails = open_thumbnails(&data_dir, storage_key)?;
+        Ok(Self::from_engine(engine, thumbnails, relay_url, relay_passphrase).await)
     }
 
     /// Starts a device that hasn't joined a group yet.
@@ -180,7 +218,8 @@ impl StashHandle {
         let identity = build_identity(ed25519_seed, x25519_secret)?;
         let storage_key = build_storage_key(storage_key)?;
         let engine = Engine::new_unpaired_with_storage(identity, Path::new(&data_dir), storage_key).map_err(err)?;
-        Ok(Self::from_engine(engine, relay_url, relay_passphrase).await)
+        let thumbnails = open_thumbnails(&data_dir, storage_key)?;
+        Ok(Self::from_engine(engine, thumbnails, relay_url, relay_passphrase).await)
     }
 
     /// A wrong `storage_key` returns an error. A wrong `relay_passphrase` only shows up later as sync failures.
@@ -195,7 +234,8 @@ impl StashHandle {
         let identity = build_identity(ed25519_seed, x25519_secret)?;
         let storage_key = build_storage_key(storage_key)?;
         let engine = Engine::open(identity, Path::new(&data_dir), storage_key).map_err(err)?;
-        Ok(Self::from_engine(engine, relay_url, relay_passphrase).await)
+        let thumbnails = open_thumbnails(&data_dir, storage_key)?;
+        Ok(Self::from_engine(engine, thumbnails, relay_url, relay_passphrase).await)
     }
 }
 

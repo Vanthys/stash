@@ -9,7 +9,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use stash_schema::{DeviceId, LogEntry, WireEnvelope, wire};
+use stash_schema::{DeviceId, LogEntry, MailboxToken, WireEnvelope, wire};
 use stash_transport::{DirectConnection, DirectError, MailboxClient, TransportError};
 
 use crate::{Engine, EngineError};
@@ -81,7 +81,13 @@ pub async fn pull_and_apply(
 }
 
 pub async fn broadcast(engine: &Engine, client: &MailboxClient, entry: &LogEntry) -> Result<(), SyncError> {
-    for (token, envelope) in engine.seal_for_all_members(entry)? {
+    push_sealed(client, engine.seal_for_all_members(entry)?).await
+}
+
+/// Pushes the output of `Engine::seal_for_all_members`. Needs no engine, so
+/// callers can release the engine lock before the network calls.
+pub async fn push_sealed(client: &MailboxClient, sealed: Vec<(MailboxToken, WireEnvelope)>) -> Result<(), SyncError> {
+    for (token, envelope) in sealed {
         let bytes = wire::encode(&envelope).expect("a freshly sealed WireEnvelope always encodes");
         client.push(&token, bytes).await?;
     }

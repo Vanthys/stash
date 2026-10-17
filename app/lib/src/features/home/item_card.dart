@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -10,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
 
+import '../../core/services/attachment_store.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/relative_time.dart';
 import '../../rust_api.dart';
@@ -64,10 +64,13 @@ class _ItemCardState extends State<ItemCard> {
       if (rendered == null) return null;
       final image = await rendered.createImage();
       rendered.dispose();
-      final data = await image.toByteData(format: ui.ImageByteFormat.png);
-      image.dispose();
-      final bytes = data?.buffer.asUint8List();
-      if (bytes != null) await service.cacheThumbnail(widget.item.id, bytes);
+      final Uint8List bytes;
+      try {
+        bytes = await AttachmentStore.encodeThumbnail(image);
+      } finally {
+        image.dispose();
+      }
+      await service.cacheThumbnail(widget.item.id, bytes);
       return bytes;
     } catch (_) {
       return null;

@@ -1,5 +1,7 @@
 # First time: `just setup`, then `just run`.
 
+set windows-shell := ["pwsh", "-NoLogo", "-Command"]
+
 frb_version := "2.13.0"
 
 # Check prerequisites, fetch Dart packages, and generate the FFI bindings
@@ -8,6 +10,7 @@ setup: _check-tools
     just codegen
 
 # Fail early, with the fix, instead of deep inside a build
+[unix]
 _check-tools:
     #!/usr/bin/env sh
     set -e
@@ -28,6 +31,27 @@ _check-tools:
     fi
     exit $missing
 
+[windows]
+_check-tools:
+    #!pwsh
+    $missing = $false
+    foreach ($tool in 'cargo', 'flutter', 'dart') {
+        if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+            [Console]::Error.WriteLine("error: '$tool' is not on PATH.")
+            $missing = $true
+        }
+    }
+    $have = ''
+    if (Get-Command flutter_rust_bridge_codegen -ErrorAction SilentlyContinue) {
+        $have = (flutter_rust_bridge_codegen --version) -split ' ' | Select-Object -Last 1
+    }
+    if ($have -ne '{{frb_version}}') {
+        [Console]::Error.WriteLine("error: flutter_rust_bridge_codegen {{frb_version}} required (found: $(if ($have) { $have } else { 'none' })).")
+        [Console]::Error.WriteLine('  cargo install flutter_rust_bridge_codegen --version {{frb_version}} --locked')
+        $missing = $true
+    }
+    if ($missing) { exit 1 }
+
 # Regenerate the Dart <-> Rust FFI bindings
 codegen:
     cd app && flutter pub get
@@ -35,12 +59,22 @@ codegen:
     cd app && dart run build_runner build --delete-conflicting-outputs
 
 # Bindings are gitignored: generate if missing or older than anything in bridge/src/api/
+[unix]
 _ensure-codegen:
     #!/usr/bin/env sh
     if [ ! -f bridge/src/frb_generated.rs ] || [ ! -f app/lib/src/rust/api.dart ] \
         || [ -n "$(find bridge/src/api -newer bridge/src/frb_generated.rs)" ]; then
         just codegen
     fi
+
+[windows]
+_ensure-codegen:
+    #!pwsh
+    $gen = 'bridge/src/frb_generated.rs'
+    if (-not (Test-Path $gen) -or -not (Test-Path app/lib/src/rust/api.dart) -or
+        (Get-ChildItem bridge/src/api -Recurse -File | Where-Object { $_.LastWriteTime -gt (Get-Item $gen).LastWriteTime })) {
+        just codegen
+    }
 
 # Build the full Rust workspace
 build: _ensure-codegen
@@ -69,9 +103,9 @@ clean:
     cargo clean
     cd app && flutter clean
 
-# Run the Flutter app (desktop/mobile target auto-detected)
-run: _ensure-codegen
-    cd app && flutter run
+# Run the Flutter app: `just run [device] [debug|profile|release]`, e.g. `just run windows release`
+run device="" mode="debug": _ensure-codegen
+    cd app && flutter run {{ if device == "" { "" } else { "-d " + device } }} --{{mode}}
 
 # Run the standalone relay server
 run-server:

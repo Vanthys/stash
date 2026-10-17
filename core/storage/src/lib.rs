@@ -2,8 +2,8 @@
 //! epoch, and a content-addressed blob store. No merge logic; ops are replayed
 //! through stash-crdt.
 //!
-//! `items` and `epoch` are encrypted at rest under a `StorageKey`. `membership`
-//! is public protocol data, and blobs are already ciphertext.
+//! `items`, `epoch` and `thumbnails` are encrypted at rest under a `StorageKey`.
+//! `membership` is public protocol data, and blobs are already ciphertext.
 
 use stash_crypto::CryptoError;
 
@@ -11,11 +11,13 @@ pub mod blobs;
 pub mod epoch;
 pub mod items;
 pub mod membership;
+pub mod thumbnails;
 
 pub use blobs::BlobStore;
 pub use epoch::EpochStore;
 pub use items::ItemOpStore;
 pub use membership::MembershipOpStore;
+pub use thumbnails::ThumbnailStore;
 
 /// Local-only at-rest key. Never shared with peers.
 pub type StorageKey = [u8; 32];
@@ -23,6 +25,7 @@ pub type StorageKey = [u8; 32];
 #[derive(Debug)]
 pub enum StorageError {
     Sqlite(rusqlite::Error),
+    Io(std::io::Error),
     /// Wrong `StorageKey` or a tampered row.
     Crypto(CryptoError),
     /// Decrypted, but the plaintext didn't decode.
@@ -49,6 +52,7 @@ impl std::fmt::Display for StorageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             StorageError::Sqlite(e) => write!(f, "storage error: {e}"),
+            StorageError::Io(e) => write!(f, "storage file error: {e}"),
             StorageError::Crypto(e) => write!(f, "storage decryption error: {e}"),
             StorageError::Malformed => write!(f, "decrypted storage row did not decode as expected"),
             StorageError::IncompatibleSchema { table } => write!(

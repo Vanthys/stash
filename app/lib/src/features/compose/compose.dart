@@ -66,7 +66,7 @@ class _ComposeSheetState extends State<_ComposeSheet> {
           await service.addFileItem(
             mimeType: lookupMimeType(file.name) ?? 'application/octet-stream',
             fileName: file.name,
-            bytes: await file.readAsBytes(),
+            readBytes: file.readAsBytes,
           );
       }
       if (mounted) Navigator.of(context).pop();

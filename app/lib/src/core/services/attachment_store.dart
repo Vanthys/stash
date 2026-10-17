@@ -21,20 +21,22 @@ class AttachmentStore {
   /// Decrypted attachment bytes by item id. Unbounded.
   final Map<String, Uint8List> _attachments = {};
 
-  /// Also persisted to disk, since Android readily kills backgrounded apps.
+  /// Also persisted, encrypted, by Rust, since Android readily kills backgrounded apps.
   final Map<String, Uint8List> _thumbnails = {};
-  Directory? _thumbnailDir;
 
   static const _tempFilePrefix = 'stash_attachment_';
 
   /// Decrypted temp files by path, with how many callers hold each.
   final Map<String, int> _tempFileHolders = {};
 
+  /// Removes the plaintext thumbnail cache older versions kept.
   Future<void> init() async {
-    final base = await getApplicationCacheDirectory();
-    final dir = Directory('${base.path}/thumbnails');
-    if (!await dir.exists()) await dir.create(recursive: true);
-    _thumbnailDir = dir;
+    try {
+      final legacy = Directory('${(await getApplicationCacheDirectory()).path}/thumbnails');
+      if (await legacy.exists()) await legacy.delete(recursive: true);
+    } catch (e) {
+      debugPrint('AttachmentStore.init: $e');
+    }
   }
 
   /// Thumbnails on disk stay.
@@ -48,7 +50,7 @@ class AttachmentStore {
     final key = idKey(id);
     _attachments.remove(key);
     _thumbnails.remove(key);
-    unawaited(_deleteThumbnailFile(key));
+    unawaited(_handle().thumbnailDelete(id: id).catchError((Object e) => debugPrint('forget: $e')));
   }
 
   Future<Uint8List?> bytes(Uint8List id) async {
@@ -66,65 +68,55 @@ class AttachmentStore {
 
   /// A cache miss still decrypts the full attachment.
   Future<Uint8List?> thumbnail(Uint8List id, {int maxDimension = 400}) async {
-    final key = idKey(id);
-    final cached = await _cachedThumbnail(key);
+    final cached = await cachedThumbnail(id);
     if (cached != null) return cached;
     final full = await bytes(id);
     if (full == null) return null;
     final thumb = await _downscale(full, maxDimension);
-    await _storeThumbnail(key, thumb);
+    await cacheThumbnail(id, thumb);
     return thumb;
   }
 
   /// Doesn't generate a thumbnail on a miss.
-  Future<Uint8List?> cachedThumbnail(Uint8List id) => _cachedThumbnail(idKey(id));
-
-  Future<void> cacheThumbnail(Uint8List id, Uint8List bytes) => _storeThumbnail(idKey(id), bytes);
-
-  Future<Uint8List?> _cachedThumbnail(String key) async {
+  Future<Uint8List?> cachedThumbnail(Uint8List id) async {
+    final key = idKey(id);
     final mem = _thumbnails[key];
     if (mem != null) return mem;
-    final file = _thumbnailFile(key);
-    if (file == null || !await file.exists()) return null;
-    final bytes = await file.readAsBytes();
-    _thumbnails[key] = bytes;
-    return bytes;
-  }
-
-  Future<void> _storeThumbnail(String key, Uint8List bytes) async {
-    _thumbnails[key] = bytes;
-    final file = _thumbnailFile(key);
-    if (file == null) return;
     try {
-      await file.writeAsBytes(bytes, flush: true);
-    } catch (_) {
-      // Best-effort.
+      final stored = await _handle().thumbnailGet(id: id);
+      if (stored != null) _thumbnails[key] = stored;
+      return stored;
+    } catch (e) {
+      // Unreadable counts as a miss, so it gets regenerated.
+      debugPrint('cachedThumbnail: $e');
+      return null;
     }
   }
 
-  Future<void> _deleteThumbnailFile(String key) async {
-    final file = _thumbnailFile(key);
-    if (file == null) return;
+  Future<void> cacheThumbnail(Uint8List id, Uint8List bytes) async {
+    _thumbnails[idKey(id)] = bytes;
     try {
-      if (await file.exists()) await file.delete();
-    } catch (_) {
-      // Best-effort.
+      await _handle().thumbnailPut(id: id, thumbnail: bytes);
+    } catch (e) {
+      debugPrint('cacheThumbnail: $e');
     }
-  }
-
-  File? _thumbnailFile(String key) {
-    final dir = _thumbnailDir;
-    if (dir == null) return null;
-    return File('${dir.path}/${key.replaceAll('/', '_')}.bin');
   }
 
   static Future<Uint8List> _downscale(Uint8List bytes, int maxDimension) async {
     // Width only, to keep the aspect ratio.
     final codec = await ui.instantiateImageCodec(bytes, targetWidth: maxDimension, allowUpscaling: false);
     final frame = await codec.getNextFrame();
-    final data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
-    frame.image.dispose();
-    return data!.buffer.asUint8List();
+    try {
+      return await encodeThumbnail(frame.image);
+    } finally {
+      frame.image.dispose();
+    }
+  }
+
+  /// WebP, encoded in Rust: dart:ui only writes PNG, which is ~17x larger.
+  static Future<Uint8List> encodeThumbnail(ui.Image image) async {
+    final rgba = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
+    return thumbnailEncodeWebp(rgba: rgba!.buffer.asUint8List(), width: image.width, height: image.height);
   }
 
   /// `contentType` holds the original file name. Plaintext on disk: callers
