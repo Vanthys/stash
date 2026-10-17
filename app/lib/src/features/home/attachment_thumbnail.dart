@@ -5,6 +5,7 @@ import 'package:pdfrx/pdfrx.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/attachment_store.dart';
+import '../../core/services/previews.dart';
 import '../../core/services/stash_service.dart';
 import '../../rust_api.dart';
 
@@ -24,8 +25,9 @@ bool hasThumbnail(AttachmentView attachment) => switch (attachment.kind) {
   _ => false,
 };
 
-/// An attachment's thumbnail, filling its box. Attachments without a
-/// thumbnail show their icon and name.
+/// An attachment's thumbnail, filling its box. Shows the ThumbHash preview
+/// right away and fades to the real thumbnail once it's ready. Attachments
+/// without a thumbnail show their icon and name.
 class AttachmentThumbnail extends StatefulWidget {
   final Uint8List itemId;
   final AttachmentView attachment;
@@ -38,12 +40,15 @@ class AttachmentThumbnail extends StatefulWidget {
 
 class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
   Future<Uint8List?>? _thumbnail;
+  Future<Uint8List>? _preview;
 
   AttachmentView get _attachment => widget.attachment;
 
   @override
   void initState() {
     super.initState();
+    final preview = _attachment.preview;
+    if (preview != null) _preview = renderPreview(preview);
     if (!hasThumbnail(_attachment)) return;
     final model = context.read<ItemsModel>();
     _thumbnail = switch (_attachment.kind) {
@@ -123,6 +128,8 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
               final Widget child;
               if (bytes != null) {
                 child = Image.memory(bytes, key: const ValueKey('thumbnail'), fit: BoxFit.cover, alignment: alignment);
+              } else if (_preview != null) {
+                child = _PreviewImage(key: const ValueKey('preview'), preview: _preview!);
               } else if (snapshot.connectionState == ConnectionState.done) {
                 child = Center(key: const ValueKey('icon'), child: Icon(kindIcon(kind), size: 28));
               } else {
@@ -163,6 +170,25 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _PreviewImage extends StatelessWidget {
+  final Future<Uint8List> preview;
+
+  const _PreviewImage({super.key, required this.preview});
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<Uint8List>(
+      future: preview,
+      builder: (context, snapshot) {
+        final bytes = snapshot.data;
+        if (bytes == null) return const SizedBox.shrink();
+        // Smooth upscaling of the tiny image is what makes it a blur.
+        return Image.memory(bytes, fit: BoxFit.cover, filterQuality: FilterQuality.medium, gaplessPlayback: true);
+      },
     );
   }
 }

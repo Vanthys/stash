@@ -1,3 +1,4 @@
+use super::thumbnails::{thumbhash_encode, thumbhash_to_image};
 use super::*;
 use futures_util::StreamExt;
 
@@ -661,6 +662,17 @@ async fn item_add_refuses_an_attachment_that_was_never_staged() {
     let (handle, _dir) = new_handle(&relay_url).await;
     assert!(handle.item_add(String::new(), vec![vec![0u8; 32]], None).await.is_err());
     assert!(handle.items_list().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn thumbhash_roundtrips_into_a_decodable_image() {
+    let (width, height) = (8u32, 6u32);
+    let rgba: Vec<u8> = (0..width * height).flat_map(|i| [i as u8 * 5, 100, 200, 255]).collect();
+    let hash = thumbhash_encode(rgba, width, height).await.unwrap();
+    assert!(hash.len() < 40);
+    let image = thumbhash_to_image(hash).await.unwrap();
+    assert_eq!(&image[..4], b"RIFF");
+    assert!(thumbhash_encode(vec![0; 4 * 200 * 200], 200, 200).await.is_err());
 }
 
 /// #48 over a real relay: C is invited by B, and everyone's items reach everyone.

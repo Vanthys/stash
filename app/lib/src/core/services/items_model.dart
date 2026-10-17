@@ -7,6 +7,7 @@ import '../../rust_api.dart';
 import '../utils/item_ids.dart';
 import '../utils/looks_like_url.dart';
 import 'attachment_store.dart';
+import 'previews.dart';
 import 'stash_service.dart';
 
 /// Items, the dashboard query, attachments and transfer progress.
@@ -172,10 +173,12 @@ class ItemsModel extends ChangeNotifier {
       final blobIds = <Uint8List>[];
       for (final file in files) {
         final bytes = await file.readBytes();
+        final preview = await computePreview(mimeType: file.mimeType, bytes: bytes, path: file.path);
         final staged = await handle.attachmentStage(
           name: file.name,
           mimeType: file.mimeType,
           plaintext: bytes,
+          preview: preview,
         );
         blobIds.add(staged.blobId);
       }
@@ -242,7 +245,7 @@ class ItemsModel extends ChangeNotifier {
   }
 }
 
-/// A file to add, with its path if it has one.
+/// A file to add. `path` is only needed for video previews.
 class NewAttachment {
   NewAttachment({required this.name, required this.mimeType, required this.readBytes, this.path});
 
