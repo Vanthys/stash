@@ -7,11 +7,13 @@ use std::ops::Bound;
 use stash_schema::{HlcTimestamp, ItemId, StashItem};
 
 use crate::query::{DateBucket, Group, GroupBy, GroupKey, Query, SortOrder};
-use crate::{ItemKind, classify, tokenize};
+use crate::{ItemKind, classify, kinds, tokenize};
 
 #[derive(Debug, Clone)]
 struct Doc {
     kind: ItemKind,
+    /// What a kind filter matches, see `kinds`.
+    kinds: Vec<ItemKind>,
     created_at: HlcTimestamp,
     modified_at: HlcTimestamp,
     created_ms: u64,
@@ -52,6 +54,7 @@ impl SearchIndex {
             item.item_id,
             Doc {
                 kind: classify(item),
+                kinds: kinds(item),
                 created_at: item.created_at,
                 modified_at: item.modified_at,
                 created_ms: physical_ms(item.created_at),
@@ -97,7 +100,7 @@ impl SearchIndex {
                 Some(scores) => scores.get(id).map(|&score| (*id, doc, score)),
             })
             .filter(|(id, doc, _)| {
-                (query.kinds.is_empty() || query.kinds.contains(&doc.kind))
+                (query.kinds.is_empty() || query.kinds.iter().any(|kind| doc.kinds.contains(kind)))
                     && query.created_after_ms.is_none_or(|after| doc.created_ms >= after)
                     && query.created_before_ms.is_none_or(|before| doc.created_ms < before)
                     && query.only.as_ref().is_none_or(|only| only.contains(id))
@@ -195,13 +198,17 @@ fn bucket<const N: usize>(
     groups
 }
 
-/// Attachment contents aren't indexed; the blob may not be on this device yet.
+/// The text plus each attachment's name and MIME type. Attachment contents
+/// aren't indexed; the blob may not be on this device yet.
 fn indexed_text(item: &StashItem) -> String {
-    match &item.attachment {
-        Some(attachment) => format!("{} {}", item.content_type, attachment.mime_type),
-        None if item.content_type.starts_with("text/") => String::from_utf8_lossy(&item.inline_payload).into_owned(),
-        None => String::new(),
+    let mut text = item.text.clone();
+    for attachment in &item.attachments {
+        text.push(' ');
+        text.push_str(&attachment.name);
+        text.push(' ');
+        text.push_str(&attachment.mime_type);
     }
+    text
 }
 
 fn physical_ms(hlc: HlcTimestamp) -> u64 {
@@ -212,7 +219,7 @@ fn physical_ms(hlc: HlcTimestamp) -> u64 {
 mod tests {
     use super::*;
     use stash_crdt::hlc::pack;
-    use stash_schema::AttachmentRef;
+    use stash_schema::Attachment;
 
     const DAY: u64 = 24 * 60 * 60 * 1000;
     // 2026-10-10T12:00:00Z
@@ -223,29 +230,30 @@ mod tests {
             item_id: [id; 16],
             created_at: pack(created_ms, 0, 0),
             modified_at: pack(created_ms, 0, 0),
-            content_type: "text/plain".into(),
-            inline_payload: text.as_bytes().to_vec(),
-            attachment: None,
+            text: text.into(),
+            attachments: Vec::new(),
+            group_id: None,
         }
     }
 
     fn link(id: u8, created_ms: u64, url: &str) -> StashItem {
-        StashItem {
-            content_type: "text/uri-list".into(),
-            ..note(id, created_ms, url)
+        note(id, created_ms, url)
+    }
+
+    fn attachment(name: &str, mime: &str) -> Attachment {
+        Attachment {
+            name: name.into(),
+            mime_type: mime.into(),
+            size_bytes: 0,
+            blob_id: [0; 32],
+            blob_key: [0; 32],
+            preview: None,
         }
     }
 
     fn file(id: u8, created_ms: u64, name: &str, mime: &str) -> StashItem {
         StashItem {
-            content_type: name.into(),
-            inline_payload: Vec::new(),
-            attachment: Some(AttachmentRef {
-                blob_id: [0; 32],
-                size_bytes: 0,
-                blob_key: [0; 32],
-                mime_type: mime.into(),
-            }),
+            attachments: vec![attachment(name, mime)],
             ..note(id, created_ms, "")
         }
     }
@@ -294,6 +302,35 @@ mod tests {
         assert_eq!(ids(&index.query(&query("report"))), [4]);
         assert_eq!(ids(&index.query(&query("png"))), [5]);
         assert_eq!(ids(&index.query(&query("nothing"))), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn matches_the_text_and_every_attachment_name() {
+        let item = StashItem {
+            attachments: vec![
+                attachment("chapter one.pdf", "application/pdf"),
+                attachment("worksheet.docx", "application/octet-stream"),
+            ],
+            ..note(1, NOW, "Homework for Monday")
+        };
+        let index = index(&[item, note(2, NOW, "unrelated")]);
+        for text in ["homework", "chapter", "worksheet", "docx"] {
+            assert_eq!(ids(&index.query(&query(text))), [1], "searching {text:?}");
+        }
+    }
+
+    #[test]
+    fn kind_filter_matches_any_attachment() {
+        let mixed = StashItem {
+            attachments: vec![attachment("a.png", "image/png"), attachment("b.zip", "application/zip")],
+            ..note(1, NOW, "")
+        };
+        let index = index(&[mixed, note(2, NOW, "text")]);
+        let q = Query {
+            kinds: vec![ItemKind::Image],
+            ..query("")
+        };
+        assert_eq!(ids(&index.query(&q)), [1]);
     }
 
     #[test]

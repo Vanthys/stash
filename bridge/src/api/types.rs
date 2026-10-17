@@ -3,13 +3,10 @@ use super::*;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemView {
     pub id: Vec<u8>,
-    pub content_type: String,
-    pub inline_payload: Vec<u8>,
-    pub has_attachment: bool,
-    /// The attachment's real MIME type. For attachments `content_type` is the file name.
-    pub mime_type: Option<String>,
-    /// Ciphertext size, slightly larger than the plaintext. For display only.
-    pub attachment_size_bytes: Option<u64>,
+    pub text: String,
+    pub attachments: Vec<AttachmentView>,
+    /// Items with the same group id are shown and handled together.
+    pub group_id: Option<Vec<u8>>,
     /// Wall-clock part of the HLC. For display only, not ordering.
     pub created_at_ms: u64,
     pub modified_at_ms: u64,
@@ -17,6 +14,32 @@ pub struct ItemView {
     /// Session-local: every item reads as synced after a restart.
     pub synced: bool,
     pub kind: ItemKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttachmentView {
+    /// Identifies the attachment within its item, and keys its thumbnail.
+    pub blob_id: Vec<u8>,
+    pub name: String,
+    pub mime_type: String,
+    /// Plaintext size.
+    pub size_bytes: u64,
+    pub kind: ItemKind,
+    /// ThumbHash, see `thumbhash_to_image`.
+    pub preview: Option<Vec<u8>>,
+}
+
+impl AttachmentView {
+    pub(super) fn from_attachment(attachment: &Attachment) -> Self {
+        Self {
+            blob_id: attachment.blob_id.to_vec(),
+            name: attachment.name.clone(),
+            mime_type: attachment.mime_type.clone(),
+            size_bytes: attachment.size_bytes,
+            kind: stash_search::classify_attachment(attachment).into(),
+            preview: attachment.preview.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,11 +125,9 @@ impl ItemView {
         let (modified_ms, _, _) = stash_crdt_hlc_unpack(item.modified_at);
         Self {
             id: item.item_id.to_vec(),
-            content_type: item.content_type.clone(),
-            inline_payload: item.inline_payload.clone(),
-            has_attachment: item.attachment.is_some(),
-            mime_type: item.attachment.as_ref().map(|a| a.mime_type.clone()),
-            attachment_size_bytes: item.attachment.as_ref().map(|a| a.size_bytes),
+            text: item.text.clone(),
+            attachments: item.attachments.iter().map(AttachmentView::from_attachment).collect(),
+            group_id: item.group_id.map(|id| id.to_vec()),
             created_at_ms: created_ms,
             modified_at_ms: modified_ms,
             synced,

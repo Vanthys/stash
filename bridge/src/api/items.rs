@@ -57,8 +57,8 @@ impl StashHandle {
             .collect())
     }
 
-    /// Uploads the item's blob if this device has it, then broadcasts the item,
-    /// so peers never see an attachment they can't fetch yet. The engine lock is
+    /// Uploads the item's blobs this device has, then broadcasts the item, so
+    /// peers never see an attachment they can't fetch yet. The engine lock is
     /// only held to read and seal, never across a network call. `None` if the
     /// item is gone, possibly removed during the upload.
     pub(super) async fn sync_item(&self, item_id: ItemId) -> Option<ItemView> {
@@ -70,21 +70,8 @@ impl StashHandle {
                 .map(|item| ItemView::from_item(item, self.is_synced(&item_id)));
         };
 
-        let engine = self.engine.lock().await;
-        let ciphertext = match &engine.item(&item_id)?.attachment {
-            Some(attachment) => engine.attachment_ciphertext(&attachment.blob_id),
-            None => Ok(None),
-        };
-        drop(engine);
-        let uploaded = match ciphertext {
-            Ok(Some(bytes)) => self.upload_blob(item_id, bytes).await,
-            // No attachment, or one received from a peer and never fetched.
-            Ok(None) => true,
-            Err(e) => {
-                eprintln!("stash-bridge: failed to read attachment ciphertext for upload: {e}");
-                false
-            }
-        };
+        let attachments = self.engine.lock().await.item(&item_id)?.attachments.clone();
+        let uploaded = self.upload_blobs(item_id, &attachments).await;
 
         // Re-read: the item may have been edited or removed during the upload.
         let engine = self.engine.lock().await;
@@ -119,24 +106,48 @@ impl StashHandle {
         Some(view)
     }
 
-    /// Returns whether the upload succeeded. Failures are logged, not propagated.
-    async fn upload_blob(&self, item_id: ItemId, ciphertext: Vec<u8>) -> bool {
-        let events = self.events.clone();
-        let id_for_events = item_id.to_vec();
-        if let Err(e) = self
-            .mailbox_client
-            .put_blob_with_progress(ciphertext, move |sent_bytes, total_bytes| {
-                let _ = events.send(StashEvent::TransferProgress {
-                    item_id: id_for_events.clone(),
-                    direction: TransferDirection::Upload,
-                    sent_bytes,
-                    total_bytes,
-                });
-            })
-            .await
-        {
-            eprintln!("stash-bridge: failed to upload attachment blob: {e}");
-            return false;
+    /// Uploads every blob of `attachments` that this device has and hasn't
+    /// uploaded yet, one at a time. Progress is summed over the item. Returns
+    /// whether all of them made it. Failures are logged, not propagated.
+    async fn upload_blobs(&self, item_id: ItemId, attachments: &[Attachment]) -> bool {
+        let pending: Vec<&Attachment> = {
+            let uploaded = self.uploaded.lock().unwrap();
+            attachments.iter().filter(|a| !uploaded.contains(&a.blob_id)).collect()
+        };
+        // The AEAD tag makes each ciphertext 16 bytes larger than the plaintext.
+        let total: u64 = pending.iter().map(|a| a.size_bytes + 16).sum();
+        let mut done = 0u64;
+        for attachment in pending {
+            let ciphertext = match self.engine.lock().await.attachment_ciphertext(&attachment.blob_id) {
+                Ok(Some(bytes)) => bytes,
+                // Received from a peer and never fetched. Its sender uploads it.
+                Ok(None) => continue,
+                Err(e) => {
+                    eprintln!("stash-bridge: failed to read attachment ciphertext for upload: {e}");
+                    return false;
+                }
+            };
+            let size = ciphertext.len() as u64;
+            let events = self.events.clone();
+            let id_for_events = item_id.to_vec();
+            let offset = done;
+            let result = self
+                .mailbox_client
+                .put_blob_with_progress(ciphertext, move |sent_bytes, _| {
+                    let _ = events.send(StashEvent::TransferProgress {
+                        item_id: id_for_events.clone(),
+                        direction: TransferDirection::Upload,
+                        sent_bytes: offset + sent_bytes,
+                        total_bytes: total,
+                    });
+                })
+                .await;
+            if let Err(e) = result {
+                eprintln!("stash-bridge: failed to upload attachment blob: {e}");
+                return false;
+            }
+            self.uploaded.lock().unwrap().insert(attachment.blob_id);
+            done += size;
         }
         true
     }
@@ -145,6 +156,7 @@ impl StashHandle {
     /// relay mailbox is a bounded ring buffer, so late joiners miss old broadcasts and
     /// failed uploads never retry. Returns the item count.
     pub async fn resync_all(&self) -> Result<usize, ApiError> {
+        self.uploaded.lock().unwrap().clear();
         let item_ids: Vec<ItemId> = {
             let engine = self.engine.lock().await;
             engine.active_items().map(|item| item.item_id).collect()
@@ -157,24 +169,53 @@ impl StashHandle {
     }
 
     /// Uploads and broadcasts one item, see `sync_item`. Also the first sync
-    /// after `item_add_attachment`. `Ok(None)` if the item no longer exists.
+    /// of an item with attachments. `Ok(None)` if the item no longer exists.
     pub async fn item_retry_sync(&self, id: Vec<u8>) -> Result<Option<ItemView>, ApiError> {
         Ok(self.sync_item(to_item_id(id)?).await)
     }
 
-    pub async fn item_add(&self, content_type: String, payload: Vec<u8>) -> Result<ItemView, ApiError> {
+    /// `attachments` are blob ids from `attachment_stage`. An item without
+    /// attachments is broadcast right away. One with attachments (long text
+    /// becomes one) is only stored, unsynced: call `item_retry_sync` to upload
+    /// and broadcast it.
+    pub async fn item_add(
+        &self,
+        text: String,
+        attachments: Vec<Vec<u8>>,
+        group_id: Option<Vec<u8>>,
+    ) -> Result<ItemView, ApiError> {
+        let blob_ids = attachments.into_iter().map(to_blob_id).collect::<Result<Vec<_>, _>>()?;
+        let group_id = group_id.map(to_group_id).transpose()?;
+        let attachments = {
+            let staged = self.staged.lock().unwrap();
+            blob_ids
+                .iter()
+                .map(|id| staged.get(id).cloned().ok_or_else(|| err("attachment was not staged")))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+
         let mut engine = self.engine.lock().await;
-        let op = engine.add_item(now_ms(), content_type, payload);
+        let op = engine.add_item(now_ms(), text, attachments, group_id).map_err(err)?;
+        {
+            let mut staged = self.staged.lock().unwrap();
+            for id in &blob_ids {
+                staged.remove(id);
+            }
+        }
         let item = match &op {
             ItemOp::Add(item) => item.clone(),
             ItemOp::Remove { .. } => unreachable!("add_item always produces ItemOp::Add"),
         };
-        let synced = match sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(op)).await {
-            Ok(()) => true,
-            Err(e) => {
-                eprintln!("stash-bridge: failed to broadcast new item: {e}");
-                false
+        let synced = if item.attachments.is_empty() {
+            match sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(op)).await {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("stash-bridge: failed to broadcast new item: {e}");
+                    false
+                }
             }
+        } else {
+            false
         };
         self.set_synced(item.item_id, synced);
         let view = ItemView::from_item(&item, synced);
@@ -183,11 +224,14 @@ impl StashHandle {
         Ok(view)
     }
 
-    pub async fn item_edit(&self, id: Vec<u8>, payload: Vec<u8>) -> Result<Option<ItemView>, ApiError> {
+    /// Replaces the text. Attachments are fixed. `Ok(None)` if the item is gone.
+    pub async fn item_edit(&self, id: Vec<u8>, text: String) -> Result<Option<ItemView>, ApiError> {
         let item_id = to_item_id(id)?;
         let mut engine = self.engine.lock().await;
-        let Some(op) = engine.edit_item(now_ms(), item_id, payload) else {
-            return Ok(None);
+        let op = match engine.edit_item(now_ms(), item_id, text) {
+            Ok(op) => op,
+            Err(EditError::NotFound) => return Ok(None),
+            Err(e) => return Err(err(e)),
         };
         let item = match &op {
             ItemOp::Add(item) => item.clone(),

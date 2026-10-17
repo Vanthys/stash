@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,8 +20,8 @@ class ItemsModel extends ChangeNotifier {
 
   List<ItemView> items = [];
 
-  /// Files still being read and stored, newest first.
-  final List<PendingFile> pendingFiles = [];
+  /// Items with files still being read and stored, newest first.
+  final List<PendingItem> pendingItems = [];
 
   /// Null if the item is no longer in the list.
   ItemView? itemById(Uint8List id) {
@@ -56,7 +55,7 @@ class ItemsModel extends ChangeNotifier {
   /// Screens update once the next attach loads new data.
   void detach() {
     items = [];
-    pendingFiles.clear();
+    pendingItems.clear();
     _queryDebounce?.cancel();
     _queryGeneration++;
     query = defaultItemQuery;
@@ -89,8 +88,9 @@ class ItemsModel extends ChangeNotifier {
   }
 
   void onRemoved(Uint8List id) {
+    final removed = itemById(id);
     items.removeWhere((i) => bytesEqual(i.id, id));
-    _attachments.forget(id);
+    if (removed != null) _attachments.forget(removed.attachments);
     _clearProgress(idKey(id));
     _scheduleQuery();
     notifyListeners();
@@ -149,51 +149,51 @@ class ItemsModel extends ChangeNotifier {
 
   // --- Changes -------------------------------------------------------------
 
-  /// Obvious URLs become links, since some apps share them as plain text.
-  Future<void> addTextItem(String text) async {
-    final trimmed = text.trim();
-    if (looksLikeUrl(trimmed)) return addLinkItem(trimmed);
-    await _session.handle.itemAdd(contentType: 'text/plain', payload: Uint8List.fromList(utf8.encode(text)));
-  }
-
-  Future<void> addLinkItem(String url) async {
-    await _session.handle.itemAdd(contentType: 'text/uri-list', payload: Uint8List.fromList(utf8.encode(url)));
-  }
-
-  /// Returns once the file is stored locally. The upload runs on, and its
-  /// outcome arrives as an ItemUpsert. A placeholder shows from the start,
-  /// since reading and encrypting a large file takes a moment.
-  Future<void> addFileItem({
-    required String mimeType,
-    required String fileName,
-    required Future<Uint8List> Function() readBytes,
-  }) async {
-    final pending = PendingFile(fileName, _kindOf(mimeType, fileName));
-    pendingFiles.insert(0, pending);
+  /// Text plus any number of files, as one item. Returns once everything is
+  /// stored locally. The upload runs on, and its outcome arrives as an
+  /// ItemUpsert. With files, a placeholder shows from the start, since
+  /// reading and encrypting a large file takes a moment.
+  Future<void> addItem({String text = '', List<NewAttachment> files = const [], Uint8List? groupId}) async {
+    // Some apps share URLs with stray whitespace; a link is stored bare.
+    if (looksLikeUrl(text)) text = text.trim();
+    if (text.trim().isEmpty && files.isEmpty) return;
+    final handle = _session.handle;
+    if (files.isEmpty) {
+      await handle.itemAdd(text: text, attachments: [], groupId: groupId);
+      return;
+    }
+    final pending = PendingItem(
+      files.length == 1 ? files.single.name : '${files.length} files',
+      _kindOfFiles(files),
+    );
+    pendingItems.insert(0, pending);
     notifyListeners();
     try {
-      final handle = _session.handle;
-      final view = await handle.itemAddAttachment(
-        contentType: fileName,
-        mimeType: mimeType,
-        plaintext: await readBytes(),
-      );
+      final blobIds = <Uint8List>[];
+      for (final file in files) {
+        final bytes = await file.readBytes();
+        final staged = await handle.attachmentStage(
+          name: file.name,
+          mimeType: file.mimeType,
+          plaintext: bytes,
+        );
+        blobIds.add(staged.blobId);
+      }
+      final view = await handle.itemAdd(text: text, attachments: blobIds, groupId: groupId);
       unawaited(
-        handle
-            .itemRetrySync(id: view.id)
-            .then((_) {}, onError: (Object e) => debugPrint('addFileItem: sync failed: $e')),
+        handle.itemRetrySync(id: view.id).then((_) {}, onError: (Object e) => debugPrint('addItem: sync failed: $e')),
       );
       // So the real card replaces the placeholder in one frame, without waiting for the query debounce.
       await _runQuery();
     } finally {
-      pendingFiles.remove(pending);
+      pendingItems.remove(pending);
       notifyListeners();
     }
   }
 
-  /// Last write wins. Keeps the content type. False if the item is gone.
-  Future<bool> editTextItem(Uint8List id, String text) async {
-    final view = await _session.handle.itemEdit(id: id, payload: Uint8List.fromList(utf8.encode(text)));
+  /// Last write wins. Attachments stay. False if the item is gone.
+  Future<bool> editText(Uint8List id, String text) async {
+    final view = await _session.handle.itemEdit(id: id, text: text);
     return view != null;
   }
 
@@ -205,20 +205,23 @@ class ItemsModel extends ChangeNotifier {
 
   // --- Attachments ---------------------------------------------------------
 
-  Future<Uint8List?> attachmentBytes(Uint8List id) => _attachments.bytes(id);
+  Future<Uint8List?> attachmentBytes(Uint8List itemId, AttachmentView attachment) =>
+      _attachments.bytes(itemId, attachment);
 
-  /// A cache miss still decrypts the full attachment.
-  Future<Uint8List?> thumbnailBytes(Uint8List id, {int maxDimension = 400}) =>
-      _attachments.thumbnail(id, maxDimension: maxDimension);
+  /// For images. A cache miss still decrypts the full attachment.
+  Future<Uint8List?> imageThumbnail(Uint8List itemId, AttachmentView attachment, {int maxDimension = 400}) =>
+      _attachments.imageThumbnail(itemId, attachment, maxDimension: maxDimension);
 
   /// Doesn't generate a thumbnail on a miss.
-  Future<Uint8List?> cachedThumbnail(Uint8List id) => _attachments.cachedThumbnail(id);
+  Future<Uint8List?> cachedThumbnail(AttachmentView attachment) => _attachments.cachedThumbnail(attachment);
 
-  Future<void> cacheThumbnail(Uint8List id, Uint8List bytes) => _attachments.cacheThumbnail(id, bytes);
+  Future<void> cacheThumbnail(AttachmentView attachment, Uint8List bytes) =>
+      _attachments.cacheThumbnail(attachment, bytes);
 
   /// For APIs that need a file path. Plaintext on disk: callers must pass the
   /// path to [releaseAttachmentTempFile].
-  Future<String?> attachmentTempFilePath(ItemView item) => _attachments.tempFilePath(item);
+  Future<String?> attachmentTempFilePath(Uint8List itemId, AttachmentView attachment) =>
+      _attachments.tempFilePath(itemId, attachment);
 
   void releaseAttachmentTempFile(String path) => _attachments.releaseTempFile(path);
 
@@ -239,18 +242,34 @@ class ItemsModel extends ChangeNotifier {
   }
 }
 
-/// A file being added, shown until its item exists.
-class PendingFile {
-  PendingFile(this.name, this.kind);
+/// A file to add, with its path if it has one.
+class NewAttachment {
+  NewAttachment({required this.name, required this.mimeType, required this.readBytes, this.path});
 
   final String name;
+  final String mimeType;
+  final Future<Uint8List> Function() readBytes;
+  final String? path;
+}
+
+/// An item with files, shown until it exists.
+class PendingItem {
+  PendingItem(this.label, this.kind);
+
+  final String label;
   final ItemKind kind;
 }
 
-/// Mirrors `classify` in core/search/src/kind.rs.
-ItemKind _kindOf(String mimeType, String fileName) {
+/// Mirrors `classify_attachment` in core/search/src/kind.rs.
+ItemKind attachmentKindOf(String mimeType, String name) {
   if (mimeType.startsWith('image/')) return ItemKind.image;
   if (mimeType.startsWith('video/')) return ItemKind.video;
-  if (mimeType == 'application/pdf' || fileName.toLowerCase().endsWith('.pdf')) return ItemKind.pdf;
+  if (mimeType == 'application/pdf' || name.toLowerCase().endsWith('.pdf')) return ItemKind.pdf;
   return ItemKind.file;
+}
+
+/// Mirrors `classify` in core/search/src/kind.rs for an item with files.
+ItemKind _kindOfFiles(List<NewAttachment> files) {
+  final kinds = files.map((f) => attachmentKindOf(f.mimeType, f.name)).toSet();
+  return kinds.length == 1 ? kinds.single : ItemKind.file;
 }

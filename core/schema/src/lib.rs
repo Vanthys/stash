@@ -61,9 +61,9 @@ pub mod wire {
                 item_id: [1u8; 16],
                 created_at: 100,
                 modified_at: 100,
-                content_type: "text/plain".to_string(),
-                inline_payload: b"hello".to_vec(),
-                attachment: None,
+                text: "hello".to_string(),
+                attachments: Vec::new(),
+                group_id: None,
             };
             let op = ItemOp::Add(item);
             let bytes = encode(&op).unwrap();
@@ -163,26 +163,43 @@ pub type ItemId = [u8; 16];
 /// Compared as a plain integer. See `stash_crdt::hlc`.
 pub type HlcTimestamp = u64;
 
+/// Text longer than this is stored as an attachment instead.
+pub const MAX_INLINE_TEXT: usize = 64 * 1024;
+
+/// Shared by items shown and handled together. See `StashItem::group_id`.
+pub type GroupId = [u8; 16];
+
+/// BLAKE3 of an attachment's ciphertext.
+pub type BlobId = [u8; 32];
+
+/// Optional text plus any number of attachments, like an email. The kind
+/// (note, link, files) is derived, see `stash_search::classify`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StashItem {
     pub item_id: ItemId,
     pub created_at: HlcTimestamp,
     pub modified_at: HlcTimestamp,
-    pub content_type: String,
-    /// Items up to 64 KB. Empty when `attachment` is set.
-    pub inline_payload: Vec<u8>,
-    /// Set for payloads over 64 KB.
-    pub attachment: Option<AttachmentRef>,
+    /// At most `MAX_INLINE_TEXT` bytes. The only field an edit changes.
+    pub text: String,
+    /// Fixed once the item is sent.
+    pub attachments: Vec<Attachment>,
+    /// Items with the same id form one group. There is no group record.
+    pub group_id: Option<GroupId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttachmentRef {
-    /// BLAKE3 of the ciphertext, so the relay can't match identical plaintexts.
-    pub blob_id: [u8; 32],
+pub struct Attachment {
+    /// The original file name.
+    pub name: String,
+    pub mime_type: String,
+    /// Plaintext size.
     pub size_bytes: u64,
+    /// Content address of the ciphertext, so the relay can't match identical plaintexts.
+    pub blob_id: BlobId,
     /// Travels only inside the encrypted item log.
     pub blob_key: [u8; 32],
-    pub mime_type: String,
+    /// ThumbHash of an image or video, shown until the real thumbnail exists.
+    pub preview: Option<Vec<u8>>,
 }
 
 /// Item log mutation. `Add` with an existing `item_id` and newer `modified_at` is an edit.
@@ -504,18 +521,20 @@ mod golden_tests {
             item_id: [1u8; 16],
             created_at: 2,
             modified_at: 3,
-            content_type: "a.png".to_string(),
-            inline_payload: b"hi".to_vec(),
-            attachment: Some(AttachmentRef {
-                blob_id: [5u8; 32],
-                size_bytes: 4,
-                blob_key: [6u8; 32],
+            text: "hi".to_string(),
+            attachments: vec![Attachment {
+                name: "a.png".to_string(),
                 mime_type: "image/png".to_string(),
-            }),
+                size_bytes: 4,
+                blob_id: [5u8; 32],
+                blob_key: [6u8; 32],
+                preview: Some(vec![7u8]),
+            }],
+            group_id: Some([8u8; 16]),
         }));
         golden(
             &entry,
-            "000001010101010101010101010101010101020305612e706e6702686901050505050505050505050505050505050505050505050505050505050505050504060606060606060606060606060606060606060606060606060606060606060609696d6167652f706e67",
+            "00000101010101010101010101010101010102030268690105612e706e6709696d6167652f706e6704050505050505050505050505050505050505050505050505050505050505050506060606060606060606060606060606060606060606060606060606060606060101070108080808080808080808080808080808",
         );
     }
 

@@ -14,8 +14,9 @@ use stash_crdt::{
 };
 use stash_crypto::{CryptoError, DeviceIdentity};
 use stash_schema::{
-    AttachmentRef, DeviceId, DevicePublicIdentity, EpochCatchupRequest, EpochCatchupResponse, EpochRotate, ItemId,
-    ItemOp, LogEntry, MailboxToken, MembershipOp, PairResponse, StashItem, WireEnvelope,
+    Attachment, BlobId, DeviceId, DevicePublicIdentity, EpochCatchupRequest, EpochCatchupResponse, EpochRotate,
+    GroupId, ItemId, ItemOp, LogEntry, MAX_INLINE_TEXT, MailboxToken, MembershipOp, PairResponse, StashItem,
+    WireEnvelope,
 };
 use stash_search::{GroupKey, Query, SearchIndex};
 use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, StorageError, StorageKey};
@@ -25,6 +26,9 @@ pub mod sync;
 
 /// Fixed nonce is safe because every attachment gets a fresh single-use key.
 const ATTACHMENT_NONCE: [u8; 12] = [0u8; 12];
+
+/// Name of the attachment that holds text over `MAX_INLINE_TEXT`.
+const LONG_TEXT_NAME: &str = "note.txt";
 
 pub struct Engine {
     identity: DeviceIdentity,
@@ -116,6 +120,28 @@ impl std::fmt::Display for AttachmentError {
 }
 
 impl std::error::Error for AttachmentError {}
+
+#[derive(Debug)]
+pub enum EditError {
+    NotFound,
+    /// Attachments are fixed once sent, so long text can't move into one.
+    TextTooLong,
+}
+
+impl std::fmt::Display for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EditError::NotFound => write!(f, "the item no longer exists"),
+            EditError::TextTooLong => write!(
+                f,
+                "text is too long to edit, the limit is {} KB",
+                MAX_INLINE_TEXT / 1024
+            ),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
 
 #[derive(Debug)]
 pub enum EngineError {
@@ -480,34 +506,50 @@ impl Engine {
 
     // --- Item log ---------------------------------------------------------
 
-    /// Returns the already-applied op, to broadcast.
-    pub fn add_item(&mut self, now_ms: u64, content_type: impl Into<String>, inline_payload: Vec<u8>) -> ItemOp {
+    /// Applies and returns the op, to broadcast. `attachments` come from
+    /// `store_attachment`. Text over `MAX_INLINE_TEXT` becomes an attachment
+    /// itself, which needs a blob store.
+    pub fn add_item(
+        &mut self,
+        now_ms: u64,
+        text: impl Into<String>,
+        mut attachments: Vec<Attachment>,
+        group_id: Option<GroupId>,
+    ) -> Result<ItemOp, AttachmentError> {
+        let mut text = text.into();
+        if text.len() > MAX_INLINE_TEXT {
+            let long_text = self.store_attachment(LONG_TEXT_NAME, "text/plain", text.as_bytes(), None)?;
+            attachments.insert(0, long_text);
+            text = String::new();
+        }
         let ts = self.clock.next(now_ms);
-        let item = StashItem {
+        let op = ItemOp::Add(StashItem {
             item_id: new_item_id(),
             created_at: ts,
             modified_at: ts,
-            content_type: content_type.into(),
-            inline_payload,
-            attachment: None,
-        };
-        let op = ItemOp::Add(item);
+            text,
+            attachments,
+            group_id,
+        });
         self.apply_item_op(&op);
-        op
+        Ok(op)
     }
 
-    /// An edit is a re-`Add` with a newer timestamp. `None` if the item isn't active.
-    pub fn edit_item(&mut self, now_ms: u64, item_id: ItemId, inline_payload: Vec<u8>) -> Option<ItemOp> {
-        let current = self.items.get(&item_id)?.clone();
+    /// Replaces the text; attachments are fixed. An edit is a re-`Add` with a newer timestamp.
+    pub fn edit_item(&mut self, now_ms: u64, item_id: ItemId, text: impl Into<String>) -> Result<ItemOp, EditError> {
+        let text = text.into();
+        if text.len() > MAX_INLINE_TEXT {
+            return Err(EditError::TextTooLong);
+        }
+        let current = self.items.get(&item_id).ok_or(EditError::NotFound)?.clone();
         let ts = self.clock.next(now_ms);
-        let item = StashItem {
+        let op = ItemOp::Add(StashItem {
             modified_at: ts,
-            inline_payload,
+            text,
             ..current
-        };
-        let op = ItemOp::Add(item);
+        });
         self.apply_item_op(&op);
-        Some(op)
+        Ok(op)
     }
 
     pub fn remove_item(&mut self, now_ms: u64, item_id: ItemId) -> ItemOp {
@@ -517,55 +559,48 @@ impl Engine {
         op
     }
 
-    /// Encrypts `plaintext` under a fresh key into the blob store and adds an
-    /// item referencing it.
-    pub fn add_attachment(
-        &mut self,
-        now_ms: u64,
-        content_type: impl Into<String>,
+    /// Encrypts `plaintext` under a fresh key into the blob store, for `add_item`.
+    pub fn store_attachment(
+        &self,
+        name: impl Into<String>,
         mime_type: impl Into<String>,
         plaintext: &[u8],
-    ) -> Result<ItemOp, AttachmentError> {
+        preview: Option<Vec<u8>>,
+    ) -> Result<Attachment, AttachmentError> {
         let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
-
         let blob_key = stash_crypto::random_secret();
         let ciphertext = stash_crypto::aead_seal(&blob_key, &ATTACHMENT_NONCE, plaintext)?;
-        let size_bytes = ciphertext.len() as u64;
         let blob_id = blob_store.put(&ciphertext)?;
-
-        let ts = self.clock.next(now_ms);
-        let item = StashItem {
-            item_id: new_item_id(),
-            created_at: ts,
-            modified_at: ts,
-            content_type: content_type.into(),
-            inline_payload: Vec::new(),
-            attachment: Some(AttachmentRef {
-                blob_id,
-                size_bytes,
-                blob_key,
-                mime_type: mime_type.into(),
-            }),
-        };
-        let op = ItemOp::Add(item);
-        self.apply_item_op(&op);
-        Ok(op)
+        Ok(Attachment {
+            name: name.into(),
+            mime_type: mime_type.into(),
+            size_bytes: plaintext.len() as u64,
+            blob_id,
+            blob_key,
+            preview,
+        })
     }
 
-    /// `Ok(None)` if the item is missing or has no attachment.
-    pub fn get_attachment_plaintext(&self, item_id: &ItemId) -> Result<Option<Vec<u8>>, AttachmentError> {
-        let Some(item) = self.items.get(item_id) else {
-            return Ok(None);
-        };
-        let Some(attachment) = &item.attachment else {
-            return Ok(None);
-        };
+    /// `None` if the item is gone or has no such attachment.
+    pub fn attachment(&self, item_id: &ItemId, blob_id: &BlobId) -> Option<&Attachment> {
+        self.items
+            .get(item_id)?
+            .attachments
+            .iter()
+            .find(|attachment| attachment.blob_id == *blob_id)
+    }
+
+    /// `BlobMissing` until the ciphertext is fetched, see `store_attachment_ciphertext`.
+    pub fn attachment_plaintext(&self, attachment: &Attachment) -> Result<Vec<u8>, AttachmentError> {
         let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
         let ciphertext = blob_store
             .get(&attachment.blob_id)?
             .ok_or(AttachmentError::BlobMissing)?;
-        let plaintext = stash_crypto::aead_open(&attachment.blob_key, &ATTACHMENT_NONCE, &ciphertext)?;
-        Ok(Some(plaintext))
+        Ok(stash_crypto::aead_open(
+            &attachment.blob_key,
+            &ATTACHMENT_NONCE,
+            &ciphertext,
+        )?)
     }
 
     pub fn item(&self, item_id: &ItemId) -> Option<&StashItem> {
@@ -573,14 +608,14 @@ impl Engine {
     }
 
     /// Raw ciphertext, for uploading to the relay.
-    pub fn attachment_ciphertext(&self, blob_id: &[u8; 32]) -> Result<Option<Vec<u8>>, AttachmentError> {
+    pub fn attachment_ciphertext(&self, blob_id: &BlobId) -> Result<Option<Vec<u8>>, AttachmentError> {
         let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
         Ok(blob_store.get(blob_id)?)
     }
 
     /// Stores fetched ciphertext. The store is content-addressed, so wrong
     /// bytes land under a different `blob_id` and are never served for this one.
-    pub fn store_attachment_ciphertext(&self, ciphertext: &[u8]) -> Result<[u8; 32], AttachmentError> {
+    pub fn store_attachment_ciphertext(&self, ciphertext: &[u8]) -> Result<BlobId, AttachmentError> {
         let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
         Ok(blob_store.put(ciphertext)?)
     }

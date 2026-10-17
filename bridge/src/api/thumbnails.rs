@@ -18,15 +18,16 @@ pub async fn thumbnail_encode_webp(rgba: Vec<u8>, width: u32, height: u32) -> Re
 }
 
 impl StashHandle {
-    pub async fn thumbnail_get(&self, id: Vec<u8>) -> Result<Option<Vec<u8>>, ApiError> {
-        self.thumbnails.get(&to_item_id(id)?).map_err(err)
+    /// Keyed by attachment blob id.
+    pub async fn thumbnail_get(&self, blob_id: Vec<u8>) -> Result<Option<Vec<u8>>, ApiError> {
+        self.thumbnails.get(&to_blob_id(blob_id)?).map_err(err)
     }
 
-    pub async fn thumbnail_put(&self, id: Vec<u8>, thumbnail: Vec<u8>) -> Result<(), ApiError> {
-        self.thumbnails.put(&to_item_id(id)?, &thumbnail).map_err(err)
+    pub async fn thumbnail_put(&self, blob_id: Vec<u8>, thumbnail: Vec<u8>) -> Result<(), ApiError> {
+        self.thumbnails.put(&to_blob_id(blob_id)?, &thumbnail).map_err(err)
     }
 
-    pub async fn thumbnail_delete(&self, id: Vec<u8>) -> Result<(), ApiError> {
-        self.thumbnails.delete(&to_item_id(id)?).map_err(err)
+    pub async fn thumbnail_delete(&self, blob_id: Vec<u8>) -> Result<(), ApiError> {
+        self.thumbnails.delete(&to_blob_id(blob_id)?).map_err(err)
     }
 }

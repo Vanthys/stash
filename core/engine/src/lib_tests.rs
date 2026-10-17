@@ -13,8 +13,8 @@ fn two_devices_converge_on_concurrently_added_items() {
     b.apply_membership_op(&a.own_join_op()).unwrap();
     a.apply_membership_op(&b.own_join_op()).unwrap();
 
-    let op_from_a = a.add_item(now(), "text/plain", b"from A".to_vec());
-    let op_from_b = b.add_item(now(), "text/plain", b"from B".to_vec());
+    let op_from_a = a.add_item(now(), "from A", Vec::new(), None).unwrap();
+    let op_from_b = b.add_item(now(), "from B", Vec::new(), None).unwrap();
 
     b.apply_remote_item_op(now(), op_from_a);
     a.apply_remote_item_op(now(), op_from_b);
@@ -88,15 +88,12 @@ fn pairing_then_item_sync_converges_two_engines() {
     assert!(existing.is_active_member(&new_device.device_id()));
     assert!(new_device.is_active_member(&existing.device_id()));
 
-    let op = existing.add_item(now(), "text/plain", b"paired for real".to_vec());
+    let op = existing.add_item(now(), "paired for real", Vec::new(), None).unwrap();
     let item_id = item_id_of(&op);
     let (_token, envelope) = existing.seal_for(new_device.device_id(), &LogEntry::Item(op)).unwrap();
     new_device.open_from_mailbox(now(), &envelope).unwrap();
 
-    assert_eq!(
-        new_device.get_item(&item_id).unwrap().inline_payload,
-        b"paired for real"
-    );
+    assert_eq!(new_device.get_item(&item_id).unwrap().text, "paired for real");
 }
 
 #[test]
@@ -145,14 +142,14 @@ fn accepting_a_pair_request_broadcasts_the_new_member_like_any_join() {
 #[test]
 fn edit_then_remove_then_late_edit_stays_removed() {
     let mut a = Engine::new_genesis(DeviceIdentity::generate());
-    let op = a.add_item(now(), "text/plain", b"v1".to_vec());
+    let op = a.add_item(now(), "v1", Vec::new(), None).unwrap();
     let id = match &op {
         ItemOp::Add(item) => item.item_id,
         _ => unreachable!(),
     };
 
-    a.edit_item(now() + 1, id, b"v2".to_vec()).unwrap();
-    assert_eq!(a.get_item(&id).unwrap().inline_payload, b"v2");
+    a.edit_item(now() + 1, id, "v2").unwrap();
+    assert_eq!(a.get_item(&id).unwrap().text, "v2");
 
     let remove_op = a.remove_item(now() + 2, id);
     assert!(a.get_item(&id).is_none());
@@ -163,9 +160,9 @@ fn edit_then_remove_then_late_edit_stays_removed() {
             item_id: id,
             created_at: op_created_at(&op),
             modified_at: 0, // even an "earliest possible" timestamp
-            content_type: "text/plain".to_string(),
-            inline_payload: b"resurrected?".to_vec(),
-            attachment: None,
+            text: "resurrected?".to_string(),
+            attachments: Vec::new(),
+            group_id: None,
         }),
     );
     assert!(a.get_item(&id).is_none());
@@ -187,14 +184,16 @@ fn item_log_survives_a_real_restart() {
 
     let id = {
         let mut engine = Engine::new_genesis_with_storage(identity, dir.path(), TEST_STORAGE_KEY).unwrap();
-        let op = engine.add_item(now(), "text/plain", b"survives restart".to_vec());
-        engine.edit_item(now() + 1, item_id_of(&op), b"edited before restart".to_vec());
+        let op = engine.add_item(now(), "survives restart", Vec::new(), None).unwrap();
+        engine
+            .edit_item(now() + 1, item_id_of(&op), "edited before restart")
+            .unwrap();
         item_id_of(&op)
     };
 
     let same_identity = DeviceIdentity::from_secret_bytes(ed25519_seed, x25519_secret);
     let reopened = Engine::open(same_identity, dir.path(), TEST_STORAGE_KEY).unwrap();
-    assert_eq!(reopened.get_item(&id).unwrap().inline_payload, b"edited before restart");
+    assert_eq!(reopened.get_item(&id).unwrap().text, "edited before restart");
 }
 
 #[test]
@@ -221,14 +220,11 @@ fn membership_and_epoch_survive_a_real_restart() {
     assert_eq!(reopened.current_epoch(), existing.current_epoch());
     assert!(reopened.is_active_member(&existing.device_id()));
 
-    let op = existing.add_item(now(), "text/plain", b"after your reboot".to_vec());
+    let op = existing.add_item(now(), "after your reboot", Vec::new(), None).unwrap();
     let item_id = item_id_of(&op);
     let (_token, envelope) = existing.seal_for(reopened.device_id(), &LogEntry::Item(op)).unwrap();
     reopened.open_from_mailbox(now(), &envelope).unwrap();
-    assert_eq!(
-        reopened.get_item(&item_id).unwrap().inline_payload,
-        b"after your reboot"
-    );
+    assert_eq!(reopened.get_item(&item_id).unwrap().text, "after your reboot");
 }
 
 fn item_id_of(op: &ItemOp) -> ItemId {
@@ -246,7 +242,7 @@ fn seal_for_all_members_excludes_self_and_targets_every_peer() {
     a.apply_membership_op(&b.own_join_op()).unwrap();
     a.apply_membership_op(&c.own_join_op()).unwrap();
 
-    let op = a.add_item(now(), "text/plain", b"broadcast me".to_vec());
+    let op = a.add_item(now(), "broadcast me", Vec::new(), None).unwrap();
     let sealed = a.seal_for_all_members(&LogEntry::Item(op)).unwrap();
 
     assert_eq!(sealed.len(), 2, "one envelope per other member, none for self");
@@ -273,35 +269,85 @@ fn open_from_mailbox_roundtrips_a_membership_op() {
     assert!(b.is_active_member(&c.device_id()));
 }
 
-#[test]
-fn add_attachment_then_get_plaintext_roundtrips() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut engine =
-        Engine::new_genesis_with_storage(DeviceIdentity::generate(), dir.path(), TEST_STORAGE_KEY).unwrap();
+fn engine_with_storage(dir: &tempfile::TempDir) -> Engine {
+    Engine::new_genesis_with_storage(DeviceIdentity::generate(), dir.path(), TEST_STORAGE_KEY).unwrap()
+}
 
+#[test]
+fn item_with_text_and_two_attachments_roundtrips() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_with_storage(&dir);
+
+    let first = engine
+        .store_attachment("one.pdf", "application/pdf", b"first file", None)
+        .unwrap();
+    let second = engine
+        .store_attachment("two.png", "image/png", b"second file", Some(vec![1, 2]))
+        .unwrap();
+    assert_eq!(first.size_bytes, b"first file".len() as u64);
     let op = engine
-        .add_attachment(now(), "image/png", "image/png", b"fake png bytes")
+        .add_item(now(), "homework", vec![first.clone(), second.clone()], None)
         .unwrap();
     let id = item_id_of(&op);
 
     let item = engine.get_item(&id).unwrap();
-    assert!(
-        item.inline_payload.is_empty(),
-        "attachment items carry no inline payload"
-    );
-    let attachment = item.attachment.as_ref().unwrap();
-    // 16-byte Poly1305 tag.
-    assert_eq!(attachment.size_bytes, b"fake png bytes".len() as u64 + 16);
-
-    let plaintext = engine.get_attachment_plaintext(&id).unwrap().unwrap();
-    assert_eq!(plaintext, b"fake png bytes");
+    assert_eq!(item.text, "homework");
+    assert_eq!(item.attachments, vec![first.clone(), second.clone()]);
+    let found = engine.attachment(&id, &second.blob_id).unwrap();
+    assert_eq!(found.preview, Some(vec![1, 2]));
+    assert_eq!(engine.attachment_plaintext(&first).unwrap(), b"first file");
+    assert_eq!(engine.attachment_plaintext(found).unwrap(), b"second file");
 }
 
 #[test]
-fn add_attachment_without_storage_is_refused() {
-    let mut engine = Engine::new_genesis(DeviceIdentity::generate());
+fn text_over_the_inline_limit_becomes_an_attachment() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_with_storage(&dir);
+    let long = "x".repeat(stash_schema::MAX_INLINE_TEXT + 1);
+
+    let op = engine.add_item(now(), long.clone(), Vec::new(), None).unwrap();
+    let item = engine.get_item(&item_id_of(&op)).unwrap();
+    assert!(item.text.is_empty());
+    assert_eq!(item.attachments.len(), 1);
+    assert_eq!(item.attachments[0].mime_type, "text/plain");
+    assert_eq!(
+        engine.attachment_plaintext(&item.attachments[0]).unwrap(),
+        long.as_bytes()
+    );
+}
+
+#[test]
+fn edit_changes_only_the_text_and_keeps_attachments() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = engine_with_storage(&dir);
+    let attachment = engine.store_attachment("a.txt", "text/plain", b"a", None).unwrap();
+    let op = engine
+        .add_item(now(), "typo", vec![attachment.clone()], Some([3u8; 16]))
+        .unwrap();
+    let id = item_id_of(&op);
+
+    engine.edit_item(now() + 1, id, "fixed").unwrap();
+    let item = engine.get_item(&id).unwrap();
+    assert_eq!(item.text, "fixed");
+    assert_eq!(item.attachments, vec![attachment]);
+    assert_eq!(item.group_id, Some([3u8; 16]));
+
+    let too_long = "x".repeat(stash_schema::MAX_INLINE_TEXT + 1);
     assert!(matches!(
-        engine.add_attachment(now(), "image/png", "image/png", b"bytes"),
+        engine.edit_item(now() + 2, id, too_long),
+        Err(EditError::TextTooLong)
+    ));
+    assert!(matches!(
+        engine.edit_item(now() + 3, new_item_id(), "x"),
+        Err(EditError::NotFound)
+    ));
+}
+
+#[test]
+fn storing_an_attachment_without_storage_is_refused() {
+    let engine = Engine::new_genesis(DeviceIdentity::generate());
+    assert!(matches!(
+        engine.store_attachment("a.png", "image/png", b"bytes", None),
         Err(AttachmentError::NoBlobStore)
     ));
 }
@@ -309,87 +355,33 @@ fn add_attachment_without_storage_is_refused() {
 #[test]
 fn attachment_from_a_peer_with_no_local_blob_yet_is_blob_missing() {
     let dir = tempfile::tempdir().unwrap();
-    let mut engine =
-        Engine::new_genesis_with_storage(DeviceIdentity::generate(), dir.path(), TEST_STORAGE_KEY).unwrap();
+    let mut engine = engine_with_storage(&dir);
 
     let id = new_item_id();
-    let ts = 1;
+    let attachment = Attachment {
+        name: "a.png".to_string(),
+        mime_type: "image/png".to_string(),
+        size_bytes: 100,
+        blob_id: [9u8; 32],
+        blob_key: [1u8; 32],
+        preview: None,
+    };
     engine.apply_remote_item_op(
         now(),
         ItemOp::Add(StashItem {
             item_id: id,
-            created_at: ts,
-            modified_at: ts,
-            content_type: "image/png".to_string(),
-            inline_payload: Vec::new(),
-            attachment: Some(AttachmentRef {
-                blob_id: [9u8; 32],
-                size_bytes: 100,
-                blob_key: [1u8; 32],
-                mime_type: "image/png".to_string(),
-            }),
+            created_at: 1,
+            modified_at: 1,
+            text: String::new(),
+            attachments: vec![attachment.clone()],
+            group_id: None,
         }),
     );
 
     assert!(matches!(
-        engine.get_attachment_plaintext(&id),
+        engine.attachment_plaintext(&attachment),
         Err(AttachmentError::BlobMissing)
     ));
-}
-
-fn search(engine: &Engine, text: &str) -> Vec<Vec<u8>> {
-    let query = stash_search::Query {
-        text: text.to_string(),
-        ..Default::default()
-    };
-    engine
-        .query_items(&query)
-        .into_iter()
-        .flat_map(|(_, items)| items.into_iter().map(|item| item.inline_payload.clone()))
-        .collect()
-}
-
-#[test]
-fn search_follows_local_and_remote_item_ops() {
-    let mut a = Engine::new_genesis(DeviceIdentity::generate());
-    let op = a.add_item(now(), "text/plain", b"rust sync notes".to_vec());
-    let id = item_id_of(&op);
-    assert_eq!(search(&a, "sync"), [b"rust sync notes".to_vec()]);
-
-    a.edit_item(now() + 1, id, b"groceries".to_vec()).unwrap();
-    assert!(search(&a, "sync").is_empty());
-    assert_eq!(search(&a, "groc"), [b"groceries".to_vec()]);
-
-    // A stale remote edit loses the LWW merge, so the index must not take it.
-    a.apply_remote_item_op(
-        now() + 2,
-        ItemOp::Add(StashItem {
-            modified_at: op_created_at(&op),
-            inline_payload: b"stale remote".to_vec(),
-            ..a.get_item(&id).unwrap().clone()
-        }),
-    );
-    assert!(search(&a, "stale").is_empty());
-    assert_eq!(search(&a, "groceries").len(), 1);
-
-    a.remove_item(now() + 3, id);
-    assert!(search(&a, "groceries").is_empty());
-}
-
-#[test]
-fn search_index_is_rebuilt_on_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let identity = DeviceIdentity::generate();
-    let (ed25519_seed, x25519_secret) = identity.to_secret_bytes();
-    {
-        let mut engine = Engine::new_genesis_with_storage(identity, dir.path(), TEST_STORAGE_KEY).unwrap();
-        engine.add_item(now(), "text/plain", b"kept after restart".to_vec());
-        let gone = engine.add_item(now(), "text/plain", b"removed before restart".to_vec());
-        engine.remove_item(now() + 1, item_id_of(&gone));
-    }
-    let same_identity = DeviceIdentity::from_secret_bytes(ed25519_seed, x25519_secret);
-    let reopened = Engine::open(same_identity, dir.path(), TEST_STORAGE_KEY).unwrap();
-    assert_eq!(search(&reopened, "restart"), [b"kept after restart".to_vec()]);
 }
 
 /// Delivers `entry` from `from` to `to` through a sealed envelope.
@@ -405,12 +397,12 @@ fn member_ids(engine: &Engine) -> Vec<DeviceId> {
 }
 
 fn add_and_deliver(from: &mut Engine, others: [&mut Engine; 2], text: &str) {
-    let op = from.add_item(now(), "text/plain", text.as_bytes().to_vec());
+    let op = from.add_item(now(), text, Vec::new(), None).unwrap();
     let id = item_id_of(&op);
     let entry = LogEntry::Item(op);
     for to in others {
         deliver(from, to, &entry).unwrap();
-        assert_eq!(to.get_item(&id).unwrap().inline_payload, text.as_bytes());
+        assert_eq!(to.get_item(&id).unwrap().text, text);
     }
 }
 
@@ -471,4 +463,61 @@ fn a_removed_device_knows_it_and_its_replayed_join_is_refused() {
         Err(RotationError::Removed)
     ));
     assert!(!b.is_active_member(&c.device_id()));
+}
+
+fn search(engine: &Engine, text: &str) -> Vec<String> {
+    let query = stash_search::Query {
+        text: text.to_string(),
+        ..Default::default()
+    };
+    engine
+        .query_items(&query)
+        .into_iter()
+        .flat_map(|(_, items)| items.into_iter().map(|item| item.text.clone()))
+        .collect()
+}
+
+#[test]
+fn search_follows_local_and_remote_item_ops() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let op = a.add_item(now(), "rust sync notes", Vec::new(), None).unwrap();
+    let id = item_id_of(&op);
+    assert_eq!(search(&a, "sync"), ["rust sync notes"]);
+
+    a.edit_item(now() + 1, id, "groceries").unwrap();
+    assert!(search(&a, "sync").is_empty());
+    assert_eq!(search(&a, "groc"), ["groceries"]);
+
+    // A stale remote edit loses the LWW merge, so the index must not take it.
+    a.apply_remote_item_op(
+        now() + 2,
+        ItemOp::Add(StashItem {
+            modified_at: op_created_at(&op),
+            text: "stale remote".to_string(),
+            ..a.get_item(&id).unwrap().clone()
+        }),
+    );
+    assert!(search(&a, "stale").is_empty());
+    assert_eq!(search(&a, "groceries").len(), 1);
+
+    a.remove_item(now() + 3, id);
+    assert!(search(&a, "groceries").is_empty());
+}
+
+#[test]
+fn search_index_is_rebuilt_on_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let identity = DeviceIdentity::generate();
+    let (ed25519_seed, x25519_secret) = identity.to_secret_bytes();
+    {
+        let mut engine = Engine::new_genesis_with_storage(identity, dir.path(), TEST_STORAGE_KEY).unwrap();
+        engine.add_item(now(), "kept after restart", Vec::new(), None).unwrap();
+        let gone = engine
+            .add_item(now(), "removed before restart", Vec::new(), None)
+            .unwrap();
+        engine.remove_item(now() + 1, item_id_of(&gone));
+    }
+    let same_identity = DeviceIdentity::from_secret_bytes(ed25519_seed, x25519_secret);
+    let reopened = Engine::open(same_identity, dir.path(), TEST_STORAGE_KEY).unwrap();
+    assert_eq!(search(&reopened, "restart"), ["kept after restart"]);
 }

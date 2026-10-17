@@ -29,7 +29,7 @@ async fn item_sync_over_a_real_relay_converges_two_engines() {
     // Shortcut for pairing.
     b.epoch = a.current_epoch().cloned();
 
-    let op = a.add_item(now(), "text/plain", b"hello from A".to_vec());
+    let op = a.add_item(now(), "hello from A", Vec::new(), None).unwrap();
     let item_id = match &op {
         ItemOp::Add(item) => item.item_id,
         _ => unreachable!(),
@@ -45,7 +45,7 @@ async fn item_sync_over_a_real_relay_converges_two_engines() {
             rejected: 0
         }
     );
-    assert_eq!(b.get_item(&item_id).unwrap().inline_payload, b"hello from A");
+    assert_eq!(b.get_item(&item_id).unwrap().text, "hello from A");
 }
 
 #[tokio::test]
@@ -83,7 +83,7 @@ async fn item_sync_over_a_direct_tcp_connection_converges_two_engines() {
     a.apply_membership_op(&b.own_join_op()).unwrap();
     b.epoch = a.current_epoch().cloned();
 
-    let op = a.add_item(now(), "text/plain", b"hello over LAN".to_vec());
+    let op = a.add_item(now(), "hello over LAN", Vec::new(), None).unwrap();
     let item_id = match &op {
         ItemOp::Add(item) => item.item_id,
         _ => unreachable!(),
@@ -111,7 +111,7 @@ async fn item_sync_over_a_direct_tcp_connection_converges_two_engines() {
             rejected: 0
         }
     );
-    assert_eq!(b.get_item(&item_id).unwrap().inline_payload, b"hello over LAN");
+    assert_eq!(b.get_item(&item_id).unwrap().text, "hello over LAN");
 }
 
 async fn paired_engines_with_relay() -> (Engine, Engine, MailboxClient, tempfile::TempDir) {
@@ -132,7 +132,7 @@ async fn send_to_peer_prefers_direct_when_a_live_address_is_known() {
     let listener = stash_transport::DirectListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
 
-    let op = a.add_item(now(), "text/plain", b"prefer direct".to_vec());
+    let op = a.add_item(now(), "prefer direct", Vec::new(), None).unwrap();
     let item_id = match &op {
         ItemOp::Add(item) => item.item_id,
         _ => unreachable!(),
@@ -148,7 +148,7 @@ async fn send_to_peer_prefers_direct_when_a_live_address_is_known() {
 
     assert_eq!(path, SendPath::Direct);
     recv_over_direct(&mut accepted_conn, &mut b, now()).await.unwrap();
-    assert_eq!(b.get_item(&item_id).unwrap().inline_payload, b"prefer direct");
+    assert_eq!(b.get_item(&item_id).unwrap().text, "prefer direct");
 
     let summary = pull_and_apply(&mut b, &client, now()).await.unwrap();
     assert_eq!(summary, SyncSummary::default());
@@ -159,7 +159,7 @@ async fn send_to_peer_falls_back_to_relay_with_no_known_address() {
     let (mut a, mut b, client, _dir) = paired_engines_with_relay().await;
     let b_device_id = b.device_id();
 
-    let op = a.add_item(now(), "text/plain", b"no address known".to_vec());
+    let op = a.add_item(now(), "no address known", Vec::new(), None).unwrap();
     let item_id = match &op {
         ItemOp::Add(item) => item.item_id,
         _ => unreachable!(),
@@ -185,7 +185,7 @@ async fn send_to_peer_falls_back_to_relay_with_no_known_address() {
             rejected: 0
         }
     );
-    assert_eq!(b.get_item(&item_id).unwrap().inline_payload, b"no address known");
+    assert_eq!(b.get_item(&item_id).unwrap().text, "no address known");
 }
 
 #[tokio::test]
@@ -199,7 +199,7 @@ async fn send_to_peer_falls_back_to_relay_when_direct_is_refused() {
         listener.local_addr().unwrap()
     };
 
-    let op = a.add_item(now(), "text/plain", b"direct is stale".to_vec());
+    let op = a.add_item(now(), "direct is stale", Vec::new(), None).unwrap();
     let item_id = match &op {
         ItemOp::Add(item) => item.item_id,
         _ => unreachable!(),
@@ -225,7 +225,7 @@ async fn send_to_peer_falls_back_to_relay_when_direct_is_refused() {
             rejected: 0
         }
     );
-    assert_eq!(b.get_item(&item_id).unwrap().inline_payload, b"direct is stale");
+    assert_eq!(b.get_item(&item_id).unwrap().text, "direct is stale");
 }
 
 #[tokio::test]

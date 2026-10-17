@@ -115,9 +115,9 @@ class _HomePageState extends State<HomePage> {
                     child: _HomeDropTarget(
                       child: _ItemGrid(
                         groups: items.results,
-                        pending: items.pendingFiles,
+                        pending: items.pendingItems,
                         query: items.query,
-                        stashEmpty: !hasItems && items.pendingFiles.isEmpty,
+                        stashEmpty: !hasItems && items.pendingItems.isEmpty,
                         filtering: items.isFiltering,
                       ),
                     ),
@@ -265,19 +265,25 @@ class _HomeDropTargetState extends State<_HomeDropTarget> {
 
   bool get _supportsDrop => !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
+  /// Everything dropped at once becomes one item.
   Future<void> _handleDrop(DropDoneDetails details) async {
+    if (details.files.isEmpty) return;
     final service = context.read<ItemsModel>();
-    for (final file in details.files) {
-      try {
-        await service.addFileItem(
-          mimeType: lookupMimeType(file.name) ?? 'application/octet-stream',
-          fileName: file.name,
-          readBytes: file.readAsBytes,
-        );
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to add ${file.name}: $e')));
-        }
+    try {
+      await service.addItem(
+        files: [
+          for (final file in details.files)
+            NewAttachment(
+              name: file.name,
+              mimeType: lookupMimeType(file.name) ?? 'application/octet-stream',
+              readBytes: file.readAsBytes,
+              path: file.path,
+            ),
+        ],
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to add the dropped files: $e')));
       }
     }
   }
@@ -331,7 +337,7 @@ class _HomeDropTargetState extends State<_HomeDropTarget> {
 
 class _ItemGrid extends StatelessWidget {
   final List<ItemGroup> groups;
-  final List<PendingFile> pending;
+  final List<PendingItem> pending;
   final ItemQuery query;
   final bool stashEmpty;
   final bool filtering;
@@ -354,7 +360,7 @@ class _ItemGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (stashEmpty) {
-      return const _EmptyState(child: Text('Nothing here yet. Tap + to add a note, link, or file.', textAlign: TextAlign.center));
+      return const _EmptyState(child: Text('Nothing here yet. Tap + to add a note, link, or files.', textAlign: TextAlign.center));
     }
     final grid = _placePending(groups, pending, query);
     if (grid.isEmpty && filtering) {
@@ -396,7 +402,7 @@ class _ItemGrid extends StatelessWidget {
               // Keyed by id: cards hold thumbnail state that must not move to another item on reorder.
               itemBuilder: (context, index) => switch (group.entries[index]) {
                 final ItemView item => ItemCard(key: ValueKey(base64Encode(item.id)), item: item),
-                final PendingFile file => _PendingFileCard(key: ObjectKey(file), name: file.name),
+                final PendingItem pending => _PendingItemCard(key: ObjectKey(pending), label: pending.label),
                 _ => throw StateError('unexpected grid entry'),
               },
             ),
@@ -407,7 +413,7 @@ class _ItemGrid extends StatelessWidget {
   }
 }
 
-/// A group of [ItemView]s and [PendingFile]s.
+/// A group of [ItemView]s and [PendingItem]s.
 class _GridGroup {
   _GridGroup(this.key, this.label, this.entries);
 
@@ -416,19 +422,19 @@ class _GridGroup {
   final List<Object> entries;
 }
 
-/// Puts each pending file where its item will land, following the grouping
+/// Puts each pending item where its item will land, following the grouping
 /// and sort done in core/search/src/index.rs. Hidden during a text search,
 /// since its match can't be predicted.
-List<_GridGroup> _placePending(List<ItemGroup> groups, List<PendingFile> pending, ItemQuery query) {
+List<_GridGroup> _placePending(List<ItemGroup> groups, List<PendingItem> pending, ItemQuery query) {
   final grid = [for (final g in groups) _GridGroup(g.key, g.label, [...g.items])];
   if (query.text.trim().isNotEmpty) return grid;
   final oldestFirst = query.sort == SortOrder.createdAsc;
-  // Oldest first, so the newest file ends up at the far end.
-  for (final file in pending.reversed) {
-    if (query.kinds.isNotEmpty && !query.kinds.contains(file.kind)) continue;
+  // Oldest first, so the newest one ends up at the far end.
+  for (final item in pending.reversed) {
+    if (query.kinds.isNotEmpty && !query.kinds.contains(item.kind)) continue;
     final (key, label) = switch (query.groupBy) {
       GroupBy.none => ('all', ''),
-      GroupBy.kind => ('kind:${file.kind.name}', kindLabel(file.kind)),
+      GroupBy.kind => ('kind:${item.kind.name}', kindLabel(item.kind)),
       GroupBy.date => ('date:today', 'Today'),
     };
     var group = grid.where((g) => g.key == key).firstOrNull;
@@ -437,21 +443,21 @@ List<_GridGroup> _placePending(List<ItemGroup> groups, List<PendingFile> pending
       // Kind groups have a fixed order. Today comes first, or last when oldest first.
       final index = switch (query.groupBy) {
         GroupBy.kind => grid.indexWhere(
-          (g) => ItemKind.values.indexWhere((k) => 'kind:${k.name}' == g.key) > file.kind.index,
+          (g) => ItemKind.values.indexWhere((k) => 'kind:${k.name}' == g.key) > item.kind.index,
         ),
         _ => oldestFirst ? -1 : 0,
       };
       grid.insert(index < 0 ? grid.length : index, group);
     }
-    oldestFirst ? group.entries.add(file) : group.entries.insert(0, file);
+    oldestFirst ? group.entries.add(item) : group.entries.insert(0, item);
   }
   return grid;
 }
 
-class _PendingFileCard extends StatelessWidget {
-  final String name;
+class _PendingItemCard extends StatelessWidget {
+  final String label;
 
-  const _PendingFileCard({super.key, required this.name});
+  const _PendingItemCard({super.key, required this.label});
 
   @override
   Widget build(BuildContext context) {
@@ -465,7 +471,7 @@ class _PendingFileCard extends StatelessWidget {
             const Icon(Icons.attach_file, size: 28),
             const SizedBox(height: 8),
             Expanded(
-              child: Text(name, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+              child: Text(label, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
             ),
             ClipRRect(borderRadius: BorderRadius.circular(2), child: const LinearProgressIndicator(minHeight: 3)),
             const SizedBox(height: 4),

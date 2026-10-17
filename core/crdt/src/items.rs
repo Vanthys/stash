@@ -100,9 +100,9 @@ mod tests {
             item_id,
             created_at,
             modified_at,
-            content_type: "text/plain".to_string(),
-            inline_payload: text.as_bytes().to_vec(),
-            attachment: None,
+            text: text.to_string(),
+            attachments: Vec::new(),
+            group_id: None,
         }
     }
 
@@ -120,7 +120,7 @@ mod tests {
         let mut log = ItemLog::new();
         log.apply(ItemOp::Add(item(id, ts, ts, "hello")));
 
-        assert_eq!(log.get(&id).unwrap().inline_payload, b"hello");
+        assert_eq!(log.get(&id).unwrap().text, "hello");
         assert_eq!(log.len(), 1);
     }
 
@@ -135,12 +135,12 @@ mod tests {
         let mut in_order = ItemLog::new();
         in_order.apply(ItemOp::Add(early_edit.clone()));
         in_order.apply(ItemOp::Add(late_edit.clone()));
-        assert_eq!(in_order.get(&id).unwrap().inline_payload, b"v2");
+        assert_eq!(in_order.get(&id).unwrap().text, "v2");
 
         let mut out_of_order = ItemLog::new();
         out_of_order.apply(ItemOp::Add(late_edit));
         out_of_order.apply(ItemOp::Add(early_edit));
-        assert_eq!(out_of_order.get(&id).unwrap().inline_payload, b"v2");
+        assert_eq!(out_of_order.get(&id).unwrap().text, "v2");
     }
 
     #[test]

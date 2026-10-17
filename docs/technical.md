@@ -72,30 +72,33 @@ $$\text{mailbox\_token} = \text{HMAC-SHA256}(\text{GroupKey}, \text{"mailbox:"} 
 
 ## 3. Data Schema & Item Inlining
 
-Items under 64 KB (text snippets, URLs, small markdown notes) are embedded directly within the encrypted log payload. Media files (images, audio clips, small APKs $< 50\text{ MB}$) use an attachment pointer.
+An item works like an email: optional text plus zero or more attachments. Text up to 64 KB is embedded in the encrypted log payload; longer text is stored as an attachment instead. Files (images, audio clips, small APKs $< 50\text{ MB}$) travel as attachment pointers. Defined in `core/schema/src/lib.rs`, encoded with postcard.
 
 ```protobuf
 message StashItem {
-  string item_id           = 1; // UUID v7 (Time-sortable)
-  uint64 created_at        = 2; // Unix timestamp ms
-  uint64 modified_at       = 3; // packed Hybrid Logical Clock, not a raw wall-clock read — see section 5
-  string content_type      = 4; // "text/plain", "text/markdown", "text/uri-list", "image/png", "application/octet-stream"
-  
-  // Inlined directly for small items (<= 64 KB)
-  bytes inline_payload     = 5; 
-  
-  // Present only for media/files (> 64 KB)
-  AttachmentRef attachment = 6; 
+  bytes item_id                   = 1; // UUID v7 (Time-sortable)
+  uint64 created_at               = 2; // packed Hybrid Logical Clock, see section 5
+  uint64 modified_at              = 3; // packed Hybrid Logical Clock, not a raw wall-clock read — see section 5
+  string text                     = 4; // at most 64 KB; the only field an edit changes
+  repeated Attachment attachments = 5; // fixed once sent
+  optional bytes group_id         = 6; // items with the same id are shown and handled together
 }
 
-message AttachmentRef {
-  string blob_id           = 1; // BLAKE3(ciphertext)
-  uint64 size_bytes        = 2;
-  bytes blob_key           = 3; // 256-bit symmetric AEAD key
-  string mime_type         = 4;
+message Attachment {
+  string name              = 1; // original file name
+  string mime_type         = 2;
+  uint64 size_bytes        = 3; // plaintext size
+  bytes blob_id            = 4; // BLAKE3(ciphertext)
+  bytes blob_key           = 5; // 256-bit symmetric AEAD key
+  optional bytes preview   = 6; // ThumbHash of an image or video, ~25 bytes
 }
 
 ```
+
+* **Derived kind:** The kind isn't stored. Text only is a note, a bare http(s) URL is a link, and an item with attachments takes their shared kind (image, video, PDF), or "file" when they differ. Kind filters match an item if any of its attachments has that kind.
+* **Edits:** Attachments are fixed once sent, so an edit only replaces `text`, and LWW on the whole item (section 5) stays correct.
+* **Groups:** There is no group record. Items sharing a `group_id` form a group, so LWW stays per item and nothing has to exist before the first member.
+* **Versioning:** `PROTOCOL_VERSION` in `core/schema` is bumped on every breaking change to what devices send each other; golden tests pin the encodings. Local item databases carry their own format version and are reset, not migrated, when it changes.
 
 ---
 

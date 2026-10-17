@@ -12,7 +12,7 @@ pub mod types;
 
 pub use types::*;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -23,9 +23,10 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use stash_crypto::DeviceIdentity;
 use stash_engine::background::{BackgroundSync, SyncTick};
 use stash_engine::sync;
-use stash_engine::{AttachmentError, Engine};
+use stash_engine::{AttachmentError, EditError, Engine};
 use stash_schema::{
-    DeviceId, DevicePublicIdentity, ItemId, ItemOp, LogEntry, MembershipOp, PairResponse, StashItem, wire,
+    Attachment, BlobId, DeviceId, DevicePublicIdentity, GroupId, ItemId, ItemOp, LogEntry, MembershipOp, PairResponse,
+    StashItem, wire,
 };
 use stash_storage::ThumbnailStore;
 use stash_transport::{DirectListener, MailboxClient};
@@ -57,6 +58,18 @@ fn now_ms() -> u64 {
 fn to_item_id(bytes: Vec<u8>) -> Result<ItemId, ApiError> {
     bytes.try_into().map_err(|v: Vec<u8>| ApiError {
         message: format!("item id must be 16 bytes, got {}", v.len()),
+    })
+}
+
+fn to_blob_id(bytes: Vec<u8>) -> Result<BlobId, ApiError> {
+    bytes.try_into().map_err(|v: Vec<u8>| ApiError {
+        message: format!("blob id must be 32 bytes, got {}", v.len()),
+    })
+}
+
+fn to_group_id(bytes: Vec<u8>) -> Result<GroupId, ApiError> {
+    bytes.try_into().map_err(|v: Vec<u8>| ApiError {
+        message: format!("group id must be 16 bytes, got {}", v.len()),
     })
 }
 
@@ -120,6 +133,10 @@ pub struct StashHandle {
     pending_sync: StdMutex<HashSet<ItemId>>,
     /// Items with a `sync_item` run in progress.
     syncing: StdMutex<HashSet<ItemId>>,
+    /// Encrypted by `attachment_stage`, waiting for `item_add`.
+    staged: StdMutex<HashMap<BlobId, Attachment>>,
+    /// Blobs uploaded this session, so a retry skips them. `resync_all` clears it.
+    uploaded: StdMutex<HashSet<BlobId>>,
     /// Set once `StashEvent::RemovedFromGroup` was sent.
     removal_reported: Arc<StdMutex<bool>>,
     thumbnails: ThumbnailStore,
@@ -177,6 +194,8 @@ impl StashHandle {
             pending_sync: StdMutex::new(HashSet::new()),
             thumbnails,
             syncing: StdMutex::new(HashSet::new()),
+            staged: StdMutex::new(HashMap::new()),
+            uploaded: StdMutex::new(HashSet::new()),
             removal_reported: Arc::new(StdMutex::new(false)),
         }
     }

@@ -43,26 +43,26 @@ class ShareIntentService {
     _peekedInitial = null;
   }
 
-  Future<void> _handle(List<SharedMediaFile> files) async {
-    for (final file in files) {
-      try {
-        switch (file.type) {
-          case SharedMediaType.text:
-            await _stash.items.addTextItem(file.path);
-          case SharedMediaType.url:
-            await _stash.items.addLinkItem(file.path);
-          case SharedMediaType.image:
-          case SharedMediaType.video:
-          case SharedMediaType.file:
-            await _stash.items.addFileItem(
-              mimeType: file.mimeType ?? 'application/octet-stream',
-              fileName: file.path.split(Platform.pathSeparator).last,
-              readBytes: File(file.path).readAsBytes,
-            );
-        }
-      } catch (e) {
-        debugPrint('ShareIntentService: failed to add shared item: ${describeError(e)}');
-      }
+  /// One share is one item: its text plus all its files.
+  Future<void> _handle(List<SharedMediaFile> shared) async {
+    final text = [
+      for (final file in shared)
+        if (file.type == SharedMediaType.text || file.type == SharedMediaType.url) file.path,
+    ].join('\n');
+    final files = [
+      for (final file in shared)
+        if (file.type != SharedMediaType.text && file.type != SharedMediaType.url)
+          NewAttachment(
+            name: file.path.split(Platform.pathSeparator).last,
+            mimeType: file.mimeType ?? 'application/octet-stream',
+            readBytes: File(file.path).readAsBytes,
+            path: file.path,
+          ),
+    ];
+    try {
+      await _stash.items.addItem(text: text, files: files);
+    } catch (e) {
+      debugPrint('ShareIntentService: failed to add shared item: ${describeError(e)}');
     }
   }
 
