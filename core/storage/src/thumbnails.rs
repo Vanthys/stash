@@ -84,7 +84,10 @@ mod tests {
     #[test]
     fn wrong_key_fails_to_open() {
         let dir = tempfile::tempdir().unwrap();
-        ThumbnailStore::open(dir.path(), KEY).unwrap().put(&ID, b"webp bytes").unwrap();
+        ThumbnailStore::open(dir.path(), KEY)
+            .unwrap()
+            .put(&ID, b"webp bytes")
+            .unwrap();
         let other = ThumbnailStore::open(dir.path(), [4u8; 32]).unwrap();
         assert!(matches!(other.get(&ID), Err(StorageError::Crypto(_))));
     }
