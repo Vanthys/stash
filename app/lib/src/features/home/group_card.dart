@@ -1,6 +1,9 @@
+import 'dart:ui' show lerpDouble;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
 import '../../rust_api.dart';
 import 'attachment_thumbnail.dart';
@@ -76,86 +79,190 @@ class GroupCard extends StatelessWidget {
 /// where it starts and ends is clear. Tapping the bar collapses it.
 ///
 /// Its items sit on the outer grid's columns: the panel spans [span] of
-/// them, and its tint bleeds into the gutters around it.
-class ExpandedGroupPanel extends StatelessWidget {
+/// them, and its tint bleeds into the gutters around it. It grows out of a
+/// card's size when shown, and shrinks back into it while [collapsing],
+/// calling [onCollapsed] once it has.
+class ExpandedGroupPanel extends StatefulWidget {
   final List<ItemView> members;
-  final VoidCallback onCollapse;
   final GridMetrics metrics;
   final int span;
   final Widget Function(ItemView item) itemBuilder;
+  final VoidCallback onCollapse;
+  final bool collapsing;
+  final VoidCallback onCollapsed;
 
   const ExpandedGroupPanel({
     super.key,
     required this.members,
-    required this.onCollapse,
     required this.metrics,
     required this.span,
     required this.itemBuilder,
+    required this.onCollapse,
+    required this.collapsing,
+    required this.onCollapsed,
   });
 
+  static const headerHeight = 40.0;
   static const _bleed = GridMetrics.gap / 2;
 
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final onColor = scheme.onSecondaryContainer;
-    final rows = packRows(members, span, (_) => 1);
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        Positioned(
-          left: -_bleed,
-          right: -_bleed,
-          top: -_bleed,
-          bottom: -_bleed,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: scheme.secondaryContainer.withValues(alpha: 0.45),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: scheme.secondaryContainer, width: 2),
-            ),
-          ),
-        ),
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _header(context, onColor),
-            for (final (index, row) in rows.indexed) ...[
-              if (index > 0) const SizedBox(height: GridMetrics.gap),
-              GridRowView(cells: row, metrics: metrics, cellBuilder: (item, _) => itemBuilder(item)),
-            ],
-          ],
-        ),
-      ],
+  State<ExpandedGroupPanel> createState() => _ExpandedGroupPanelState();
+}
+
+class _ExpandedGroupPanelState extends State<ExpandedGroupPanel> with SingleTickerProviderStateMixin {
+  late final _controller = AnimationController(vsync: this, duration: Motion.medium)..forward();
+  late final _size = CurvedAnimation(parent: _controller, curve: Motion.curve);
+
+  @override
+  void didUpdateWidget(ExpandedGroupPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.collapsing == oldWidget.collapsing) return;
+    if (widget.collapsing) {
+      // Only completes if not expanded again on the way.
+      _controller.reverse().then((_) => widget.onCollapsed());
+    } else {
+      _controller.forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    _size.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  /// Fades in after the panel has started to grow, later for later items.
+  Widget _fadeIn(int order, Widget child) {
+    final start = (0.25 + order * 0.06).clamp(0.0, 0.6);
+    return FadeTransition(
+      opacity: CurvedAnimation(parent: _controller, curve: Interval(start, start + 0.4)),
+      child: child,
     );
   }
 
-  Widget _header(BuildContext context, Color onColor) {
-    return InkWell(
-      onTap: onCollapse,
-      borderRadius: BorderRadius.circular(12),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(6, 0, 0, 6),
-        child: Row(
+  @override
+  Widget build(BuildContext context) {
+    final metrics = widget.metrics;
+    final scheme = Theme.of(context).colorScheme;
+    final rows = packRows(widget.members, widget.span, (_) => 1);
+    final width = metrics.spanWidth(widget.span);
+    // Exactly as tall as its rows of the outer grid, so expanding never makes
+    // a row taller: the header's height comes out of the cards instead.
+    final height = metrics.rowsHeight(rows.length);
+    final inner = metrics.withCellHeight(metrics.cellHeight - ExpandedGroupPanel.headerHeight / rows.length);
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _fadeIn(0, _header(context)),
+        for (final (index, row) in rows.indexed) ...[
+          if (index > 0) const SizedBox(height: GridMetrics.gap),
+          GridRowView(
+            cells: row,
+            metrics: inner,
+            cellBuilder: (item, _) => _fadeIn(widget.members.indexOf(item) + 1, widget.itemBuilder(item)),
+          ),
+        ],
+      ],
+    );
+    return AnimatedBuilder(
+      animation: _size,
+      // Laid out at full size throughout, and clipped to the growing box.
+      child: OverflowBox(
+        alignment: Alignment.topLeft,
+        minWidth: width,
+        maxWidth: width,
+        minHeight: height,
+        maxHeight: height,
+        // Ink paints on the nearest Material: this one is inside the clip, so hovers shrink along.
+        child: Material(type: MaterialType.transparency, child: content),
+      ),
+      builder: (context, child) => SizedBox(
+        width: lerpDouble(metrics.cellWidth, width, _size.value)!,
+        height: lerpDouble(metrics.cellHeight, height, _size.value)!,
+        child: Stack(
+          clipBehavior: Clip.none,
           children: [
-            Icon(Icons.layers_outlined, size: 20, color: onColor),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                '${groupTitle(members)} · ${members.length}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(color: onColor),
+            Positioned(
+              left: -ExpandedGroupPanel._bleed,
+              right: -ExpandedGroupPanel._bleed,
+              top: -ExpandedGroupPanel._bleed,
+              bottom: -ExpandedGroupPanel._bleed,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: scheme.secondaryContainer.withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: scheme.outlineVariant),
+                ),
               ),
             ),
-            _GroupMenu(members: members),
-            IconButton(
-              icon: Icon(Icons.unfold_less, color: onColor),
-              tooltip: 'Collapse',
-              onPressed: onCollapse,
-            ),
+            Positioned.fill(child: ClipRect(child: child)),
           ],
+        ),
+      ),
+    );
+  }
+
+  // Both header buttons, so they line up.
+  static final _buttonStyle = IconButton.styleFrom(
+    visualDensity: VisualDensity.compact,
+    padding: EdgeInsets.zero,
+    minimumSize: const Size.square(32),
+    fixedSize: const Size.square(32),
+  );
+
+  Widget _header(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final onColor = scheme.onSecondaryContainer;
+    final members = widget.members;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: GridMetrics.gap / 2),
+      child: SizedBox(
+        height: ExpandedGroupPanel.headerHeight - GridMetrics.gap / 2,
+        child: InkWell(
+          onTap: widget.onCollapse,
+          borderRadius: BorderRadius.circular(10),
+          child: Row(
+            children: [
+              const SizedBox(width: 6),
+              Icon(Icons.layers_outlined, size: 18, color: onColor),
+              const SizedBox(width: 8),
+              // One Expanded for title and badge, so the buttons end at the right edge.
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        groupTitle(members),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(color: onColor),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: scheme.secondaryContainer,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        '${members.length}',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(color: onColor),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              _GroupMenu(members: members, iconSize: 20, color: onColor, style: _buttonStyle),
+              IconButton(
+                icon: Icon(Icons.unfold_less, size: 20, color: onColor),
+                style: _buttonStyle,
+                tooltip: 'Collapse',
+                onPressed: widget.onCollapse,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -165,7 +272,12 @@ class ExpandedGroupPanel extends StatelessWidget {
 class _GroupMenu extends StatelessWidget {
   final List<ItemView> members;
 
-  const _GroupMenu({required this.members});
+  /// [style] lets it match an icon button next to it.
+  final double iconSize;
+  final Color? color;
+  final ButtonStyle? style;
+
+  const _GroupMenu({required this.members, this.iconSize = 18, this.color, this.style});
 
   Future<void> _rename(BuildContext context) async {
     final service = context.read<ItemsModel>();
@@ -212,8 +324,9 @@ class _GroupMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     final error = Theme.of(context).colorScheme.error;
     return PopupMenuButton<VoidCallback>(
-      icon: const Icon(Icons.more_vert, size: 18),
+      icon: Icon(Icons.more_vert, size: iconSize, color: color),
       padding: EdgeInsets.zero,
+      style: style,
       tooltip: 'More',
       onSelected: (action) => action(),
       itemBuilder: (context) => [

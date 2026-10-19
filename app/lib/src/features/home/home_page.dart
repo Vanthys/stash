@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:mime/mime.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/item_ids.dart';
 import '../../rust_api.dart';
@@ -379,9 +380,32 @@ class _ItemGridState extends State<_ItemGrid> {
     child: DraggableItem(item: item, onDragStarted: () => _startDrag(item), onDragEnded: _endDrag, child: card),
   );
 
+  /// Expanded groups shrinking back into a card. They stay expanded until done.
+  final Set<String> _collapsing = {};
+
+  /// Groups whose card should fade in, having just collapsed.
+  final Set<String> _justCollapsed = {};
+
   void _toggle(Uint8List groupId) {
     final key = idKey(groupId);
-    setState(() => _expanded.contains(key) ? _expanded.remove(key) : _expanded.add(key));
+    setState(() {
+      if (!_expanded.contains(key)) {
+        _expanded.add(key);
+      } else if (!_collapsing.add(key)) {
+        // Tapped again while collapsing: grow back.
+        _collapsing.remove(key);
+      }
+    });
+  }
+
+  void _collapsed(String key) {
+    if (!mounted || !_collapsing.contains(key)) return;
+    setState(() {
+      _collapsing.remove(key);
+      _expanded.remove(key);
+      _justCollapsed.add(key);
+    });
+    Future.delayed(Motion.medium, () => _justCollapsed.remove(key));
   }
 
   // Keyed by id: cards hold thumbnail state that must not move to another item on reorder.
@@ -391,17 +415,22 @@ class _ItemGridState extends State<_ItemGrid> {
     _CollapsedGroup(:final members) => ItemDropTarget(
       key: ValueKey('group:${idKey(members.first.groupId!)}'),
       target: members.first,
-      child: GroupCard(members: members, onExpand: () => _toggle(members.first.groupId!)),
+      child: FadeIn(
+        enabled: _justCollapsed.contains(idKey(members.first.groupId!)),
+        child: GroupCard(members: members, onExpand: () => _toggle(members.first.groupId!)),
+      ),
     ),
     _ExpandedGroup(:final members) => ItemDropTarget(
       key: ValueKey('expanded:${idKey(members.first.groupId!)}'),
       target: members.first,
       child: ExpandedGroupPanel(
         members: members,
-        onCollapse: () => _toggle(members.first.groupId!),
         metrics: metrics,
         span: span,
         itemBuilder: (item) => _draggable(item, ItemCard(item: item)),
+        onCollapse: () => _toggle(members.first.groupId!),
+        collapsing: _collapsing.contains(idKey(members.first.groupId!)),
+        onCollapsed: () => _collapsed(idKey(members.first.groupId!)),
       ),
     ),
     _ => throw StateError('unexpected grid entry'),

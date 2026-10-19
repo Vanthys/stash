@@ -40,23 +40,29 @@ class GridMetrics {
 
   final int columns;
   final double cellWidth;
+  final double cellHeight;
 
-  const GridMetrics._(this.columns, this.cellWidth);
+  const GridMetrics._(this.columns, this.cellWidth, this.cellHeight);
 
   factory GridMetrics(double width) {
     final columns = max(1, (width / (maxCellWidth + gap)).ceil());
-    return GridMetrics._(columns, (width - gap * (columns - 1)) / columns);
+    final cellWidth = (width - gap * (columns - 1)) / columns;
+    return GridMetrics._(columns, cellWidth, cellWidth / aspectRatio);
   }
 
-  double get cellHeight => cellWidth / aspectRatio;
+  /// The same columns with shorter or taller cells.
+  GridMetrics withCellHeight(double cellHeight) => GridMetrics._(columns, cellWidth, cellHeight);
+
+  /// Height of [rows] rows, gaps between them included.
+  double rowsHeight(int rows) => rows * cellHeight + (rows - 1) * gap;
 
   /// Width of a cell spanning [span] columns, gaps between them included.
   double spanWidth(int span) => span * cellWidth + (span - 1) * gap;
 }
 
 /// One packed row. Cells get the cell size, except those [sizesItself]
-/// accepts, which pick their own height. Cells align at the bottom, so cards
-/// line up with the ones inside a taller neighbour that has a header on top.
+/// accepts, which pick their own size. Cells align at the bottom, so a
+/// panel shrinking back into a card ends level with its neighbours.
 class GridRowView<T> extends StatelessWidget {
   const GridRowView({
     super.key,
@@ -76,7 +82,7 @@ class GridRowView<T> extends StatelessWidget {
   // Takes the child's key, so a cell keeps its state when the cells before it change.
   Widget _sized(GridCell<T> cell, Widget child) => SizedBox(
     key: child.key,
-    width: metrics.spanWidth(cell.span),
+    width: sizesItself(cell.entry) ? null : metrics.spanWidth(cell.span),
     height: sizesItself(cell.entry) ? null : metrics.cellHeight,
     child: child,
   );
