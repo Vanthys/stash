@@ -111,6 +111,6 @@ run device="" mode="debug": _ensure-codegen
 run-server:
     cargo run -p stash-server
 
-# Regenerate Windows/Linux/Android app icons from app/assets/favicon.svg
+# Regenerate the app icon for every platform from app/tool/icons/generate.dart
 gen-icons:
-    cd app/tool/icons && npm ci && npm run generate
+    cd app && dart run tool/icons/generate.dart
