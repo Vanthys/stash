@@ -259,6 +259,35 @@ impl StashHandle {
         Ok(Some(view))
     }
 
+    /// Moves an item into a group, or out of its group with `None`. Last
+    /// write wins. `Ok(None)` if the item is gone.
+    pub async fn item_set_group(&self, id: Vec<u8>, group_id: Option<Vec<u8>>) -> Result<Option<ItemView>, ApiError> {
+        let item_id = to_item_id(id)?;
+        let group_id = group_id.map(to_group_id).transpose()?;
+        let mut engine = self.engine.lock().await;
+        let op = match engine.set_item_group(now_ms(), item_id, group_id) {
+            Ok(op) => op,
+            Err(EditError::NotFound) => return Ok(None),
+            Err(e) => return Err(err(e)),
+        };
+        let item = match &op {
+            ItemOp::Add(item) => item.clone(),
+            _ => unreachable!("set_item_group always produces ItemOp::Add"),
+        };
+        let synced = match sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(op)).await {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("stash-bridge: failed to broadcast item group change: {e}");
+                false
+            }
+        };
+        self.set_synced(item.item_id, synced);
+        let view = ItemView::from_item(&engine, &item, synced);
+        drop(engine);
+        self.emit(StashEvent::ItemUpsert(view.clone()));
+        Ok(Some(view))
+    }
+
     /// Names a group on every device, last write wins. An empty name clears it.
     pub async fn group_rename(&self, group_id: Vec<u8>, name: String) -> Result<(), ApiError> {
         let group_id = to_group_id(group_id)?;

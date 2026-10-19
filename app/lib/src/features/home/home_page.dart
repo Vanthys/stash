@@ -14,8 +14,10 @@ import '../../core/utils/item_ids.dart';
 import '../../rust_api.dart';
 import '../compose/compose.dart';
 import '../settings/settings_page.dart';
+import 'grid_layout.dart';
 import 'group_card.dart';
 import 'item_card.dart';
+import 'item_drag.dart';
 import 'item_search_bar.dart';
 
 class HomePage extends StatefulWidget {
@@ -88,7 +90,8 @@ class _HomePageState extends State<HomePage> {
                 if (removed)
                   _StatusBanner(
                     icon: Icons.person_off_outlined,
-                    text: 'This device was removed from the stash and no longer syncs. '
+                    text:
+                        'This device was removed from the stash and no longer syncs. '
                         'Reset it to start over or join again.',
                     actionLabel: 'Reset',
                     isError: true,
@@ -99,8 +102,9 @@ class _HomePageState extends State<HomePage> {
                     icon: Icons.cloud_off_outlined,
                     text: 'No relay configured — items stay on this device and nothing syncs.',
                     actionLabel: 'Set up relay',
-                    onAction: () => Navigator.of(context)
-                        .push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
+                    onAction: () =>
+                        Navigator.of(context)
+                            .push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
                   )
                 else if (syncError != null)
                   _StatusBanner(
@@ -108,8 +112,9 @@ class _HomePageState extends State<HomePage> {
                     text: 'Background sync is failing: $syncError',
                     actionLabel: 'Relay settings',
                     isError: true,
-                    onAction: () => Navigator.of(context)
-                        .push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
+                    onAction: () =>
+                        Navigator.of(context)
+                            .push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
                   ),
                 Expanded(
                   child: RefreshIndicator(
@@ -357,25 +362,57 @@ class _ItemGrid extends StatefulWidget {
 }
 
 class _ItemGridState extends State<_ItemGrid> {
-  static const _gridDelegate = SliverGridDelegateWithMaxCrossAxisExtent(
-    maxCrossAxisExtent: 220,
-    mainAxisSpacing: 12,
-    crossAxisSpacing: 12,
-    childAspectRatio: 0.85,
-  );
-
   /// Expanded groups, by group id key. Not persisted.
   final Set<String> _expanded = {};
+
+  /// The item being dragged, if any.
+  ItemView? _dragging;
+
+  void _startDrag(ItemView item) => setState(() => _dragging = item);
+
+  void _endDrag() => setState(() => _dragging = null);
+
+  /// A card that can be dragged, and dropped onto to group.
+  Widget _draggable(ItemView item, Widget card) => ItemDropTarget(
+    key: ValueKey(base64Encode(item.id)),
+    target: item,
+    child: DraggableItem(item: item, onDragStarted: () => _startDrag(item), onDragEnded: _endDrag, child: card),
+  );
 
   void _toggle(Uint8List groupId) {
     final key = idKey(groupId);
     setState(() => _expanded.contains(key) ? _expanded.remove(key) : _expanded.add(key));
   }
 
+  // Keyed by id: cards hold thumbnail state that must not move to another item on reorder.
+  Widget _cell(Object entry, int span, GridMetrics metrics) => switch (entry) {
+    final ItemView item => _draggable(item, ItemCard(item: item)),
+    final PendingItem pending => _PendingItemCard(key: ObjectKey(pending), label: pending.label),
+    _CollapsedGroup(:final members) => ItemDropTarget(
+      key: ValueKey('group:${idKey(members.first.groupId!)}'),
+      target: members.first,
+      child: GroupCard(members: members, onExpand: () => _toggle(members.first.groupId!)),
+    ),
+    _ExpandedGroup(:final members) => ItemDropTarget(
+      key: ValueKey('expanded:${idKey(members.first.groupId!)}'),
+      target: members.first,
+      child: ExpandedGroupPanel(
+        members: members,
+        onCollapse: () => _toggle(members.first.groupId!),
+        metrics: metrics,
+        span: span,
+        itemBuilder: (item) => _draggable(item, ItemCard(item: item)),
+      ),
+    ),
+    _ => throw StateError('unexpected grid entry'),
+  };
+
   @override
   Widget build(BuildContext context) {
     if (widget.stashEmpty) {
-      return const _EmptyState(child: Text('Nothing here yet. Tap + to add a note, link, or files.', textAlign: TextAlign.center));
+      return const _EmptyState(
+        child: Text('Nothing here yet. Tap + to add a note, link, or files.', textAlign: TextAlign.center),
+      );
     }
     final grid = _placePending(_collapseGroups(widget.groups, _expanded), widget.pending, widget.query);
     if (grid.isEmpty && widget.filtering) {
@@ -386,16 +423,13 @@ class _ItemGridState extends State<_ItemGrid> {
           children: [
             const Text('No matching items.', textAlign: TextAlign.center),
             const SizedBox(height: 8),
-            TextButton(
-              onPressed: () => service.setQuery(service.query.cleared()),
-              child: const Text('Clear filters'),
-            ),
+            TextButton(onPressed: () => service.setQuery(service.query.cleared()), child: const Text('Clear filters')),
           ],
         ),
       );
     }
     final headerStyle = Theme.of(context).textTheme.titleSmall;
-    return CustomScrollView(
+    final scroll = CustomScrollView(
       // So pull-to-refresh works with few items.
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
@@ -411,28 +445,38 @@ class _ItemGridState extends State<_ItemGrid> {
           SliverPadding(
             key: ValueKey('grid:${group.key}'),
             padding: const EdgeInsets.all(12),
-            sliver: SliverGrid.builder(
-              gridDelegate: _gridDelegate,
-              itemCount: group.entries.length,
-              // Keyed by id: cards hold thumbnail state that must not move to another item on reorder.
-              itemBuilder: (context, index) => switch (group.entries[index]) {
-                final ItemView item => ItemCard(key: ValueKey(base64Encode(item.id)), item: item),
-                final PendingItem pending => _PendingItemCard(key: ObjectKey(pending), label: pending.label),
-                _CollapsedGroup(:final members) => GroupCard(
-                  key: ValueKey('group:${idKey(members.first.groupId!)}'),
-                  members: members,
-                  onExpand: () => _toggle(members.first.groupId!),
-                ),
-                _GroupHeader(:final members) => GroupHeaderCard(
-                  key: ValueKey('group-header:${idKey(members.first.groupId!)}'),
-                  members: members,
-                  onCollapse: () => _toggle(members.first.groupId!),
-                ),
-                _ => throw StateError('unexpected grid entry'),
+            sliver: SliverLayoutBuilder(
+              builder: (context, constraints) {
+                final metrics = GridMetrics(constraints.crossAxisExtent);
+                // An expanded group spans as many columns as it has items, up to a full row.
+                final rows = packRows(
+                  group.entries,
+                  metrics.columns,
+                  (entry) => switch (entry) {
+                    _ExpandedGroup(:final members) => members.length,
+                    _ => 1,
+                  },
+                );
+                return SliverList.separated(
+                  itemCount: rows.length,
+                  separatorBuilder: (context, _) => const SizedBox(height: GridMetrics.gap),
+                  itemBuilder: (context, index) => GridRowView(
+                    cells: rows[index],
+                    metrics: metrics,
+                    sizesItself: (entry) => entry is _ExpandedGroup,
+                    cellBuilder: (entry, span) => _cell(entry, span, metrics),
+                  ),
+                );
               },
             ),
           ),
         ],
+      ],
+    );
+    return Stack(
+      children: [
+        scroll,
+        if (_dragging?.groupId != null) const Positioned(left: 0, right: 0, bottom: 0, child: UngroupDropZone()),
       ],
     );
   }
@@ -452,7 +496,7 @@ class _GridGroup {
         sum +
         switch (entry) {
           _CollapsedGroup(:final members) => members.length,
-          _GroupHeader() => 0,
+          _ExpandedGroup(:final members) => members.length,
           _ => 1,
         },
   );
@@ -466,15 +510,16 @@ class _CollapsedGroup {
   final List<ItemView> members;
 }
 
-/// Leads the items of an expanded group.
-class _GroupHeader {
-  _GroupHeader(this.members);
+/// Several items of one group, expanded into a panel.
+class _ExpandedGroup {
+  _ExpandedGroup(this.members);
 
+  /// Oldest first.
   final List<ItemView> members;
 }
 
 /// Within each section, the items of a group collapse into one card where
-/// the first of them would be. Expanded groups get a header card, then their
+/// the first of them would be. Expanded groups become a panel with their
 /// items oldest first. A lone member shows as a plain item.
 List<_GridGroup> _collapseGroups(List<ItemGroup> groups, Set<String> expanded) {
   return [
@@ -497,9 +542,7 @@ List<_GridGroup> _collapseGroups(List<ItemGroup> groups, Set<String> expanded) {
             entries.add(item);
           } else if (placed.add(key)) {
             if (expanded.contains(key)) {
-              entries
-                ..add(_GroupHeader(members))
-                ..addAll(members);
+              entries.add(_ExpandedGroup(members));
             } else {
               entries.add(_CollapsedGroup(members));
             }

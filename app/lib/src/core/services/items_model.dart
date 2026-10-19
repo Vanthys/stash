@@ -220,6 +220,16 @@ class ItemsModel extends ChangeNotifier {
     return view != null;
   }
 
+  /// Last write wins, on every device. Null takes the item out of its group.
+  Future<void> setItemGroup(Uint8List id, Uint8List? groupId) => _session.handle.itemSetGroup(id: id, groupId: groupId);
+
+  /// Puts [dragged] in [target]'s group, starting a new one if the target is alone.
+  Future<void> groupWith(ItemView dragged, ItemView target) async {
+    final groupId = target.groupId ?? await newGroupId();
+    if (target.groupId == null) await setItemGroup(target.id, groupId);
+    await setItemGroup(dragged.id, groupId);
+  }
+
   Future<void> removeItem(Uint8List id) => _session.handle.itemRemove(id: id);
 
   /// Last write wins, on every device. An empty name falls back to the first item.

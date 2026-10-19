@@ -177,7 +177,6 @@ class ItemCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () => openItem(context, item),
-        onLongPress: () => confirmRemoveItem(context, item.id),
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Column(

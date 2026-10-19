@@ -573,6 +573,24 @@ impl Engine {
         Ok(op)
     }
 
+    /// Moves an item into a group, or out of any with `None`. Like an edit, a re-`Add` with a newer timestamp.
+    pub fn set_item_group(
+        &mut self,
+        now_ms: u64,
+        item_id: ItemId,
+        group_id: Option<GroupId>,
+    ) -> Result<ItemOp, EditError> {
+        let current = self.items.get(&item_id).ok_or(EditError::NotFound)?.clone();
+        let ts = self.clock.next(now_ms);
+        let op = ItemOp::Add(StashItem {
+            modified_at: ts,
+            group_id,
+            ..current
+        });
+        self.apply_item_op(&op);
+        Ok(op)
+    }
+
     pub fn remove_item(&mut self, now_ms: u64, item_id: ItemId) -> ItemOp {
         let tombstone_at = self.clock.next(now_ms);
         let op = ItemOp::Remove { item_id, tombstone_at };

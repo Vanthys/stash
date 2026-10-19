@@ -480,6 +480,33 @@ fn search(engine: &Engine, text: &str) -> Vec<String> {
 }
 
 #[test]
+fn moving_an_item_between_groups_syncs_and_loses_to_newer_edits() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let group = [7u8; 16];
+    let op = a.add_item(now(), "photo", Vec::new(), None).unwrap();
+    let id = item_id_of(&op);
+
+    let into = a.set_item_group(now() + 1, id, Some(group)).unwrap();
+    assert_eq!(a.get_item(&id).unwrap().group_id, Some(group));
+    assert_eq!(a.get_item(&id).unwrap().text, "photo");
+
+    let out = a.set_item_group(now() + 2, id, None).unwrap();
+    assert_eq!(a.get_item(&id).unwrap().group_id, None);
+
+    // Replaying the older move on another replica must not win.
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    b.apply_remote_item_op(now(), op);
+    b.apply_remote_item_op(now() + 3, out);
+    b.apply_remote_item_op(now() + 4, into);
+    assert_eq!(b.get_item(&id).unwrap().group_id, None);
+
+    assert!(matches!(
+        a.set_item_group(now() + 5, new_item_id(), Some(group)),
+        Err(EditError::NotFound)
+    ));
+}
+
+#[test]
 fn search_follows_local_and_remote_item_ops() {
     let mut a = Engine::new_genesis(DeviceIdentity::generate());
     let op = a.add_item(now(), "rust sync notes", Vec::new(), None).unwrap();

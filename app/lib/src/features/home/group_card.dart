@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../core/services/stash_service.dart';
 import '../../rust_api.dart';
 import 'attachment_thumbnail.dart';
+import 'grid_layout.dart';
 
 /// A group's name if it has one, else taken from its first item: the first
 /// line of its text, or its first attachment's name.
@@ -56,9 +57,7 @@ class GroupCard extends StatelessWidget {
                       children: [
                         Icon(Icons.layers_outlined, size: 14, color: scheme.onSurfaceVariant),
                         const SizedBox(width: 4),
-                        Expanded(
-                          child: Text('${members.length} items', style: Theme.of(context).textTheme.bodySmall),
-                        ),
+                        Expanded(child: Text('${members.length} items', style: Theme.of(context).textTheme.bodySmall)),
                         _GroupMenu(members: members),
                       ],
                     ),
@@ -73,51 +72,90 @@ class GroupCard extends StatelessWidget {
   }
 }
 
-/// Leads an expanded group's items, and collapses it again.
-class GroupHeaderCard extends StatelessWidget {
+/// An expanded group: a tinted panel with a title bar around its items, so
+/// where it starts and ends is clear. Tapping the bar collapses it.
+///
+/// Its items sit on the outer grid's columns: the panel spans [span] of
+/// them, and its tint bleeds into the gutters around it.
+class ExpandedGroupPanel extends StatelessWidget {
   final List<ItemView> members;
   final VoidCallback onCollapse;
+  final GridMetrics metrics;
+  final int span;
+  final Widget Function(ItemView item) itemBuilder;
 
-  const GroupHeaderCard({super.key, required this.members, required this.onCollapse});
+  const ExpandedGroupPanel({
+    super.key,
+    required this.members,
+    required this.onCollapse,
+    required this.metrics,
+    required this.span,
+    required this.itemBuilder,
+  });
+
+  static const _bleed = GridMetrics.gap / 2;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Card(
-      color: scheme.secondaryContainer,
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onCollapse,
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(Icons.layers_outlined, size: 28, color: scheme.onSecondaryContainer),
-              const SizedBox(height: 8),
-              Expanded(
-                child: Text(
-                  groupTitle(members),
-                  maxLines: 4,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: scheme.onSecondaryContainer),
-                ),
-              ),
-              Row(
-                children: [
-                  Icon(Icons.unfold_less, size: 14, color: scheme.onSecondaryContainer),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
-                      'Collapse ${members.length} items',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSecondaryContainer),
-                    ),
-                  ),
-                  _GroupMenu(members: members),
-                ],
-              ),
-            ],
+    final onColor = scheme.onSecondaryContainer;
+    final rows = packRows(members, span, (_) => 1);
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned(
+          left: -_bleed,
+          right: -_bleed,
+          top: -_bleed,
+          bottom: -_bleed,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: scheme.secondaryContainer.withValues(alpha: 0.45),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: scheme.secondaryContainer, width: 2),
+            ),
           ),
+        ),
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _header(context, onColor),
+            for (final (index, row) in rows.indexed) ...[
+              if (index > 0) const SizedBox(height: GridMetrics.gap),
+              GridRowView(cells: row, metrics: metrics, cellBuilder: (item, _) => itemBuilder(item)),
+            ],
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _header(BuildContext context, Color onColor) {
+    return InkWell(
+      onTap: onCollapse,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(6, 0, 0, 6),
+        child: Row(
+          children: [
+            Icon(Icons.layers_outlined, size: 20, color: onColor),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '${groupTitle(members)} · ${members.length}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(color: onColor),
+              ),
+            ),
+            _GroupMenu(members: members),
+            IconButton(
+              icon: Icon(Icons.unfold_less, color: onColor),
+              tooltip: 'Collapse',
+              onPressed: onCollapse,
+            ),
+          ],
         ),
       ),
     );
