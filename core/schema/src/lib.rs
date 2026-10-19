@@ -5,6 +5,12 @@
 use serde::{Deserialize, Serialize};
 use serde_big_array::BigArray;
 
+/// Bumped on every breaking change to what devices send each other. Devices
+/// only sync with equal versions. The relay carries these messages as opaque
+/// bytes, so its own API is versioned separately. `golden_tests` fails when
+/// an encoding changes, as a reminder.
+pub const PROTOCOL_VERSION: u32 = 2;
+
 pub type DeviceId = [u8; 32];
 
 /// HMAC-derived blind mailbox address. The relay never learns the device id behind it.
@@ -55,9 +61,9 @@ pub mod wire {
                 item_id: [1u8; 16],
                 created_at: 100,
                 modified_at: 100,
-                content_type: "text/plain".to_string(),
-                inline_payload: b"hello".to_vec(),
-                attachment: None,
+                text: "hello".to_string(),
+                attachments: Vec::new(),
+                group_id: None,
             };
             let op = ItemOp::Add(item);
             let bytes = encode(&op).unwrap();
@@ -157,26 +163,43 @@ pub type ItemId = [u8; 16];
 /// Compared as a plain integer. See `stash_crdt::hlc`.
 pub type HlcTimestamp = u64;
 
+/// Text longer than this is stored as an attachment instead.
+pub const MAX_INLINE_TEXT: usize = 64 * 1024;
+
+/// Shared by items shown and handled together. See `StashItem::group_id`.
+pub type GroupId = [u8; 16];
+
+/// BLAKE3 of an attachment's ciphertext.
+pub type BlobId = [u8; 32];
+
+/// Optional text plus any number of attachments, like an email. The kind
+/// (note, link, files) is derived, see `stash_search::classify`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StashItem {
     pub item_id: ItemId,
     pub created_at: HlcTimestamp,
     pub modified_at: HlcTimestamp,
-    pub content_type: String,
-    /// Items up to 64 KB. Empty when `attachment` is set.
-    pub inline_payload: Vec<u8>,
-    /// Set for payloads over 64 KB.
-    pub attachment: Option<AttachmentRef>,
+    /// At most `MAX_INLINE_TEXT` bytes. The only field an edit changes.
+    pub text: String,
+    /// Fixed once the item is sent.
+    pub attachments: Vec<Attachment>,
+    /// Items with the same id form one group. There is no group record.
+    pub group_id: Option<GroupId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttachmentRef {
-    /// BLAKE3 of the ciphertext, so the relay can't match identical plaintexts.
-    pub blob_id: [u8; 32],
+pub struct Attachment {
+    /// The original file name.
+    pub name: String,
+    pub mime_type: String,
+    /// Plaintext size.
     pub size_bytes: u64,
+    /// Content address of the ciphertext, so the relay can't match identical plaintexts.
+    pub blob_id: BlobId,
     /// Travels only inside the encrypted item log.
     pub blob_key: [u8; 32],
-    pub mime_type: String,
+    /// ThumbHash of an image or video, shown until the real thumbnail exists.
+    pub preview: Option<Vec<u8>>,
 }
 
 /// Item log mutation. `Add` with an existing `item_id` and newer `modified_at` is an edit.
@@ -187,6 +210,12 @@ pub enum ItemOp {
     Remove {
         item_id: ItemId,
         tombstone_at: HlcTimestamp,
+    },
+    /// Names a group, last write wins. An empty name clears it. Needs no member to exist.
+    NameGroup {
+        group_id: GroupId,
+        name: String,
+        named_at: HlcTimestamp,
     },
 }
 
@@ -290,6 +319,9 @@ pub struct EpochCatchupResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairResponse {
     pub sender_join: MembershipOp,
+    /// The sender's membership history, so the new device knows every member,
+    /// not just the sender. Each op carries its own signature.
+    pub members: Vec<MembershipOp>,
     pub epoch: u64,
     pub wrap: EpochWrap,
     #[serde(with = "BigArray")]
@@ -297,13 +329,15 @@ pub struct PairResponse {
 }
 
 impl PairResponse {
-    /// `sender_join` is length-prefixed via its wire encoding so the encoding is unambiguous.
+    /// `sender_join` and `members` are length-prefixed via their wire encoding so the encoding is unambiguous.
     pub fn signing_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(b"stash-pair-response");
-        let sender_join_bytes = wire::encode(&self.sender_join).unwrap_or_default();
-        buf.extend_from_slice(&(sender_join_bytes.len() as u32).to_be_bytes());
-        buf.extend_from_slice(&sender_join_bytes);
+        for encoded in [wire::encode(&self.sender_join), wire::encode(&self.members)] {
+            let bytes = encoded.unwrap_or_default();
+            buf.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+            buf.extend_from_slice(&bytes);
+        }
         buf.extend_from_slice(&self.epoch.to_be_bytes());
         buf.extend_from_slice(&self.wrap.recipient);
         buf.extend_from_slice(&self.wrap.nonce);
@@ -432,6 +466,11 @@ mod signed_type_wire_tests {
                 },
                 signature: [4u8; 64],
             },
+            members: vec![MembershipOp::Leave {
+                device_id: [8u8; 32],
+                removed_by: [1u8; 32],
+                signature: [9u8; 64],
+            }],
             epoch: 1,
             wrap: EpochWrap {
                 recipient: [5u8; 32],
@@ -456,5 +495,105 @@ mod signed_type_wire_tests {
         };
         let bytes = wire::encode(&envelope).unwrap();
         assert_eq!(wire::decode::<ControlEnvelope>(&bytes).unwrap(), envelope);
+    }
+}
+
+/// Pins the wire encoding of the messages devices exchange. If one of these
+/// fails, the change breaks compatibility: bump `PROTOCOL_VERSION`, then
+/// update the expected bytes.
+#[cfg(test)]
+mod golden_tests {
+    use super::*;
+
+    fn golden(value: &impl Serialize, expected_hex: &str) {
+        let actual = hex::encode(&wire::encode(value).unwrap());
+        assert_eq!(
+            actual, expected_hex,
+            "wire encoding changed: bump PROTOCOL_VERSION (now {PROTOCOL_VERSION}) and update this test"
+        );
+    }
+
+    #[test]
+    fn protocol_version() {
+        assert_eq!(
+            PROTOCOL_VERSION, 2,
+            "update the golden bytes below together with the version"
+        );
+    }
+
+    #[test]
+    fn item_entry() {
+        let entry = LogEntry::Item(ItemOp::Add(StashItem {
+            item_id: [1u8; 16],
+            created_at: 2,
+            modified_at: 3,
+            text: "hi".to_string(),
+            attachments: vec![Attachment {
+                name: "a.png".to_string(),
+                mime_type: "image/png".to_string(),
+                size_bytes: 4,
+                blob_id: [5u8; 32],
+                blob_key: [6u8; 32],
+                preview: Some(vec![7u8]),
+            }],
+            group_id: Some([8u8; 16]),
+        }));
+        golden(
+            &entry,
+            "00000101010101010101010101010101010102030268690105612e706e6709696d6167652f706e6704050505050505050505050505050505050505050505050505050505050505050506060606060606060606060606060606060606060606060606060606060606060101070108080808080808080808080808080808",
+        );
+    }
+
+    #[test]
+    fn pair_response() {
+        let join = MembershipOp::Join {
+            device: DevicePublicIdentity {
+                device_id: [1u8; 32],
+                ed25519_public: [2u8; 32],
+                x25519_public: [3u8; 32],
+            },
+            signature: [4u8; 64],
+        };
+        let response = PairResponse {
+            sender_join: join.clone(),
+            members: vec![join],
+            epoch: 5,
+            wrap: EpochWrap {
+                recipient: [6u8; 32],
+                nonce: [7u8; 12],
+                ciphertext: vec![8u8],
+            },
+            signature: [9u8; 64],
+        };
+        golden(
+            &response,
+            "0001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030304040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404010001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030304040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404050606060606060606060606060606060606060606060606060606060606060606070707070707070707070707010809090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909",
+        );
+    }
+
+    #[test]
+    fn group_name_entry() {
+        let entry = LogEntry::Item(ItemOp::NameGroup {
+            group_id: [1u8; 16],
+            name: "trip".to_string(),
+            named_at: 3,
+        });
+        golden(&entry, "000201010101010101010101010101010101047472697003");
+    }
+
+    #[test]
+    fn wire_envelope() {
+        let envelope = WireEnvelope {
+            mailbox_token: [1u8; 32],
+            epoch: 2,
+            sender_id: [3u8; 32],
+            nonce: [4u8; 12],
+            ciphertext: vec![5u8],
+            signature: [6u8; 64],
+        };
+        golden(
+            &envelope,
+            "0101010101010101010101010101010101010101010101010101010101010101020303030303030303030303030303030303030303030303030303030303030303040404040404040404040404010506060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606",
+        );
     }
 }

@@ -7,11 +7,13 @@ use std::ops::Bound;
 use stash_schema::{HlcTimestamp, ItemId, StashItem};
 
 use crate::query::{DateBucket, Group, GroupBy, GroupKey, Query, SortOrder};
-use crate::{ItemKind, classify, tokenize};
+use crate::{ItemKind, classify, kinds, tokenize};
 
 #[derive(Debug, Clone)]
 struct Doc {
     kind: ItemKind,
+    /// What a kind filter matches, see `kinds`.
+    kinds: Vec<ItemKind>,
     created_at: HlcTimestamp,
     modified_at: HlcTimestamp,
     created_ms: u64,
@@ -32,17 +34,20 @@ impl SearchIndex {
         Self::default()
     }
 
-    pub fn rebuild<'a>(&mut self, items: impl IntoIterator<Item = &'a StashItem>) {
+    /// Each item with its group's name, if it has one.
+    pub fn rebuild<'a>(&mut self, items: impl IntoIterator<Item = (&'a StashItem, Option<&'a str>)>) {
         self.postings.clear();
         self.docs.clear();
-        for item in items {
-            self.upsert(item);
+        for (item, group_name) in items {
+            self.upsert(item, group_name);
         }
     }
 
-    pub fn upsert(&mut self, item: &StashItem) {
+    /// `group_name` makes the item match its group's name. Call again for
+    /// every member when a group is renamed.
+    pub fn upsert(&mut self, item: &StashItem, group_name: Option<&str>) {
         self.remove(&item.item_id);
-        let mut terms = tokenize(&indexed_text(item));
+        let mut terms = tokenize(&indexed_text(item, group_name));
         terms.sort_unstable();
         terms.dedup();
         for term in &terms {
@@ -52,6 +57,7 @@ impl SearchIndex {
             item.item_id,
             Doc {
                 kind: classify(item),
+                kinds: kinds(item),
                 created_at: item.created_at,
                 modified_at: item.modified_at,
                 created_ms: physical_ms(item.created_at),
@@ -97,7 +103,7 @@ impl SearchIndex {
                 Some(scores) => scores.get(id).map(|&score| (*id, doc, score)),
             })
             .filter(|(id, doc, _)| {
-                (query.kinds.is_empty() || query.kinds.contains(&doc.kind))
+                (query.kinds.is_empty() || query.kinds.iter().any(|kind| doc.kinds.contains(kind)))
                     && query.created_after_ms.is_none_or(|after| doc.created_ms >= after)
                     && query.created_before_ms.is_none_or(|before| doc.created_ms < before)
                     && query.only.as_ref().is_none_or(|only| only.contains(id))
@@ -195,13 +201,21 @@ fn bucket<const N: usize>(
     groups
 }
 
+/// The text, each attachment's name and MIME type, and the group's name.
 /// Attachment contents aren't indexed; the blob may not be on this device yet.
-fn indexed_text(item: &StashItem) -> String {
-    match &item.attachment {
-        Some(attachment) => format!("{} {}", item.content_type, attachment.mime_type),
-        None if item.content_type.starts_with("text/") => String::from_utf8_lossy(&item.inline_payload).into_owned(),
-        None => String::new(),
+fn indexed_text(item: &StashItem, group_name: Option<&str>) -> String {
+    let mut text = item.text.clone();
+    if let Some(name) = group_name {
+        text.push(' ');
+        text.push_str(name);
     }
+    for attachment in &item.attachments {
+        text.push(' ');
+        text.push_str(&attachment.name);
+        text.push(' ');
+        text.push_str(&attachment.mime_type);
+    }
+    text
 }
 
 fn physical_ms(hlc: HlcTimestamp) -> u64 {
@@ -212,7 +226,7 @@ fn physical_ms(hlc: HlcTimestamp) -> u64 {
 mod tests {
     use super::*;
     use stash_crdt::hlc::pack;
-    use stash_schema::AttachmentRef;
+    use stash_schema::Attachment;
 
     const DAY: u64 = 24 * 60 * 60 * 1000;
     // 2026-10-10T12:00:00Z
@@ -223,36 +237,37 @@ mod tests {
             item_id: [id; 16],
             created_at: pack(created_ms, 0, 0),
             modified_at: pack(created_ms, 0, 0),
-            content_type: "text/plain".into(),
-            inline_payload: text.as_bytes().to_vec(),
-            attachment: None,
+            text: text.into(),
+            attachments: Vec::new(),
+            group_id: None,
         }
     }
 
     fn link(id: u8, created_ms: u64, url: &str) -> StashItem {
-        StashItem {
-            content_type: "text/uri-list".into(),
-            ..note(id, created_ms, url)
+        note(id, created_ms, url)
+    }
+
+    fn attachment(name: &str, mime: &str) -> Attachment {
+        Attachment {
+            name: name.into(),
+            mime_type: mime.into(),
+            size_bytes: 0,
+            blob_id: [0; 32],
+            blob_key: [0; 32],
+            preview: None,
         }
     }
 
     fn file(id: u8, created_ms: u64, name: &str, mime: &str) -> StashItem {
         StashItem {
-            content_type: name.into(),
-            inline_payload: Vec::new(),
-            attachment: Some(AttachmentRef {
-                blob_id: [0; 32],
-                size_bytes: 0,
-                blob_key: [0; 32],
-                mime_type: mime.into(),
-            }),
+            attachments: vec![attachment(name, mime)],
             ..note(id, created_ms, "")
         }
     }
 
     fn index(items: &[StashItem]) -> SearchIndex {
         let mut index = SearchIndex::new();
-        index.rebuild(items);
+        index.rebuild(items.iter().map(|item| (item, None)));
         index
     }
 
@@ -294,6 +309,49 @@ mod tests {
         assert_eq!(ids(&index.query(&query("report"))), [4]);
         assert_eq!(ids(&index.query(&query("png"))), [5]);
         assert_eq!(ids(&index.query(&query("nothing"))), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn matches_the_text_and_every_attachment_name() {
+        let item = StashItem {
+            attachments: vec![
+                attachment("chapter one.pdf", "application/pdf"),
+                attachment("worksheet.docx", "application/octet-stream"),
+            ],
+            ..note(1, NOW, "Homework for Monday")
+        };
+        let index = index(&[item, note(2, NOW, "unrelated")]);
+        for text in ["homework", "chapter", "worksheet", "docx"] {
+            assert_eq!(ids(&index.query(&query(text))), [1], "searching {text:?}");
+        }
+    }
+
+    #[test]
+    fn matches_the_group_name() {
+        let photo = StashItem {
+            group_id: Some([9; 16]),
+            ..file(1, NOW, "IMG_0001.jpg", "image/jpeg")
+        };
+        let mut index = SearchIndex::new();
+        index.rebuild([(&photo, Some("Japan trip")), (&note(2, NOW, "unrelated"), None)]);
+        assert_eq!(ids(&index.query(&query("japan"))), [1]);
+
+        index.upsert(&photo, None);
+        assert!(ids(&index.query(&query("japan"))).is_empty());
+    }
+
+    #[test]
+    fn kind_filter_matches_any_attachment() {
+        let mixed = StashItem {
+            attachments: vec![attachment("a.png", "image/png"), attachment("b.zip", "application/zip")],
+            ..note(1, NOW, "")
+        };
+        let index = index(&[mixed, note(2, NOW, "text")]);
+        let q = Query {
+            kinds: vec![ItemKind::Image],
+            ..query("")
+        };
+        assert_eq!(ids(&index.query(&q)), [1]);
     }
 
     #[test]
@@ -340,7 +398,7 @@ mod tests {
         );
         let mut edited = note(1, NOW - 3 * DAY, "Meeting notes");
         edited.modified_at = pack(NOW + 1000, 0, 0);
-        index.upsert(&edited);
+        index.upsert(&edited, None);
         assert_eq!(
             ids(&index.query(&Query {
                 sort: SortOrder::ModifiedDesc,
@@ -390,7 +448,7 @@ mod tests {
     #[test]
     fn upsert_replaces_old_terms_and_remove_purges() {
         let mut index = sample();
-        index.upsert(&note(1, NOW - 3 * DAY, "completely different"));
+        index.upsert(&note(1, NOW - 3 * DAY, "completely different"), None);
         assert!(ids(&index.query(&query("meeting"))).is_empty());
         assert_eq!(ids(&index.query(&query("different"))), [1]);
 
@@ -404,9 +462,9 @@ mod tests {
     #[test]
     fn incremental_updates_match_a_rebuild() {
         let mut incremental = SearchIndex::new();
-        incremental.upsert(&note(1, NOW, "first draft"));
-        incremental.upsert(&note(2, NOW, "second"));
-        incremental.upsert(&note(1, NOW, "final version"));
+        incremental.upsert(&note(1, NOW, "first draft"), None);
+        incremental.upsert(&note(2, NOW, "second"), None);
+        incremental.upsert(&note(1, NOW, "final version"), None);
         incremental.remove(&[2; 16]);
 
         let rebuilt = index(&[note(1, NOW, "final version")]);

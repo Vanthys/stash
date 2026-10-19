@@ -21,6 +21,7 @@ stash-crdt = { version = "0.1.0", path = "../core/crdt" }
 stash-search = { version = "0.1.0", path = "../core/search" }
 stash-storage = { version = "0.1.0", path = "../core/storage" }
 webp = { version = "0.3.1", default-features = false }
+thumbhash = "0.1.0"
 
 [dev-dependencies]
 axum = "0.7"

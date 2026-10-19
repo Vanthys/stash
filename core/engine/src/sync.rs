@@ -111,6 +111,27 @@ pub async fn broadcast_epoch_rotate(
     Ok(())
 }
 
+/// Tells a removed device about its removal, on its control token: the
+/// regular broadcasts skip it, since it's no longer a member. Applying the
+/// leave persists the removal on that device.
+pub async fn notify_removed(
+    engine: &Engine,
+    client: &MailboxClient,
+    removed: DeviceId,
+    leave: &stash_schema::MembershipOp,
+    rotate: &stash_schema::EpochRotate,
+) -> Result<(), SyncError> {
+    for entry in [
+        LogEntry::Membership(leave.clone()),
+        LogEntry::EpochRotate(rotate.clone()),
+    ] {
+        let envelope = engine.seal_for_control(removed, &entry)?;
+        let bytes = wire::encode(&envelope).expect("a freshly sealed ControlEnvelope always encodes");
+        client.push(&envelope.control_token, bytes).await?;
+    }
+    Ok(())
+}
+
 /// Recovery path for a stale or epoch-less device. Needs no current epoch.
 pub async fn pull_and_apply_control(
     engine: &mut Engine,

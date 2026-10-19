@@ -1,0 +1,236 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:pdfrx/pdfrx.dart';
+import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:video_player/video_player.dart';
+
+import '../../core/services/stash_service.dart';
+import '../../core/utils/describe_error.dart';
+import '../../core/utils/format_bytes.dart';
+import '../../rust_api.dart';
+
+/// Mobile has no user-visible filesystem to save into; the share sheet is the save action there.
+bool get _useShareSheet => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
+/// Saves an attachment: the share sheet on mobile, a save dialog elsewhere.
+Future<void> saveAttachment(BuildContext context, Uint8List itemId, AttachmentView attachment) async {
+  final model = context.read<ItemsModel>();
+  final messenger = ScaffoldMessenger.of(context);
+  void unavailable() => messenger.showSnackBar(const SnackBar(content: Text('Attachment unavailable')));
+  try {
+    if (_useShareSheet) {
+      final path = await model.attachmentTempFilePath(itemId, attachment);
+      if (path == null) return unavailable();
+      try {
+        await SharePlus.instance.share(ShareParams(files: [XFile(path)], fileNameOverrides: [attachment.name]));
+      } finally {
+        model.releaseAttachmentTempFile(path);
+      }
+      return;
+    }
+    final bytes = await model.attachmentBytes(itemId, attachment);
+    if (bytes == null) return unavailable();
+    final saved = await FilePicker.saveFile(fileName: attachment.name, bytes: bytes);
+    if (saved != null) {
+      final path = saved.toFilePath();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Saved to $path', overflow: TextOverflow.ellipsis),
+          duration: const Duration(seconds: 6),
+          action: SnackBarAction(label: 'Copy path', onPressed: () => Clipboard.setData(ClipboardData(text: path))),
+        ),
+      );
+    }
+  } on ApiError catch (e) {
+    messenger.showSnackBar(SnackBar(content: Text(e.message)));
+  }
+}
+
+/// One attachment, full screen.
+class AttachmentViewerPage extends StatefulWidget {
+  final Uint8List itemId;
+  final AttachmentView attachment;
+
+  const AttachmentViewerPage({super.key, required this.itemId, required this.attachment});
+
+  @override
+  State<AttachmentViewerPage> createState() => _AttachmentViewerPageState();
+}
+
+class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
+  late final ItemsModel _model = context.read<ItemsModel>();
+  AttachmentView get _attachment => widget.attachment;
+
+  Future<Uint8List?>? _imageBytes;
+  Future<String?>? _filePath;
+  VideoPlayerController? _videoController;
+
+  @override
+  void initState() {
+    super.initState();
+    switch (_attachment.kind) {
+      case ItemKind.image:
+        _imageBytes = _model.attachmentBytes(widget.itemId, _attachment);
+      case ItemKind.video:
+        _filePath = _model.attachmentTempFilePath(widget.itemId, _attachment).then((path) async {
+          if (path == null || !mounted) return path;
+          final controller = VideoPlayerController.file(File(path));
+          await controller.initialize();
+          if (!mounted) {
+            unawaited(controller.dispose());
+            return path;
+          }
+          setState(() => _videoController = controller);
+          return path;
+        });
+      case ItemKind.pdf:
+        _filePath = _model.attachmentTempFilePath(widget.itemId, _attachment);
+      case ItemKind.file:
+      case ItemKind.text:
+      case ItemKind.link:
+        break;
+    }
+  }
+
+  @override
+  void dispose() {
+    // The player must let go of the file first, or Windows can't delete it.
+    final closed = _videoController?.dispose() ?? Future<void>.value();
+    _filePath?.then((path) async {
+      await closed;
+      if (path != null) _model.releaseAttachmentTempFile(path);
+    }, onError: (_) {});
+    super.dispose();
+  }
+
+  String _errorMessage(Object? error) => error == null ? 'Unavailable' : 'Unavailable: ${describeError(error)}';
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(_attachment.name, overflow: TextOverflow.ellipsis),
+            Text(formatBytes(_attachment.sizeBytes.toInt()), style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Save',
+            icon: const Icon(Icons.ios_share),
+            onPressed: () => saveAttachment(context, widget.itemId, _attachment),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          ValueListenableBuilder(
+            valueListenable: _model.transferProgress(widget.itemId),
+            builder: (context, progress, _) => progress == null
+                ? const SizedBox.shrink()
+                : LinearProgressIndicator(minHeight: 3, value: progress.fraction),
+          ),
+          Expanded(child: _body(context)),
+        ],
+      ),
+    );
+  }
+
+  Widget _body(BuildContext context) {
+    switch (_attachment.kind) {
+      case ItemKind.image:
+        return FutureBuilder<Uint8List?>(
+          future: _imageBytes,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snapshot.hasError) return Center(child: Text(_errorMessage(snapshot.error)));
+            final bytes = snapshot.data;
+            if (bytes == null) return const Center(child: Text('Image unavailable'));
+            return InteractiveViewer(child: Center(child: Image.memory(bytes)));
+          },
+        );
+      case ItemKind.video:
+        return FutureBuilder<String?>(
+          future: _filePath,
+          builder: (context, snapshot) {
+            final controller = _videoController;
+            if (controller == null || !controller.value.isInitialized) {
+              if (snapshot.connectionState == ConnectionState.done) {
+                if (snapshot.hasError) return Center(child: Text(_errorMessage(snapshot.error)));
+                if (snapshot.data == null) return const Center(child: Text('Video unavailable'));
+              }
+              return const Center(child: CircularProgressIndicator());
+            }
+            return Center(
+              child: AspectRatio(
+                aspectRatio: controller.value.aspectRatio,
+                child: GestureDetector(
+                  onTap: () => setState(() {
+                    controller.value.isPlaying ? controller.pause() : controller.play();
+                  }),
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      VideoPlayer(controller),
+                      if (!controller.value.isPlaying) const Icon(Icons.play_circle, size: 64, color: Colors.white70),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      case ItemKind.pdf:
+        return FutureBuilder<String?>(
+          future: _filePath,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snapshot.hasError) return Center(child: Text(_errorMessage(snapshot.error)));
+            final path = snapshot.data;
+            if (path == null) return const Center(child: Text('PDF unavailable'));
+            return PdfViewer.file(
+              path,
+              params: PdfViewerParams(
+                errorBannerBuilder: (context, error, stackTrace, documentRef) =>
+                    Center(child: Text("Couldn't open this PDF: ${describeError(error)}")),
+              ),
+            );
+          },
+        );
+      case ItemKind.file:
+      case ItemKind.text:
+      case ItemKind.link:
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.insert_drive_file, size: 64),
+                const SizedBox(height: 16),
+                Text(_attachment.name, textAlign: TextAlign.center),
+                const SizedBox(height: 24),
+                FilledButton.icon(
+                  onPressed: () => saveAttachment(context, widget.itemId, _attachment),
+                  icon: const Icon(Icons.ios_share),
+                  label: const Text('Save'),
+                ),
+              ],
+            ),
+          ),
+        );
+    }
+  }
+}

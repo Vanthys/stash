@@ -1,0 +1,59 @@
+import 'dart:math';
+import 'dart:ui' as ui;
+
+import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
+import 'package:flutter/foundation.dart';
+
+import '../../rust_api.dart';
+
+/// ThumbHash only keeps this much detail.
+const _maxSide = 100;
+
+/// A ThumbHash for an image or video file, stored with the attachment so
+/// peers can show a blurred preview before the file arrives. Null for other
+/// files or when decoding fails. Videos need a `path`.
+Future<Uint8List?> computePreview({required String mimeType, required Uint8List bytes, String? path}) async {
+  try {
+    if (mimeType.startsWith('image/')) return await _hashEncoded(bytes);
+    if (mimeType.startsWith('video/') && path != null && !kIsWeb) {
+      final frame = await FcNativeVideoThumbnail().saveThumbnailToBytes(
+        srcFile: path,
+        width: _maxSide,
+        height: _maxSide,
+        quality: 80,
+      );
+      if (frame != null) return await _hashEncoded(frame);
+    }
+  } catch (e) {
+    debugPrint('computePreview: $e');
+  }
+  return null;
+}
+
+/// Decodes straight to at most 100px, without a full-size frame.
+Future<Uint8List> _hashEncoded(Uint8List bytes) async {
+  final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+  final descriptor = await ui.ImageDescriptor.encoded(buffer);
+  final scale = min(1.0, _maxSide / max(descriptor.width, descriptor.height));
+  final codec = await descriptor.instantiateCodec(
+    targetWidth: max(1, (descriptor.width * scale).round()),
+    targetHeight: max(1, (descriptor.height * scale).round()),
+  );
+  final frame = await codec.getNextFrame();
+  try {
+    final image = frame.image;
+    final rgba = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
+    return await thumbhashEncode(rgba: rgba!.buffer.asUint8List(), width: image.width, height: image.height);
+  } finally {
+    frame.image.dispose();
+    codec.dispose();
+    descriptor.dispose();
+    buffer.dispose();
+  }
+}
+
+final Map<String, Future<Uint8List>> _rendered = {};
+
+/// The ThumbHash as an image for `Image.memory`. Cached, since cards rebuild often.
+Future<Uint8List> renderPreview(Uint8List hash) =>
+    _rendered.putIfAbsent(String.fromCharCodes(hash), () => thumbhashToImage(hash: hash));

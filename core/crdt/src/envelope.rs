@@ -1,7 +1,7 @@
 //! Seal/open a `LogEntry` into a signed, encrypted `WireEnvelope`.
 
 use stash_crypto::{CryptoError, DeviceIdentity, aead_open, aead_seal, random_nonce, verify_signature};
-use stash_schema::{LogEntry, MailboxToken, WireEnvelope, wire};
+use stash_schema::{LogEntry, MailboxToken, MembershipOp, WireEnvelope, wire};
 
 use crate::rotation::{EpochState, MembershipSet};
 
@@ -56,17 +56,38 @@ pub fn seal_log_entry(
 }
 
 /// `epoch` must match the sealer's epoch, otherwise this fails with `Crypto`.
+///
+/// A sender that isn't a member yet is accepted only if the envelope carries
+/// its own self-signed join: holding the epoch key means some member admitted
+/// it, and this device missed that join. The caller applies the join.
 pub fn open_log_entry(
     epoch: &EpochState,
     membership: &MembershipSet,
     envelope: &WireEnvelope,
 ) -> Result<LogEntry, EnvelopeError> {
-    let sender = membership
-        .get(&envelope.sender_id)
-        .ok_or(EnvelopeError::UnknownSender)?;
-    verify_signature(&sender.ed25519_public, &envelope.signing_bytes(), &envelope.signature)
+    if let Some(sender) = membership.get(&envelope.sender_id) {
+        verify_signature(&sender.ed25519_public, &envelope.signing_bytes(), &envelope.signature)
+            .map_err(|_| EnvelopeError::BadSignature)?;
+        return decrypt(epoch, envelope);
+    }
+    if membership.is_removed(&envelope.sender_id) {
+        return Err(EnvelopeError::UnknownSender);
+    }
+    let entry = decrypt(epoch, envelope)?;
+    let LogEntry::Membership(MembershipOp::Join { device, signature }) = &entry else {
+        return Err(EnvelopeError::UnknownSender);
+    };
+    if device.device_id != envelope.sender_id
+        || verify_signature(&device.ed25519_public, &device.signing_bytes(), signature).is_err()
+    {
+        return Err(EnvelopeError::UnknownSender);
+    }
+    verify_signature(&device.ed25519_public, &envelope.signing_bytes(), &envelope.signature)
         .map_err(|_| EnvelopeError::BadSignature)?;
+    Ok(entry)
+}
 
+fn decrypt(epoch: &EpochState, envelope: &WireEnvelope) -> Result<LogEntry, EnvelopeError> {
     let plaintext = aead_open(&epoch.content_key(), &envelope.nonce, &envelope.ciphertext)?;
     wire::decode(&plaintext).map_err(|_| EnvelopeError::Malformed)
 }
@@ -148,6 +169,57 @@ mod tests {
         assert!(matches!(
             open_log_entry(&epoch_2, &membership, &envelope),
             Err(EnvelopeError::Crypto(_))
+        ));
+    }
+
+    #[test]
+    fn unknown_sender_carrying_its_own_join_is_accepted() {
+        let newcomer = DeviceIdentity::generate();
+        let epoch = EpochState {
+            epoch: 1,
+            secret: [9u8; 32],
+        };
+        let join = LogEntry::Membership(self_signed_join(&newcomer));
+        let envelope = seal_log_entry(&newcomer, &epoch, [0u8; 32], &join).unwrap();
+
+        assert_eq!(open_log_entry(&epoch, &MembershipSet::new(), &envelope).unwrap(), join);
+    }
+
+    #[test]
+    fn unknown_sender_carrying_someone_elses_join_is_rejected() {
+        let sender = DeviceIdentity::generate();
+        let other = DeviceIdentity::generate();
+        let epoch = EpochState {
+            epoch: 1,
+            secret: [9u8; 32],
+        };
+        let join = LogEntry::Membership(self_signed_join(&other));
+        let envelope = seal_log_entry(&sender, &epoch, [0u8; 32], &join).unwrap();
+
+        assert!(matches!(
+            open_log_entry(&epoch, &MembershipSet::new(), &envelope),
+            Err(EnvelopeError::UnknownSender)
+        ));
+    }
+
+    #[test]
+    fn removed_sender_is_rejected_even_with_its_own_join() {
+        let a = DeviceIdentity::generate();
+        let c = DeviceIdentity::generate();
+        let mut membership = membership_of(&[&a, &c]);
+        membership
+            .apply(&crate::rotation::signed_leave(&a, c.device_id()))
+            .unwrap();
+        let epoch = EpochState {
+            epoch: 1,
+            secret: [9u8; 32],
+        };
+        let join = LogEntry::Membership(self_signed_join(&c));
+        let envelope = seal_log_entry(&c, &epoch, [0u8; 32], &join).unwrap();
+
+        assert!(matches!(
+            open_log_entry(&epoch, &membership, &envelope),
+            Err(EnvelopeError::UnknownSender)
         ));
     }
 
