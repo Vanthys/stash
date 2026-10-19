@@ -591,6 +591,55 @@ impl Engine {
         Ok(op)
     }
 
+    /// Moves items into a group, or out of theirs with `None`. Items already
+    /// there and unknown items are skipped. A group this leaves with a single
+    /// item dissolves, so that item is moved out too. Returns every op made.
+    pub fn set_items_group(&mut self, now_ms: u64, item_ids: &[ItemId], group_id: Option<GroupId>) -> Vec<ItemOp> {
+        let mut ops = Vec::new();
+        let mut left = HashSet::new();
+        for item_id in item_ids {
+            let Some(old) = self.items.get(item_id).map(|item| item.group_id) else {
+                continue;
+            };
+            if old == group_id {
+                continue;
+            }
+            left.extend(old);
+            ops.extend(self.set_item_group(now_ms, *item_id, group_id).ok());
+        }
+        for group in left {
+            ops.extend(self.dissolve_if_lone(now_ms, group));
+        }
+        ops
+    }
+
+    /// Removes items, dissolving any group this leaves with a single item.
+    /// Returns every op made.
+    pub fn remove_items(&mut self, now_ms: u64, item_ids: &[ItemId]) -> Vec<ItemOp> {
+        let left: HashSet<GroupId> =
+            item_ids.iter().filter_map(|id| self.items.get(id).and_then(|item| item.group_id)).collect();
+        let mut ops: Vec<ItemOp> = item_ids.iter().map(|id| self.remove_item(now_ms, *id)).collect();
+        for group in left {
+            ops.extend(self.dissolve_if_lone(now_ms, group));
+        }
+        ops
+    }
+
+    /// A group of one is no group: moves its last item out.
+    fn dissolve_if_lone(&mut self, now_ms: u64, group_id: GroupId) -> Option<ItemOp> {
+        let members: Vec<ItemId> = self
+            .items
+            .active_items()
+            .filter(|item| item.group_id == Some(group_id))
+            .map(|item| item.item_id)
+            .take(2)
+            .collect();
+        match members[..] {
+            [last] => self.set_item_group(now_ms, last, None).ok(),
+            _ => None,
+        }
+    }
+
     pub fn remove_item(&mut self, now_ms: u64, item_id: ItemId) -> ItemOp {
         let tombstone_at = self.clock.next(now_ms);
         let op = ItemOp::Remove { item_id, tombstone_at };

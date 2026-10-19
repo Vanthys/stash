@@ -16,6 +16,7 @@ import '../../rust_api.dart';
 import '../compose/compose.dart';
 import '../settings/settings_page.dart';
 import 'grid_layout.dart';
+import 'grid_sections.dart';
 import 'group_card.dart';
 import 'item_card.dart';
 import 'item_drag.dart';
@@ -366,18 +367,22 @@ class _ItemGridState extends State<_ItemGrid> {
   /// Expanded groups, by group id key. Not persisted.
   final Set<String> _expanded = {};
 
-  /// The item being dragged, if any.
-  ItemView? _dragging;
-
-  void _startDrag(ItemView item) => setState(() => _dragging = item);
-
-  void _endDrag() => setState(() => _dragging = null);
-
-  /// A card that can be dragged, and dropped onto to group.
-  Widget _draggable(ItemView item, Widget card) => ItemDropTarget(
+  /// A plain item's card: dragged, or dropped onto to make a group.
+  Widget _plainItem(ItemView item) => ItemDropTarget(
     key: ValueKey(base64Encode(item.id)),
     target: item,
-    child: DraggableItem(item: item, onDragStarted: () => _startDrag(item), onDragEnded: _endDrag, child: card),
+    child: DraggableItem(
+      item: item,
+      child: ItemCard(item: item),
+    ),
+  );
+
+  /// A card inside a group's panel: dragged only. The panel takes the drops,
+  /// so nothing looks like it would make a group within the group.
+  Widget _memberItem(ItemView item) => DraggableItem(
+    key: ValueKey(base64Encode(item.id)),
+    item: item,
+    child: ItemCard(item: item),
   );
 
   /// Expanded groups shrinking back into a card. They stay expanded until done.
@@ -410,9 +415,9 @@ class _ItemGridState extends State<_ItemGrid> {
 
   // Keyed by id: cards hold thumbnail state that must not move to another item on reorder.
   Widget _cell(Object entry, int span, GridMetrics metrics) => switch (entry) {
-    final ItemView item => _draggable(item, ItemCard(item: item)),
+    final ItemView item => _plainItem(item),
     final PendingItem pending => _PendingItemCard(key: ObjectKey(pending), label: pending.label),
-    _CollapsedGroup(:final members) => ItemDropTarget(
+    CollapsedGroup<ItemView>(:final members) => ItemDropTarget(
       key: ValueKey('group:${idKey(members.first.groupId!)}'),
       target: members.first,
       child: FadeIn(
@@ -420,14 +425,15 @@ class _ItemGridState extends State<_ItemGrid> {
         child: GroupCard(members: members, onExpand: () => _toggle(members.first.groupId!)),
       ),
     ),
-    _ExpandedGroup(:final members) => ItemDropTarget(
+    ExpandedGroup<ItemView>(:final members) => GroupPanelDropTarget(
       key: ValueKey('expanded:${idKey(members.first.groupId!)}'),
-      target: members.first,
-      child: ExpandedGroupPanel(
+      member: members.first,
+      builder: (drop) => ExpandedGroupPanel(
         members: members,
         metrics: metrics,
         span: span,
-        itemBuilder: (item) => _draggable(item, ItemCard(item: item)),
+        itemBuilder: _memberItem,
+        drop: drop,
         onCollapse: () => _toggle(members.first.groupId!),
         collapsing: _collapsing.contains(idKey(members.first.groupId!)),
         onCollapsed: () => _collapsed(idKey(members.first.groupId!)),
@@ -443,7 +449,17 @@ class _ItemGridState extends State<_ItemGrid> {
         child: Text('Nothing here yet. Tap + to add a note, link, or files.', textAlign: TextAlign.center),
       );
     }
-    final grid = _placePending(_collapseGroups(widget.groups, _expanded), widget.pending, widget.query);
+    final model = context.watch<ItemsModel>();
+    final sections = arrangeSections(
+      [for (final group in widget.groups) (group.key, group.label, group.items)],
+      groupOf: (item) => switch (model.groupOf(item)) {
+        final groupId? => idKey(groupId),
+        null => null,
+      },
+      membersOf: (key) => model.itemsInGroup(base64Decode(key)),
+      expanded: _expanded,
+    );
+    final grid = _placePending(sections, widget.pending, widget.query);
     if (grid.isEmpty && widget.filtering) {
       final service = context.read<ItemsModel>();
       return _EmptyState(
@@ -482,7 +498,7 @@ class _ItemGridState extends State<_ItemGrid> {
                   group.entries,
                   metrics.columns,
                   (entry) => switch (entry) {
-                    _ExpandedGroup(:final members) => members.length,
+                    ExpandedGroup(:final members) => members.length,
                     _ => 1,
                   },
                 );
@@ -492,7 +508,7 @@ class _ItemGridState extends State<_ItemGrid> {
                   itemBuilder: (context, index) => GridRowView(
                     cells: rows[index],
                     metrics: metrics,
-                    sizesItself: (entry) => entry is _ExpandedGroup,
+                    sizesItself: (entry) => entry is ExpandedGroup,
                     cellBuilder: (entry, span) => _cell(entry, span, metrics),
                   ),
                 );
@@ -502,90 +518,14 @@ class _ItemGridState extends State<_ItemGrid> {
         ],
       ],
     );
-    return Stack(
-      children: [
-        scroll,
-        if (_dragging?.groupId != null) const Positioned(left: 0, right: 0, bottom: 0, child: UngroupDropZone()),
-      ],
-    );
+    return UngroupDropArea(child: scroll);
   }
-}
-
-/// A section of grid entries: [ItemView]s, [PendingItem]s, and groups.
-class _GridGroup {
-  _GridGroup(this.key, this.label, this.entries);
-
-  final String key;
-  final String label;
-  final List<Object> entries;
-
-  int get itemCount => entries.fold(
-    0,
-    (sum, entry) =>
-        sum +
-        switch (entry) {
-          _CollapsedGroup(:final members) => members.length,
-          _ExpandedGroup(:final members) => members.length,
-          _ => 1,
-        },
-  );
-}
-
-/// Several items of one group, shown as one card.
-class _CollapsedGroup {
-  _CollapsedGroup(this.members);
-
-  /// Oldest first.
-  final List<ItemView> members;
-}
-
-/// Several items of one group, expanded into a panel.
-class _ExpandedGroup {
-  _ExpandedGroup(this.members);
-
-  /// Oldest first.
-  final List<ItemView> members;
-}
-
-/// Within each section, the items of a group collapse into one card where
-/// the first of them would be. Expanded groups become a panel with their
-/// items oldest first. A lone member shows as a plain item.
-List<_GridGroup> _collapseGroups(List<ItemGroup> groups, Set<String> expanded) {
-  return [
-    for (final group in groups)
-      _GridGroup(group.key, group.label, () {
-        final byGroup = <String, List<ItemView>>{};
-        for (final item in group.items) {
-          final groupId = item.groupId;
-          if (groupId != null) byGroup.putIfAbsent(idKey(groupId), () => []).add(item);
-        }
-        for (final members in byGroup.values) {
-          members.sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
-        }
-        final entries = <Object>[];
-        final placed = <String>{};
-        for (final item in group.items) {
-          final key = item.groupId == null ? null : idKey(item.groupId!);
-          final members = key == null ? null : byGroup[key]!;
-          if (key == null || members!.length < 2) {
-            entries.add(item);
-          } else if (placed.add(key)) {
-            if (expanded.contains(key)) {
-              entries.add(_ExpandedGroup(members));
-            } else {
-              entries.add(_CollapsedGroup(members));
-            }
-          }
-        }
-        return entries;
-      }()),
-  ];
 }
 
 /// Puts each pending item where its item will land, following the grouping
 /// and sort done in core/search/src/index.rs. Hidden during a text search,
 /// since its match can't be predicted.
-List<_GridGroup> _placePending(List<_GridGroup> grid, List<PendingItem> pending, ItemQuery query) {
+List<GridSection> _placePending(List<GridSection> grid, List<PendingItem> pending, ItemQuery query) {
   if (query.text.trim().isNotEmpty) return grid;
   final oldestFirst = query.sort == SortOrder.createdAsc;
   // Oldest first, so the newest one ends up at the far end.
@@ -598,7 +538,7 @@ List<_GridGroup> _placePending(List<_GridGroup> grid, List<PendingItem> pending,
     };
     var group = grid.where((g) => g.key == key).firstOrNull;
     if (group == null) {
-      group = _GridGroup(key, label, []);
+      group = GridSection(key, label, []);
       // Kind groups have a fixed order. Today comes first, or last when oldest first.
       final index = switch (query.groupBy) {
         GroupBy.kind => grid.indexWhere(

@@ -8,6 +8,7 @@ import '../../core/services/stash_service.dart';
 import '../../rust_api.dart';
 import 'attachment_thumbnail.dart';
 import 'grid_layout.dart';
+import 'item_drag.dart';
 
 /// A group's name if it has one, else taken from its first item: the first
 /// line of its text, or its first attachment's name.
@@ -91,12 +92,16 @@ class ExpandedGroupPanel extends StatefulWidget {
   final bool collapsing;
   final VoidCallback onCollapsed;
 
+  /// What the item being dragged over it would do.
+  final PanelDrop drop;
+
   const ExpandedGroupPanel({
     super.key,
     required this.members,
     required this.metrics,
     required this.span,
     required this.itemBuilder,
+    this.drop = PanelDrop.none,
     required this.onCollapse,
     required this.collapsing,
     required this.onCollapsed,
@@ -188,11 +193,18 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel> with SingleTick
               right: -ExpandedGroupPanel._bleed,
               top: -ExpandedGroupPanel._bleed,
               bottom: -ExpandedGroupPanel._bleed,
-              child: DecoratedBox(
+              child: AnimatedContainer(
+                duration: Motion.short,
                 decoration: BoxDecoration(
-                  color: scheme.secondaryContainer.withValues(alpha: 0.35),
+                  color: widget.drop == PanelDrop.add
+                      ? scheme.primaryContainer.withValues(alpha: 0.5)
+                      : scheme.secondaryContainer.withValues(alpha: 0.35),
                   borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: scheme.outlineVariant),
+                  border: switch (widget.drop) {
+                    PanelDrop.none => Border.all(color: scheme.outlineVariant),
+                    PanelDrop.add => Border.all(color: scheme.primary, width: 2),
+                    PanelDrop.stay => Border.all(color: scheme.primary.withValues(alpha: 0.5), width: 1.5),
+                  },
                 ),
               ),
             ),
@@ -229,30 +241,38 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel> with SingleTick
               const SizedBox(width: 8),
               // One Expanded for title and badge, so the buttons end at the right edge.
               Expanded(
-                child: Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        groupTitle(members),
+                // While one of its own items is dragged, says how to take it out.
+                child: widget.drop == PanelDrop.stay
+                    ? Text(
+                        'Drop outside to remove from group',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(color: onColor),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: onColor),
+                      )
+                    : Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              groupTitle(members),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleSmall?.copyWith(color: onColor),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: scheme.secondaryContainer,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              '${members.length}',
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(color: onColor),
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
-                      decoration: BoxDecoration(
-                        color: scheme.secondaryContainer,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        '${members.length}',
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(color: onColor),
-                      ),
-                    ),
-                  ],
-                ),
               ),
               _GroupMenu(members: members, iconSize: 20, color: onColor, style: _buttonStyle),
               IconButton(
