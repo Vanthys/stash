@@ -1,0 +1,56 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:stash/src/features/home/grid_sections.dart';
+
+/// Items are strings: 'a1' is in group a, 'x' in none.
+String? groupOf(String item) => item.length == 2 ? item[0] : null;
+
+/// Every item there is, matched by the query or not.
+const all = ['a1', 'a2', 'a3', 'b1', 'b2', 'x', 'y'];
+
+List<String> membersOf(String group) => [
+  for (final item in all)
+    if (groupOf(item) == group) item,
+];
+
+/// Sections in and out as 'key: entries'. Groups come out as 'a[a1,a2]', or 'A[...]' when expanded.
+List<String> arrange(List<String> sections, {Set<String> expanded = const {}}) {
+  final result = arrangeSections(
+    [
+      for (final section in sections)
+        if (section.split(': ') case [final key, final items]) (key, key, items.split(' ')),
+    ],
+    groupOf: groupOf,
+    membersOf: membersOf,
+    expanded: expanded,
+  );
+  return [for (final section in result) '${section.key}: ${section.entries.map(_show).join(' ')}'];
+}
+
+String _show(Object entry) => switch (entry) {
+  CollapsedGroup<String>(:final members) => '${groupOf(members.first)}[${members.join(',')}]',
+  ExpandedGroup<String>(:final members) => '${groupOf(members.first)!.toUpperCase()}[${members.join(',')}]',
+  final String item => item,
+  _ => throw StateError('unexpected entry'),
+};
+
+void main() {
+  test('a group shows once, where its first item comes', () {
+    expect(arrange(['all: x a2 b1 a1 y b2 a3']), ['all: x a[a1,a2,a3] b[b1,b2] y']);
+  });
+
+  test('a group split over sections stays whole in the first', () {
+    expect(arrange(['today: a3 x', 'yesterday: a1 b1 a2 b2']), ['today: a[a1,a2,a3] x', 'yesterday: b[b1,b2]']);
+  });
+
+  test('a section left with nothing goes', () {
+    expect(arrange(['notes: a1', 'images: a2 a3']), ['notes: a[a1,a2,a3]']);
+  });
+
+  test('one matching item brings its whole group', () {
+    expect(arrange(['all: y b2']), ['all: y b[b1,b2]']);
+  });
+
+  test('expanded groups are marked', () {
+    expect(arrange(['all: a1 b1'], expanded: {'b'}), ['all: a[a1,a2,a3] B[b1,b2]']);
+  });
+}

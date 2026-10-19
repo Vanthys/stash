@@ -157,6 +157,11 @@ class ItemCard extends StatelessWidget {
             value: () => _openLink(context),
             child: const ListTile(leading: Icon(Icons.open_in_new), title: Text('Open link'), contentPadding: EdgeInsets.zero),
           ),
+        if (service.groupOf(item) != null)
+          PopupMenuItem(
+            value: () => service.setItemsGroup([item.id], null),
+            child: const ListTile(leading: Icon(Icons.output), title: Text('Remove from group'), contentPadding: EdgeInsets.zero),
+          ),
         PopupMenuItem(
           value: () => confirmRemoveItem(context, item.id),
           child: ListTile(
@@ -177,7 +182,6 @@ class ItemCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () => openItem(context, item),
-        onLongPress: () => confirmRemoveItem(context, item.id),
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Column(

@@ -480,6 +480,65 @@ fn search(engine: &Engine, text: &str) -> Vec<String> {
 }
 
 #[test]
+fn moving_an_item_between_groups_syncs_and_loses_to_newer_edits() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let group = [7u8; 16];
+    let op = a.add_item(now(), "photo", Vec::new(), None).unwrap();
+    let id = item_id_of(&op);
+
+    let into = a.set_item_group(now() + 1, id, Some(group)).unwrap();
+    assert_eq!(a.get_item(&id).unwrap().group_id, Some(group));
+    assert_eq!(a.get_item(&id).unwrap().text, "photo");
+
+    let out = a.set_item_group(now() + 2, id, None).unwrap();
+    assert_eq!(a.get_item(&id).unwrap().group_id, None);
+
+    // Replaying the older move on another replica must not win.
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    b.apply_remote_item_op(now(), op);
+    b.apply_remote_item_op(now() + 3, out);
+    b.apply_remote_item_op(now() + 4, into);
+    assert_eq!(b.get_item(&id).unwrap().group_id, None);
+
+    assert!(matches!(
+        a.set_item_group(now() + 5, new_item_id(), Some(group)),
+        Err(EditError::NotFound)
+    ));
+}
+
+fn group_of(engine: &Engine, id: &ItemId) -> Option<GroupId> {
+    engine.get_item(id).unwrap().group_id
+}
+
+#[test]
+fn a_group_left_with_one_item_dissolves() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let (g1, g2) = ([1u8; 16], [2u8; 16]);
+    let x = item_id_of(&a.add_item(now(), "x", Vec::new(), None).unwrap());
+    let y = item_id_of(&a.add_item(now(), "y", Vec::new(), None).unwrap());
+    let z = item_id_of(&a.add_item(now(), "z", Vec::new(), None).unwrap());
+
+    // Both into a new group in one go; already-there and unknown ids are skipped.
+    assert_eq!(a.set_items_group(now() + 1, &[x, y, new_item_id()], Some(g1)).len(), 2);
+    assert!(a.set_items_group(now() + 2, &[x], Some(g1)).is_empty());
+
+    // Moving y on leaves x alone in g1, so x leaves it too.
+    let ops = a.set_items_group(now() + 3, &[y, z], Some(g2));
+    assert_eq!(ops.len(), 3);
+    assert_eq!(group_of(&a, &x), None);
+    assert_eq!((group_of(&a, &y), group_of(&a, &z)), (Some(g2), Some(g2)));
+
+    // The same for removing.
+    let ops = a.remove_items(now() + 4, &[y]);
+    assert_eq!(ops.len(), 2);
+    assert_eq!(group_of(&a, &z), None);
+
+    // Removing a whole group leaves nobody to move out.
+    a.set_items_group(now() + 5, &[x, z], Some(g1));
+    assert_eq!(a.remove_items(now() + 6, &[x, z]).len(), 2);
+}
+
+#[test]
 fn search_follows_local_and_remote_item_ops() {
     let mut a = Engine::new_genesis(DeviceIdentity::generate());
     let op = a.add_item(now(), "rust sync notes", Vec::new(), None).unwrap();

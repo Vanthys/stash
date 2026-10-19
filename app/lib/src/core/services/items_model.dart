@@ -220,16 +220,50 @@ class ItemsModel extends ChangeNotifier {
     return view != null;
   }
 
-  Future<void> removeItem(Uint8List id) => _session.handle.itemRemove(id: id);
+  /// The item's group, if it has others in it. A group id left on a lone
+  /// item, as from before groups of one dissolved, counts as none.
+  Uint8List? groupOf(ItemView item) {
+    final groupId = item.groupId;
+    if (groupId == null) return null;
+    var count = 0;
+    for (final other in items) {
+      if (other.groupId != null && bytesEqual(other.groupId!, groupId) && ++count == 2) return groupId;
+    }
+    return null;
+  }
+
+  /// Last write wins, on every device. Null takes the items out of their
+  /// groups. A group left with a single item dissolves.
+  Future<void> setItemsGroup(List<Uint8List> ids, Uint8List? groupId) async {
+    await _session.handle.itemsSetGroup(ids: ids, groupId: groupId);
+    await _refreshNow();
+  }
+
+  /// Puts [dragged] in [target]'s group, starting a new one if the target is alone.
+  Future<void> groupWith(ItemView dragged, ItemView target) async {
+    final existing = groupOf(target);
+    await setItemsGroup(existing == null ? [target.id, dragged.id] : [dragged.id], existing ?? await newGroupId());
+  }
+
+  Future<void> removeItem(Uint8List id) => removeItems([id]);
+
+  /// A group left with a single item dissolves.
+  Future<void> removeItems(List<Uint8List> ids) async {
+    await _session.handle.itemsRemove(ids: ids);
+    await _refreshNow();
+  }
+
+  /// So the grid shows a local change in one step, without waiting for the
+  /// item events and the query debounce.
+  Future<void> _refreshNow() async {
+    _queryDebounce?.cancel();
+    await refresh();
+  }
 
   /// Last write wins, on every device. An empty name falls back to the first item.
   Future<void> renameGroup(Uint8List groupId, String name) => _session.handle.groupRename(groupId: groupId, name: name);
 
-  Future<void> removeGroup(Uint8List groupId) async {
-    for (final item in itemsInGroup(groupId)) {
-      await removeItem(item.id);
-    }
-  }
+  Future<void> removeGroup(Uint8List groupId) => removeItems([for (final item in itemsInGroup(groupId)) item.id]);
 
   Future<void> retrySyncItem(Uint8List id) async {
     await _session.handle.itemRetrySync(id: id);

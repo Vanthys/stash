@@ -259,6 +259,17 @@ impl StashHandle {
         Ok(Some(view))
     }
 
+    /// Moves items into a group, or out of theirs with `None`, last write
+    /// wins. A group left with a single item dissolves. Gone items are skipped.
+    pub async fn items_set_group(&self, ids: Vec<Vec<u8>>, group_id: Option<Vec<u8>>) -> Result<(), ApiError> {
+        let item_ids = ids.into_iter().map(to_item_id).collect::<Result<Vec<_>, _>>()?;
+        let group_id = group_id.map(to_group_id).transpose()?;
+        let mut engine = self.engine.lock().await;
+        let ops = engine.set_items_group(now_ms(), &item_ids, group_id);
+        self.publish_item_ops(engine, ops).await;
+        Ok(())
+    }
+
     /// Names a group on every device, last write wins. An empty name clears it.
     pub async fn group_rename(&self, group_id: Vec<u8>, name: String) -> Result<(), ApiError> {
         let group_id = to_group_id(group_id)?;
@@ -281,15 +292,44 @@ impl StashHandle {
     }
 
     pub async fn item_remove(&self, id: Vec<u8>) -> Result<(), ApiError> {
-        let item_id = to_item_id(id.clone())?;
+        self.items_remove(vec![id]).await
+    }
+
+    /// A group left with a single item dissolves.
+    pub async fn items_remove(&self, ids: Vec<Vec<u8>>) -> Result<(), ApiError> {
+        let item_ids = ids.into_iter().map(to_item_id).collect::<Result<Vec<_>, _>>()?;
         let mut engine = self.engine.lock().await;
-        let op = engine.remove_item(now_ms(), item_id);
-        if let Err(e) = sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(op)).await {
-            eprintln!("stash-bridge: failed to broadcast item removal: {e}");
+        let ops = engine.remove_items(now_ms(), &item_ids);
+        self.publish_item_ops(engine, ops).await;
+        Ok(())
+    }
+
+    /// Broadcasts local item ops in order, then tells the app about each.
+    async fn publish_item_ops(&self, engine: tokio::sync::MutexGuard<'_, Engine>, ops: Vec<ItemOp>) {
+        let mut events = Vec::new();
+        for op in ops {
+            let synced = match sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Item(op.clone())).await {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("stash-bridge: failed to broadcast item change: {e}");
+                    false
+                }
+            };
+            match op {
+                ItemOp::Add(item) => {
+                    self.set_synced(item.item_id, synced);
+                    events.push(StashEvent::ItemUpsert(ItemView::from_item(&engine, &item, synced)));
+                }
+                ItemOp::Remove { item_id, .. } => {
+                    self.pending_sync.lock().unwrap().remove(&item_id);
+                    events.push(StashEvent::ItemRemoved { id: item_id.to_vec() });
+                }
+                ItemOp::NameGroup { .. } => {}
+            }
         }
         drop(engine);
-        self.pending_sync.lock().unwrap().remove(&item_id);
-        self.emit(StashEvent::ItemRemoved { id });
-        Ok(())
+        for event in events {
+            self.emit(event);
+        }
     }
 }
