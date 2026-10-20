@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../rust_api.dart';
+import '../utils/byte_lru.dart';
 import '../utils/item_ids.dart';
 
 /// Decrypted attachments, their thumbnails, and the temp files for APIs that
@@ -19,11 +20,12 @@ class AttachmentStore {
   /// Called with the item's key.
   final void Function(String itemKey) onDownloadFinished;
 
-  /// Decrypted attachment bytes by blob id. Unbounded.
-  final Map<String, Uint8List> _attachments = {};
+  /// Decrypted attachment bytes by blob id, for reopening a viewer. Thumbnails
+  /// and temp files don't go through it.
+  final ByteLru _attachments = ByteLru(64 << 20);
 
   /// Also persisted, encrypted, by Rust, since Android readily kills backgrounded apps.
-  final Map<String, Uint8List> _thumbnails = {};
+  final ByteLru _thumbnails = ByteLru(16 << 20);
 
   static const _tempFilePrefix = 'stash_attachment_';
 
@@ -62,10 +64,15 @@ class AttachmentStore {
     final key = idKey(attachment.blobId);
     final cached = _attachments[key];
     if (cached != null) return cached;
+    final bytes = await _fetch(itemId, attachment);
+    if (bytes != null) _attachments[key] = bytes;
+    return bytes;
+  }
+
+  /// Not cached.
+  Future<Uint8List?> _fetch(Uint8List itemId, AttachmentView attachment) async {
     try {
-      final bytes = await _handle().itemGetAttachment(id: itemId, blobId: attachment.blobId);
-      if (bytes != null) _attachments[key] = bytes;
-      return bytes;
+      return await _handle().itemGetAttachment(id: itemId, blobId: attachment.blobId);
     } finally {
       onDownloadFinished(idKey(itemId));
     }
@@ -75,7 +82,7 @@ class AttachmentStore {
   Future<Uint8List?> imageThumbnail(Uint8List itemId, AttachmentView attachment, {int maxDimension = 400}) async {
     final cached = await cachedThumbnail(attachment);
     if (cached != null) return cached;
-    final full = await bytes(itemId, attachment);
+    final full = _attachments[idKey(attachment.blobId)] ?? await _fetch(itemId, attachment);
     if (full == null) return null;
     final thumb = await _downscale(full, maxDimension);
     await cacheThumbnail(attachment, thumb);
@@ -125,19 +132,22 @@ class AttachmentStore {
   }
 
   /// Named after the original file. Plaintext on disk: callers must pass the
-  /// path to [releaseTempFile].
+  /// path to [releaseTempFile]. The bytes aren't kept in memory, since the
+  /// file already holds them.
   Future<String?> tempFilePath(Uint8List itemId, AttachmentView attachment) async {
-    final bytes = await this.bytes(itemId, attachment);
-    if (bytes == null) return null;
     final dir = await getTemporaryDirectory();
     final name = attachment.name.isNotEmpty ? attachment.name : 'attachment';
     final file = File('${dir.path}/$_tempFilePrefix${idKey(attachment.blobId).replaceAll('/', '_')}_$name');
     // Held before writing, so a concurrent release can't delete it mid-write.
     _tempFileHolders.update(file.path, (n) => n + 1, ifAbsent: () => 1);
     try {
-      if (!await file.exists() || await file.length() != bytes.length) {
-        await file.writeAsBytes(bytes, flush: true);
+      if (await file.exists() && await file.length() == attachment.sizeBytes.toInt()) return file.path;
+      final bytes = _attachments[idKey(attachment.blobId)] ?? await _fetch(itemId, attachment);
+      if (bytes == null) {
+        releaseTempFile(file.path);
+        return null;
       }
+      await file.writeAsBytes(bytes, flush: true);
     } catch (_) {
       releaseTempFile(file.path);
       rethrow;
