@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../rust_api.dart';
 import '../utils/byte_lru.dart';
 import '../utils/item_ids.dart';
+import '../utils/task_queue.dart';
 
 /// Decrypted attachments, their thumbnails, and the temp files for APIs that
 /// need a path. Keyed by blob id; downloads report progress per item.
@@ -78,15 +79,27 @@ class AttachmentStore {
     }
   }
 
-  /// For images. A cache miss still decrypts the full attachment.
-  Future<Uint8List?> imageThumbnail(Uint8List itemId, AttachmentView attachment, {int maxDimension = 400}) async {
+  /// Generating thumbnails decrypts and decodes whole files, so a fast scroll
+  /// mustn't start one per card at once.
+  final TaskQueue thumbnailJobs = TaskQueue(2);
+
+  /// For images. A cache miss still decrypts the full attachment, in
+  /// [thumbnailJobs]. Null, without generating, if [cancelled] by then.
+  Future<Uint8List?> imageThumbnail(
+    Uint8List itemId,
+    AttachmentView attachment, {
+    int maxDimension = 400,
+    bool Function()? cancelled,
+  }) async {
     final cached = await cachedThumbnail(attachment);
     if (cached != null) return cached;
-    final full = _attachments[idKey(attachment.blobId)] ?? await _fetch(itemId, attachment);
-    if (full == null) return null;
-    final thumb = await _downscale(full, maxDimension);
-    await cacheThumbnail(attachment, thumb);
-    return thumb;
+    return thumbnailJobs.run<Uint8List?>(() async {
+      final full = _attachments[idKey(attachment.blobId)] ?? await _fetch(itemId, attachment);
+      if (full == null) return null;
+      final thumb = await _downscale(full, maxDimension);
+      await cacheThumbnail(attachment, thumb);
+      return thumb;
+    }, cancelled: cancelled);
   }
 
   /// Doesn't generate a thumbnail on a miss.

@@ -274,9 +274,18 @@ class ItemsModel extends ChangeNotifier {
   Future<Uint8List?> attachmentBytes(Uint8List itemId, AttachmentView attachment) =>
       _attachments.bytes(itemId, attachment);
 
-  /// For images. A cache miss still decrypts the full attachment.
-  Future<Uint8List?> imageThumbnail(Uint8List itemId, AttachmentView attachment, {int maxDimension = 400}) =>
-      _attachments.imageThumbnail(itemId, attachment, maxDimension: maxDimension);
+  /// For images. A cache miss still decrypts the full attachment. Null if
+  /// [cancelled] before generating starts.
+  Future<Uint8List?> imageThumbnail(
+    Uint8List itemId,
+    AttachmentView attachment, {
+    int maxDimension = 400,
+    bool Function()? cancelled,
+  }) => _attachments.imageThumbnail(itemId, attachment, maxDimension: maxDimension, cancelled: cancelled);
+
+  /// For other thumbnail generation, so it shares the image limit.
+  Future<T?> runThumbnailJob<T>(Future<T> Function() job, {bool Function()? cancelled}) =>
+      _attachments.thumbnailJobs.run(job, cancelled: cancelled);
 
   /// Doesn't generate a thumbnail on a miss.
   Future<Uint8List?> cachedThumbnail(AttachmentView attachment) => _attachments.cachedThumbnail(attachment);
