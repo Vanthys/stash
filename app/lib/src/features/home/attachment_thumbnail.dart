@@ -51,17 +51,27 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
     if (preview != null) _preview = renderPreview(preview);
     if (!hasThumbnail(_attachment)) return;
     final model = context.read<ItemsModel>();
+    // A card scrolled away before its turn drops its job.
+    bool cancelled() => !mounted;
     _thumbnail = switch (_attachment.kind) {
-      ItemKind.image => model.imageThumbnail(widget.itemId, _attachment),
-      ItemKind.video => _loadVideoThumbnail(model),
-      _ => _loadPdfThumbnail(model),
+      ItemKind.image => model.imageThumbnail(widget.itemId, _attachment, cancelled: cancelled),
+      ItemKind.video => _loadQueued(model, () => _generateVideoThumbnail(model), cancelled),
+      _ => _loadQueued(model, () => _generatePdfThumbnail(model), cancelled),
     };
   }
 
-  /// Null for a corrupt or password-protected PDF.
-  Future<Uint8List?> _loadPdfThumbnail(ItemsModel model) async {
+  Future<Uint8List?> _loadQueued(
+    ItemsModel model,
+    Future<Uint8List?> Function() generate,
+    bool Function() cancelled,
+  ) async {
     final cached = await model.cachedThumbnail(_attachment);
     if (cached != null) return cached;
+    return model.runThumbnailJob<Uint8List?>(generate, cancelled: cancelled);
+  }
+
+  /// Null for a corrupt or password-protected PDF.
+  Future<Uint8List?> _generatePdfThumbnail(ItemsModel model) async {
     final path = await model.attachmentTempFilePath(widget.itemId, _attachment);
     if (path == null) return null;
     PdfDocument? document;
@@ -95,9 +105,7 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
   }
 
   /// Decrypts the whole video, since the protocol can't fetch a partial slice.
-  Future<Uint8List?> _loadVideoThumbnail(ItemsModel model) async {
-    final cached = await model.cachedThumbnail(_attachment);
-    if (cached != null) return cached;
+  Future<Uint8List?> _generateVideoThumbnail(ItemsModel model) async {
     final path = await model.attachmentTempFilePath(widget.itemId, _attachment);
     if (path == null) return null;
     final Uint8List? bytes;
