@@ -101,7 +101,11 @@ class ItemCard extends StatelessWidget {
           child: OverflowBox(
             alignment: Alignment.topLeft,
             maxHeight: double.infinity,
-            child: NoteMarkdown(data: item.text, compact: true),
+            // Glyphs can overshoot the line box, so keep them inside the clip
+            child: Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: NoteMarkdown(data: item.text, compact: true),
+            ),
           ),
         ),
       ),
