@@ -43,6 +43,8 @@ Future<void> saveAttachment(BuildContext context, Uint8List itemId, AttachmentVi
         SnackBar(
           content: Text('Saved to $path', overflow: TextOverflow.ellipsis),
           duration: const Duration(seconds: 6),
+          // A snackbar with an action stays until dismissed, unless told otherwise.
+          persist: false,
           action: SnackBarAction(label: 'Copy path', onPressed: () => Clipboard.setData(ClipboardData(text: path))),
         ),
       );
