@@ -64,6 +64,7 @@ pub mod wire {
                 text: "hello".to_string(),
                 attachments: Vec::new(),
                 group_id: None,
+                expires_at: None,
             };
             let op = ItemOp::Add(item);
             let bytes = encode(&op).unwrap();
@@ -185,6 +186,15 @@ pub struct StashItem {
     pub attachments: Vec<Attachment>,
     /// Items with the same id form one group. There is no group record.
     pub group_id: Option<GroupId>,
+    /// Wall-clock ms after which every device drops the item. Fixed once sent,
+    /// so an edit can't change or undo it. Best effort, see technical.md section 3.
+    pub expires_at: Option<u64>,
+}
+
+impl StashItem {
+    pub fn is_expired(&self, now_ms: u64) -> bool {
+        self.expires_at.is_some_and(|at| at <= now_ms)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -537,10 +547,11 @@ mod golden_tests {
                 preview: Some(vec![7u8]),
             }],
             group_id: Some([8u8; 16]),
+            expires_at: Some(9),
         }));
         golden(
             &entry,
-            "00000101010101010101010101010101010102030268690105612e706e6709696d6167652f706e6704050505050505050505050505050505050505050505050505050505050505050506060606060606060606060606060606060606060606060606060606060606060101070108080808080808080808080808080808",
+            "00000101010101010101010101010101010102030268690105612e706e6709696d6167652f706e67040505050505050505050505050505050505050505050505050505050505050505060606060606060606060606060606060606060606060606060606060606060601010701080808080808080808080808080808080109",
         );
     }
 

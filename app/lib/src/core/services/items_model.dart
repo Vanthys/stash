@@ -60,11 +60,30 @@ class ItemsModel extends ChangeNotifier {
   Future<void> attach() async {
     await _attachments.init();
     await _loadView();
+    await purgeExpired();
+    _purgeTimer = Timer.periodic(_purgeInterval, (_) => purgeExpired());
     await refresh();
+  }
+
+  /// Expired items go on every device by themselves, so a late tick only
+  /// shows one a little longer.
+  static const _purgeInterval = Duration(seconds: 15);
+  Timer? _purgeTimer;
+
+  /// The Rust side tells the list about each item it removes.
+  Future<void> purgeExpired() async {
+    if (!_session.hasHandle) return;
+    try {
+      await _session.handle.itemsPurgeExpired();
+    } catch (e) {
+      debugPrint('purgeExpired failed: $e');
+    }
   }
 
   /// Screens update once the next attach loads new data.
   void detach() {
+    _purgeTimer?.cancel();
+    _purgeTimer = null;
     items = [];
     pendingItems.clear();
     _queryDebounce?.cancel();
@@ -163,20 +182,24 @@ class ItemsModel extends ChangeNotifier {
   /// Text plus any number of files, as one item. Returns once everything is
   /// stored locally. The upload runs on, and its outcome arrives as an
   /// ItemUpsert. With files, a placeholder shows from the start, since
-  /// reading and encrypting a large file takes a moment.
-  Future<void> addItem({String text = '', List<NewAttachment> files = const [], Uint8List? groupId}) async {
+  /// reading and encrypting a large file takes a moment. With [ttl] the item
+  /// disappears from every device that long from now.
+  Future<void> addItem({
+    String text = '',
+    List<NewAttachment> files = const [],
+    Uint8List? groupId,
+    Duration? ttl,
+  }) async {
     // Some apps share URLs with stray whitespace; a link is stored bare.
     if (looksLikeUrl(text)) text = text.trim();
     if (text.trim().isEmpty && files.isEmpty) return;
     final handle = _session.handle;
+    final ttlMs = ttl == null ? null : BigInt.from(ttl.inMilliseconds);
     if (files.isEmpty) {
-      await handle.itemAdd(text: text, attachments: [], groupId: groupId);
+      await handle.itemAdd(text: text, attachments: [], groupId: groupId, ttlMs: ttlMs);
       return;
     }
-    final pending = PendingItem(
-      files.length == 1 ? files.single.name : '${files.length} files',
-      _kindOfFiles(files),
-    );
+    final pending = PendingItem(files.length == 1 ? files.single.name : '${files.length} files', _kindOfFiles(files));
     pendingItems.insert(0, pending);
     notifyListeners();
     try {
@@ -192,7 +215,7 @@ class ItemsModel extends ChangeNotifier {
         );
         blobIds.add(staged.blobId);
       }
-      final view = await handle.itemAdd(text: text, attachments: blobIds, groupId: groupId);
+      final view = await handle.itemAdd(text: text, attachments: blobIds, groupId: groupId, ttlMs: ttlMs);
       unawaited(
         handle.itemRetrySync(id: view.id).then((_) {}, onError: (Object e) => debugPrint('addItem: sync failed: $e')),
       );
@@ -206,11 +229,11 @@ class ItemsModel extends ChangeNotifier {
 
   /// Each file as an item of its own, all in one new group. Text, if any,
   /// becomes the group's first item, so it titles the group.
-  Future<void> addGroup({String text = '', required List<NewAttachment> files}) async {
+  Future<void> addGroup({String text = '', required List<NewAttachment> files, Duration? ttl}) async {
     final groupId = await newGroupId();
-    if (text.trim().isNotEmpty) await addItem(text: text, groupId: groupId);
+    if (text.trim().isNotEmpty) await addItem(text: text, groupId: groupId, ttl: ttl);
     for (final file in files) {
-      await addItem(files: [file], groupId: groupId);
+      await addItem(files: [file], groupId: groupId, ttl: ttl);
     }
   }
 
@@ -313,6 +336,7 @@ class ItemsModel extends ChangeNotifier {
   @override
   void dispose() {
     _queryDebounce?.cancel();
+    _purgeTimer?.cancel();
     super.dispose();
   }
 }

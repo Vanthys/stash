@@ -534,8 +534,21 @@ impl Engine {
         &mut self,
         now_ms: u64,
         text: impl Into<String>,
+        attachments: Vec<Attachment>,
+        group_id: Option<GroupId>,
+    ) -> Result<ItemOp, AttachmentError> {
+        self.add_item_expiring(now_ms, text, attachments, group_id, None)
+    }
+
+    /// Like `add_item`. With `expires_at`, every device drops the item once
+    /// that wall-clock time has passed, see `purge_expired`.
+    pub fn add_item_expiring(
+        &mut self,
+        now_ms: u64,
+        text: impl Into<String>,
         mut attachments: Vec<Attachment>,
         group_id: Option<GroupId>,
+        expires_at: Option<u64>,
     ) -> Result<ItemOp, AttachmentError> {
         let mut text = text.into();
         if text.len() > MAX_INLINE_TEXT {
@@ -551,9 +564,47 @@ impl Engine {
             text,
             attachments,
             group_id,
+            expires_at,
         });
         self.apply_item_op(&op);
         Ok(op)
+    }
+
+    /// Removes every item whose `expires_at` has passed, on this device only:
+    /// each device does the same on its own, so nothing is broadcast. Besides
+    /// the usual removal, their blobs and stored ops are deleted. Returns the
+    /// removed items, so the caller can clear what it cached.
+    pub fn purge_expired(&mut self, now_ms: u64) -> Vec<StashItem> {
+        let expired: Vec<StashItem> = self
+            .items
+            .active_items()
+            .filter(|item| item.is_expired(now_ms))
+            .cloned()
+            .collect();
+        if expired.is_empty() {
+            return expired;
+        }
+        for item in &expired {
+            let tombstone_at = self.clock.next(now_ms);
+            self.apply_item_op(&ItemOp::Remove {
+                item_id: item.item_id,
+                tombstone_at,
+            });
+        }
+        if let Some(store) = &self.item_store {
+            let ids: HashSet<ItemId> = expired.iter().map(|item| item.item_id).collect();
+            if let Err(e) = store.forget_items(&ids) {
+                eprintln!("stash-engine: failed to forget expired items: {e}");
+            }
+        }
+        if let Some(blobs) = &self.blob_store {
+            for attachment in expired.iter().flat_map(|item| &item.attachments) {
+                if let Err(e) = blobs.delete(&attachment.blob_id) {
+                    eprintln!("stash-engine: failed to delete expired blob: {e}");
+                }
+            }
+        }
+        expired
     }
 
     /// Replaces the text; attachments are fixed. An edit is a re-`Add` with a newer timestamp.
@@ -616,8 +667,10 @@ impl Engine {
     /// Removes items, dissolving any group this leaves with a single item.
     /// Returns every op made.
     pub fn remove_items(&mut self, now_ms: u64, item_ids: &[ItemId]) -> Vec<ItemOp> {
-        let left: HashSet<GroupId> =
-            item_ids.iter().filter_map(|id| self.items.get(id).and_then(|item| item.group_id)).collect();
+        let left: HashSet<GroupId> = item_ids
+            .iter()
+            .filter_map(|id| self.items.get(id).and_then(|item| item.group_id))
+            .collect();
         let mut ops: Vec<ItemOp> = item_ids.iter().map(|id| self.remove_item(now_ms, *id)).collect();
         for group in left {
             ops.extend(self.dissolve_if_lone(now_ms, group));
@@ -730,6 +783,7 @@ impl Engine {
     }
 
     /// Observes the op's timestamp first so later local events sort after it.
+    /// An `Add` that has already expired is dropped, so a stale peer can't bring it back.
     pub fn apply_remote_item_op(&mut self, now_ms: u64, op: ItemOp) {
         let remote_ts = match &op {
             ItemOp::Add(item) => item.modified_at,
@@ -737,6 +791,9 @@ impl Engine {
             ItemOp::NameGroup { named_at, .. } => *named_at,
         };
         self.clock.observe(now_ms, remote_ts);
+        if matches!(&op, ItemOp::Add(item) if item.is_expired(now_ms)) {
+            return;
+        }
         self.apply_item_op(&op);
     }
 

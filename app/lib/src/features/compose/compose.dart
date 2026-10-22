@@ -19,12 +19,18 @@ class _ComposeSheet extends StatefulWidget {
   State<_ComposeSheet> createState() => _ComposeSheetState();
 }
 
+const _defaultTtl = Duration(days: 1);
+const _ttlPresets = [('1 hour', Duration(hours: 1)), ('1 day', _defaultTtl), ('1 week', Duration(days: 7))];
+
 class _ComposeSheetState extends State<_ComposeSheet> {
   final _textController = TextEditingController();
   final List<PlatformFile> _files = [];
 
   /// Each file as its own item in one group, instead of one item with all files.
   bool _separate = false;
+
+  /// Null keeps the item for good.
+  Duration? _ttl;
   bool _busy = false;
   String? _error;
 
@@ -60,9 +66,9 @@ class _ComposeSheetState extends State<_ComposeSheet> {
     try {
       final files = _files.map(_attachment).toList();
       if (_separate && files.length > 1) {
-        await service.addGroup(text: text, files: files);
+        await service.addGroup(text: text, files: files, ttl: _ttl);
       } else {
-        await service.addItem(text: text, files: files);
+        await service.addItem(text: text, files: files, ttl: _ttl);
       }
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
@@ -87,7 +93,10 @@ class _ComposeSheetState extends State<_ComposeSheet> {
             minLines: 3,
             maxLines: 8,
             autofocus: true,
-            decoration: const InputDecoration(hintText: 'Write a note or paste a link...', border: OutlineInputBorder()),
+            decoration: const InputDecoration(
+              hintText: 'Write a note or paste a link...',
+              border: OutlineInputBorder(),
+            ),
           ),
           const SizedBox(height: 12),
           if (_files.isNotEmpty) ...[
@@ -121,12 +130,29 @@ class _ComposeSheetState extends State<_ComposeSheet> {
               value: _separate,
               onChanged: _busy ? null : (on) => setState(() => _separate = on),
             ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Burn after a while'),
+            subtitle: const Text('Disappears from every device'),
+            value: _ttl != null,
+            onChanged: _busy ? null : (on) => setState(() => _ttl = on ? _defaultTtl : null),
+          ),
+          if (_ttl != null)
+            SegmentedButton<Duration>(
+              showSelectedIcon: false,
+              segments: [for (final (label, ttl) in _ttlPresets) ButtonSegment(value: ttl, label: Text(label))],
+              selected: {_ttl!},
+              onSelectionChanged: _busy ? null : (selection) => setState(() => _ttl = selection.single),
+            ),
           if (_error != null) ...[
             const SizedBox(height: 8),
             Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
           ],
           const SizedBox(height: 16),
-          FilledButton(onPressed: _busy ? null : _submit, child: _busy ? const CircularProgressIndicator() : const Text('Add')),
+          FilledButton(
+            onPressed: _busy ? null : _submit,
+            child: _busy ? const CircularProgressIndicator() : const Text('Add'),
+          ),
         ],
       ),
     );

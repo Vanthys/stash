@@ -163,6 +163,7 @@ fn edit_then_remove_then_late_edit_stays_removed() {
             text: "resurrected?".to_string(),
             attachments: Vec::new(),
             group_id: None,
+            expires_at: None,
         }),
     );
     assert!(a.get_item(&id).is_none());
@@ -377,6 +378,7 @@ fn attachment_from_a_peer_with_no_local_blob_yet_is_blob_missing() {
             text: String::new(),
             attachments: vec![attachment.clone()],
             group_id: None,
+            expires_at: None,
         }),
     );
 
@@ -620,4 +622,84 @@ fn a_remote_group_name_arriving_before_its_items_still_applies() {
     b.apply_remote_item_op(now(), name);
     b.apply_remote_item_op(now(), item);
     assert_eq!(search(&b, "holiday"), ["photo"]);
+}
+
+#[test]
+fn an_expired_item_is_purged_with_its_blob_and_leaves_no_trace_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let identity = DeviceIdentity::generate();
+    let (ed25519_seed, x25519_secret) = identity.to_secret_bytes();
+    let attachment;
+    let id;
+    {
+        let mut engine = Engine::new_genesis_with_storage(identity, dir.path(), TEST_STORAGE_KEY).unwrap();
+        attachment = engine
+            .store_attachment("a.txt", "text/plain", b"burn me", None)
+            .unwrap();
+        let burning = engine
+            .add_item_expiring(
+                now(),
+                "secret plans",
+                vec![attachment.clone()],
+                None,
+                Some(now() + 1_000),
+            )
+            .unwrap();
+        id = item_id_of(&burning);
+        engine.add_item(now(), "stays", Vec::new(), None).unwrap();
+
+        assert!(engine.purge_expired(now() + 999).is_empty());
+        assert_eq!(search(&engine, "secret").len(), 1);
+
+        let purged = engine.purge_expired(now() + 1_000);
+        assert_eq!(purged.len(), 1);
+        assert_eq!(purged[0].item_id, id);
+        assert!(engine.get_item(&id).is_none());
+        assert!(search(&engine, "secret").is_empty());
+        assert_eq!(engine.attachment_ciphertext(&attachment.blob_id).unwrap(), None);
+        assert_eq!(search(&engine, "stays").len(), 1);
+    }
+    let reopened = Engine::open(
+        DeviceIdentity::from_secret_bytes(ed25519_seed, x25519_secret),
+        dir.path(),
+        TEST_STORAGE_KEY,
+    )
+    .unwrap();
+    assert!(reopened.get_item(&id).is_none());
+    assert_eq!(search(&reopened, "stays").len(), 1);
+}
+
+#[test]
+fn an_expired_item_from_a_peer_is_dropped_and_cannot_come_back() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let op = a
+        .add_item_expiring(now(), "fleeting", Vec::new(), None, Some(now() + 1_000))
+        .unwrap();
+    let id = item_id_of(&op);
+
+    // A device that was offline past the expiry receives the add.
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    b.apply_remote_item_op(now() + 5_000, op.clone());
+    assert!(b.get_item(&id).is_none());
+
+    // So does an edit that carries the expiry along.
+    let edit = a.edit_item(now() + 10, id, "fleeting, edited").unwrap();
+    b.apply_remote_item_op(now() + 5_000, edit);
+    assert!(b.get_item(&id).is_none());
+
+    // And after a purge, a replay of the original add stays out.
+    a.purge_expired(now() + 1_000);
+    a.apply_remote_item_op(now() + 1_001, op);
+    assert!(a.get_item(&id).is_none());
+}
+
+#[test]
+fn editing_keeps_the_expiry() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let op = a
+        .add_item_expiring(now(), "draft", Vec::new(), None, Some(now() + 60_000))
+        .unwrap();
+    let id = item_id_of(&op);
+    a.edit_item(now() + 1, id, "final").unwrap();
+    assert_eq!(a.get_item(&id).unwrap().expires_at, Some(now() + 60_000));
 }

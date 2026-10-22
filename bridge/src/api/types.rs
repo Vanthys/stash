@@ -12,6 +12,8 @@ pub struct ItemView {
     /// Wall-clock part of the HLC. For display only, not ordering.
     pub created_at_ms: u64,
     pub modified_at_ms: u64,
+    /// Wall-clock ms at which every device drops the item. `None` for a normal item.
+    pub expires_at_ms: Option<u64>,
     /// Whether this device's last add/edit was broadcast. Not a delivery receipt.
     /// Session-local: every item reads as synced after a restart.
     pub synced: bool,
@@ -134,6 +136,7 @@ impl ItemView {
             group_name: item.group_id.and_then(|id| engine.group_name(&id)).map(str::to_string),
             created_at_ms: created_ms,
             modified_at_ms: modified_ms,
+            expires_at_ms: item.expires_at,
             synced,
             kind: stash_search::classify(item).into(),
         }

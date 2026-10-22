@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -10,6 +11,7 @@ import '../../core/utils/relative_time.dart';
 import '../../rust_api.dart';
 import 'attachment_thumbnail.dart';
 import 'attachment_viewer.dart';
+import 'burn_badge.dart';
 import 'item_viewer.dart';
 import 'link_preview_card.dart';
 import 'note_markdown.dart';
@@ -55,7 +57,9 @@ class ItemCard extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(child: _AttachmentMosaic(itemId: item.id, attachments: attachments)),
+        Expanded(
+          child: _AttachmentMosaic(itemId: item.id, attachments: attachments),
+        ),
         if (item.text.isNotEmpty) ...[
           const SizedBox(height: 6),
           Text(item.text, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
@@ -155,12 +159,20 @@ class ItemCard extends StatelessWidget {
         if (_kind == ItemKind.link)
           PopupMenuItem(
             value: () => _openLink(context),
-            child: const ListTile(leading: Icon(Icons.open_in_new), title: Text('Open link'), contentPadding: EdgeInsets.zero),
+            child: const ListTile(
+              leading: Icon(Icons.open_in_new),
+              title: Text('Open link'),
+              contentPadding: EdgeInsets.zero,
+            ),
           ),
         if (service.groupOf(item) != null)
           PopupMenuItem(
             value: () => service.setItemsGroup([item.id], null),
-            child: const ListTile(leading: Icon(Icons.output), title: Text('Remove from group'), contentPadding: EdgeInsets.zero),
+            child: const ListTile(
+              leading: Icon(Icons.output),
+              title: Text('Remove from group'),
+              contentPadding: EdgeInsets.zero,
+            ),
           ),
         PopupMenuItem(
           value: () => confirmRemoveItem(context, item.id),
@@ -180,54 +192,63 @@ class ItemCard extends StatelessWidget {
     final progress = service.transferProgress(item.id);
     return Card(
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () => openItem(context, item),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Links draw their own icon, attachments their thumbnails.
-              if (_kind == ItemKind.text && item.attachments.isEmpty) ...[
-                const Icon(Icons.notes, size: 28),
-                const SizedBox(height: 8),
-              ],
-              Expanded(child: _content(context)),
-              ValueListenableBuilder(
-                valueListenable: progress,
-                builder: (context, progress, _) => progress == null
-                    ? const SizedBox.shrink()
-                    : Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(2),
-                          child: LinearProgressIndicator(minHeight: 3, value: progress.fraction),
-                        ),
-                      ),
-              ),
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  ValueListenableBuilder(
-                    valueListenable: progress,
-                    builder: (context, progress, _) => _statusIcon(context, service, progress),
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Tooltip(
-                      message: formatAbsolute(DateTime.fromMillisecondsSinceEpoch(item.createdAtMs.toInt())),
-                      child: Text(
-                        formatRelative(DateTime.fromMillisecondsSinceEpoch(item.createdAtMs.toInt())),
-                        style: Theme.of(context).textTheme.bodySmall,
-                        overflow: TextOverflow.ellipsis,
+      child: Stack(
+        children: [
+          Positioned.fill(child: _body(context, service, progress)),
+          if (item.expiresAtMs != null) Positioned(top: 6, right: 6, child: BurnBadge(expiresAtMs: item.expiresAtMs!)),
+        ],
+      ),
+    );
+  }
+
+  Widget _body(BuildContext context, ItemsModel service, ValueListenable<TransferProgressInfo?> progress) {
+    return InkWell(
+      onTap: () => openItem(context, item),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Links draw their own icon, attachments their thumbnails.
+            if (_kind == ItemKind.text && item.attachments.isEmpty) ...[
+              const Icon(Icons.notes, size: 28),
+              const SizedBox(height: 8),
+            ],
+            Expanded(child: _content(context)),
+            ValueListenableBuilder(
+              valueListenable: progress,
+              builder: (context, progress, _) => progress == null
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(2),
+                        child: LinearProgressIndicator(minHeight: 3, value: progress.fraction),
                       ),
                     ),
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                ValueListenableBuilder(
+                  valueListenable: progress,
+                  builder: (context, progress, _) => _statusIcon(context, service, progress),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Tooltip(
+                    message: formatAbsolute(DateTime.fromMillisecondsSinceEpoch(item.createdAtMs.toInt())),
+                    child: Text(
+                      formatRelative(DateTime.fromMillisecondsSinceEpoch(item.createdAtMs.toInt())),
+                      style: Theme.of(context).textTheme.bodySmall,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                  _actionsMenu(context, service),
-                ],
-              ),
-            ],
-          ),
+                ),
+                _actionsMenu(context, service),
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -296,10 +317,26 @@ class _AttachmentMosaic extends StatelessWidget {
       1 => tile(0),
       2 => Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [Expanded(child: tile(0)), gap, Expanded(child: tile(1))],
+        children: [
+          Expanded(child: tile(0)),
+          gap,
+          Expanded(child: tile(1)),
+        ],
       ),
-      3 => Column(children: [row([0, 1]), gap, row([2])]),
-      _ => Column(children: [row([0, 1]), gap, row([2, 3])]),
+      3 => Column(
+        children: [
+          row([0, 1]),
+          gap,
+          row([2]),
+        ],
+      ),
+      _ => Column(
+        children: [
+          row([0, 1]),
+          gap,
+          row([2, 3]),
+        ],
+      ),
     };
   }
 }
