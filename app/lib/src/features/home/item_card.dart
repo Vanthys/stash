@@ -86,7 +86,7 @@ class ItemCard extends StatelessWidget {
     return LinkPreviewCard(uri: uri, fallback: fallback, compact: true);
   }
 
-  /// Laid out at natural height, clipped and faded out at the bottom.
+  /// Only a prefix is laid out, at natural height, clipped and faded out at the bottom.
   Widget _note() {
     return IgnorePointer(
       child: ShaderMask(
@@ -101,7 +101,7 @@ class ItemCard extends StatelessWidget {
           child: OverflowBox(
             alignment: Alignment.topLeft,
             maxHeight: double.infinity,
-            child: NoteMarkdown(data: item.text, compact: true),
+            child: NoteMarkdown(data: notePreview(item.text), compact: true),
           ),
         ),
       ),
@@ -302,4 +302,17 @@ class _AttachmentMosaic extends StatelessWidget {
       _ => Column(children: [row([0, 1]), gap, row([2, 3])]),
     };
   }
+}
+
+/// A card shows a few lines, so only a prefix cut at a line boundary is rendered; cost stays flat as notes grow.
+String notePreview(String text, {int maxChars = 1500, int maxLines = 40}) {
+  if (text.length <= maxChars && '\n'.allMatches(text).length < maxLines) return text;
+  final head = text.substring(0, text.length < maxChars ? text.length : maxChars);
+  var end = 0;
+  for (var lines = 0; lines < maxLines; lines++) {
+    final next = head.indexOf('\n', end);
+    if (next < 0) return end == 0 ? head : head.substring(0, end);
+    end = next + 1;
+  }
+  return head.substring(0, end);
 }
