@@ -18,6 +18,9 @@ import '../../rust_api.dart';
 /// Mobile has no user-visible filesystem to save into; the share sheet is the save action there.
 bool get _useShareSheet => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
+/// Matches what `saveAttachment` does: share on mobile, write a file elsewhere.
+IconData get saveIcon => _useShareSheet ? Icons.ios_share : Icons.save_alt;
+
 /// Saves an attachment: the share sheet on mobile, a save dialog elsewhere.
 Future<void> saveAttachment(BuildContext context, Uint8List itemId, AttachmentView attachment) async {
   final model = context.read<ItemsModel>();
@@ -127,7 +130,7 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
         actions: [
           IconButton(
             tooltip: 'Save',
-            icon: const Icon(Icons.ios_share),
+            icon: Icon(saveIcon),
             onPressed: () => saveAttachment(context, widget.itemId, _attachment),
           ),
         ],
@@ -226,7 +229,7 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
                 const SizedBox(height: 24),
                 FilledButton.icon(
                   onPressed: () => saveAttachment(context, widget.itemId, _attachment),
-                  icon: const Icon(Icons.ios_share),
+                  icon: Icon(saveIcon),
                   label: const Text('Save'),
                 ),
               ],

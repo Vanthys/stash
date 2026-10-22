@@ -305,7 +305,7 @@ class _AttachmentTile extends StatelessWidget {
       subtitle: Text(formatBytes(attachment.sizeBytes.toInt())),
       trailing: IconButton(
         tooltip: 'Save',
-        icon: const Icon(Icons.ios_share),
+        icon: Icon(saveIcon),
         onPressed: () => saveAttachment(context, item.id, attachment),
       ),
       onTap: () => Navigator.of(context).push(
