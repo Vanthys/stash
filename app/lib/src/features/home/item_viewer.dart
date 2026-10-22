@@ -9,6 +9,7 @@ import '../../core/utils/relative_time.dart';
 import '../../rust_api.dart';
 import 'attachment_thumbnail.dart';
 import 'attachment_viewer.dart';
+import 'burn_badge.dart';
 import 'item_status.dart';
 import 'link_preview_card.dart';
 import 'note_markdown.dart';
@@ -238,6 +239,10 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
                 if (item.attachments.isNotEmpty) ...[
                   const SizedBox(width: 8),
                   Text('· ${formatBytes(totalBytes.toInt())}', style: Theme.of(context).textTheme.bodySmall),
+                ],
+                if (item.expiresAtMs != null) ...[
+                  const SizedBox(width: 8),
+                  BurnBadge(expiresAtMs: item.expiresAtMs!),
                 ],
               ],
             ),

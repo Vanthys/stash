@@ -182,7 +182,8 @@ impl StashHandle {
         Ok(self.sync_item(to_item_id(id)?).await)
     }
 
-    /// `attachments` are blob ids from `attachment_stage`. An item without
+    /// `attachments` are blob ids from `attachment_stage`. `ttl_ms` makes the
+    /// item expire that long from now, on every device. An item without
     /// attachments is broadcast right away. One with attachments (long text
     /// becomes one) is only stored, unsynced: call `item_retry_sync` to upload
     /// and broadcast it.
@@ -191,6 +192,7 @@ impl StashHandle {
         text: String,
         attachments: Vec<Vec<u8>>,
         group_id: Option<Vec<u8>>,
+        ttl_ms: Option<u64>,
     ) -> Result<ItemView, ApiError> {
         let blob_ids = attachments.into_iter().map(to_blob_id).collect::<Result<Vec<_>, _>>()?;
         let group_id = group_id.map(to_group_id).transpose()?;
@@ -203,7 +205,11 @@ impl StashHandle {
         };
 
         let mut engine = self.engine.lock().await;
-        let op = engine.add_item(now_ms(), text, attachments, group_id).map_err(err)?;
+        let now = now_ms();
+        let expires_at = ttl_ms.map(|ttl| now.saturating_add(ttl));
+        let op = engine
+            .add_item_expiring(now, text, attachments, group_id, expires_at)
+            .map_err(err)?;
         {
             let mut staged = self.staged.lock().unwrap();
             for id in &blob_ids {
@@ -302,6 +308,25 @@ impl StashHandle {
         let ops = engine.remove_items(now_ms(), &item_ids);
         self.publish_item_ops(engine, ops).await;
         Ok(())
+    }
+
+    /// Removes the items whose expiry has passed, here only: every device does
+    /// the same on its own. Call on start, on resume and now and then while the
+    /// app is open. Returns how many went.
+    pub async fn items_purge_expired(&self) -> usize {
+        let purged = self.engine.lock().await.purge_expired(now_ms());
+        for item in &purged {
+            for attachment in &item.attachments {
+                if let Err(e) = self.thumbnails.delete(&attachment.blob_id) {
+                    eprintln!("stash-bridge: failed to delete expired thumbnail: {e}");
+                }
+            }
+            self.pending_sync.lock().unwrap().remove(&item.item_id);
+            self.emit(StashEvent::ItemRemoved {
+                id: item.item_id.to_vec(),
+            });
+        }
+        purged.len()
     }
 
     /// Broadcasts local item ops in order, then tells the app about each.

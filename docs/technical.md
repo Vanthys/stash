@@ -82,6 +82,7 @@ message StashItem {
   string text                     = 4; // at most 64 KB; the only field an edit changes
   repeated Attachment attachments = 5; // fixed once sent
   optional bytes group_id         = 6; // items with the same id are shown and handled together
+  optional uint64 expires_at      = 7; // wall-clock ms; every device drops the item after it
 }
 
 message Attachment {
@@ -98,6 +99,7 @@ message Attachment {
 * **Derived kind:** The kind isn't stored. Text only is a note, a bare http(s) URL is a link, and an item with attachments takes their shared kind (image, video, PDF), or "file" when they differ. Kind filters match an item if any of its attachments has that kind.
 * **Edits:** Attachments are fixed once sent, so an edit only replaces `text`, and LWW on the whole item (section 5) stays correct.
 * **Groups:** There is no group record. Items sharing a `group_id` form a group, so LWW stays per item and nothing has to exist before the first member. A group's name is a separate `ItemOp::NameGroup`, last write wins per group id; an empty name falls back to the first item. Searching a group's name finds its items.
+* **Ephemeral items:** `expires_at` is fixed once sent, so an edit can't change it and LWW can't undo it. Each device removes expired items on its own (text, blobs, thumbnails, search entries, and the stored `Add` ops), so no message is sent for it. An `Add` that is already expired on arrival is dropped, so a stale peer or replay can't bring the item back. It is meant for things you don't want to keep, not secrets: like disappearing messages elsewhere it relies on well-behaved devices, and nothing stops a copy. The relay can't see `expires_at` and relies on its own bounded queues.
 * **Versioning:** `PROTOCOL_VERSION` in `core/schema` is bumped on every breaking change to what devices send each other; golden tests pin the encodings. Local item databases carry their own format version and are reset, not migrated, when it changes.
 
 ---

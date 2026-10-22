@@ -141,6 +141,7 @@ mod tests {
             text: text.to_string(),
             attachments: Vec::new(),
             group_id: None,
+            expires_at: None,
         }
     }
 

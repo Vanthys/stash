@@ -36,7 +36,7 @@ impl StashHandle {
         let staged = self
             .attachment_stage(name.to_string(), mime_type.to_string(), bytes, None)
             .await?;
-        self.item_add(String::new(), vec![staged.blob_id], None).await
+        self.item_add(String::new(), vec![staged.blob_id], None, None).await
     }
 }
 
@@ -103,7 +103,10 @@ async fn item_add_against_a_private_relay_syncs_with_the_right_passphrase() {
     let response_bytes = a.pairing_accept(request_bytes).await.unwrap().response_bytes;
     b.pairing_apply_response(response_bytes).await.unwrap();
 
-    let view = a.item_add("should sync".to_string(), Vec::new(), None).await.unwrap();
+    let view = a
+        .item_add("should sync".to_string(), Vec::new(), None, None)
+        .await
+        .unwrap();
     assert!(view.synced, "the matching passphrase must authenticate successfully");
 }
 
@@ -112,7 +115,10 @@ async fn create_new_then_add_item_lists_it() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;
     let (handle, _dir) = new_handle(&relay_url).await;
 
-    let view = handle.item_add("hello".to_string(), Vec::new(), None).await.unwrap();
+    let view = handle
+        .item_add("hello".to_string(), Vec::new(), None, None)
+        .await
+        .unwrap();
     assert_eq!(view.text, "hello");
     assert!(view.attachments.is_empty());
     assert_eq!(view.kind, ItemKind::Text);
@@ -137,7 +143,7 @@ async fn create_new_with_no_relay_still_works_as_a_local_item_store() {
     .unwrap();
 
     let view = handle
-        .item_add("local only".to_string(), Vec::new(), None)
+        .item_add("local only".to_string(), Vec::new(), None, None)
         .await
         .unwrap();
     assert_eq!(view.text, "local only");
@@ -176,7 +182,10 @@ async fn item_add_with_no_relay_against_a_real_group_marks_the_item_unsynced_not
     assert!(accepted.relay_error.is_some());
     b.pairing_apply_response(accepted.response_bytes).await.unwrap();
 
-    let view = a.item_add("no relay".to_string(), Vec::new(), None).await.unwrap();
+    let view = a
+        .item_add("no relay".to_string(), Vec::new(), None, None)
+        .await
+        .unwrap();
     assert!(
         !view.synced,
         "no relay configured means broadcasting to a real fellow member fails"
@@ -191,7 +200,12 @@ async fn items_list_is_always_newest_first() {
 
     let mut added = Vec::new();
     for i in 0..8 {
-        added.push(handle.item_add(format!("item {i}"), Vec::new(), None).await.unwrap());
+        added.push(
+            handle
+                .item_add(format!("item {i}"), Vec::new(), None, None)
+                .await
+                .unwrap(),
+        );
     }
 
     let listed = handle.items_list().await.unwrap();
@@ -212,7 +226,10 @@ async fn pairing_then_sync_now_converges_two_handles() {
     let response_bytes = a.pairing_accept(request_bytes).await.unwrap().response_bytes;
     b.pairing_apply_response(response_bytes).await.unwrap();
 
-    let view = a.item_add("via bridge".to_string(), Vec::new(), None).await.unwrap();
+    let view = a
+        .item_add("via bridge".to_string(), Vec::new(), None, None)
+        .await
+        .unwrap();
 
     // The Join broadcast from `pairing_accept` also counts as applied.
     let summary = b.sync_now().await.unwrap();
@@ -252,7 +269,7 @@ async fn pairing_accept_auto_delivers_a_response_the_new_device_can_poll_for() {
     b.pairing_apply_response(response_bytes).await.unwrap();
 
     let view = a
-        .item_add("via relay auto-delivery".to_string(), Vec::new(), None)
+        .item_add("via relay auto-delivery".to_string(), Vec::new(), None, None)
         .await
         .unwrap();
     b.sync_now().await.unwrap();
@@ -408,7 +425,7 @@ async fn item_edit_then_remove_updates_the_list() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;
     let (handle, _dir) = new_handle(&relay_url).await;
 
-    let added = handle.item_add("v1".to_string(), Vec::new(), None).await.unwrap();
+    let added = handle.item_add("v1".to_string(), Vec::new(), None, None).await.unwrap();
     let edited = handle
         .item_edit(added.id.clone(), "v2".to_string())
         .await
@@ -446,7 +463,7 @@ async fn resync_all_lets_a_late_joining_member_see_a_pre_existing_item() {
     let (a, _a_dir) = new_handle(&relay_url).await;
 
     let view = a
-        .item_add("added before c existed".to_string(), Vec::new(), None)
+        .item_add("added before c existed".to_string(), Vec::new(), None, None)
         .await
         .unwrap();
 
@@ -480,7 +497,10 @@ async fn subscribe_events_observes_an_item_upsert() {
     let (handle, _dir) = new_handle(&relay_url).await;
 
     let mut events = Box::pin(handle.events_stream());
-    let view = handle.item_add("observed".to_string(), Vec::new(), None).await.unwrap();
+    let view = handle
+        .item_add("observed".to_string(), Vec::new(), None, None)
+        .await
+        .unwrap();
 
     let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.next())
         .await
@@ -535,11 +555,11 @@ async fn items_query_searches_filters_and_groups() {
     let (handle, _dir) = new_handle(&relay_url).await;
 
     let note = handle
-        .item_add("Rust sync design notes".to_string(), Vec::new(), None)
+        .item_add("Rust sync design notes".to_string(), Vec::new(), None, None)
         .await
         .unwrap();
     let link = handle
-        .item_add("https://docs.rs/rusqlite".to_string(), Vec::new(), None)
+        .item_add("https://docs.rs/rusqlite".to_string(), Vec::new(), None, None)
         .await
         .unwrap();
     assert_eq!(note.kind, ItemKind::Text);
@@ -612,6 +632,7 @@ async fn two_files_and_a_note_sync_as_one_item_and_are_searchable() {
             "homework for monday".into(),
             vec![first.blob_id.clone(), second.blob_id.clone()],
             None,
+            None,
         )
         .await
         .unwrap();
@@ -665,11 +686,11 @@ async fn items_sharing_a_group_id_keep_it_across_sync() {
 
     let group = new_group_id();
     let first = a
-        .item_add("first".into(), Vec::new(), Some(group.clone()))
+        .item_add("first".into(), Vec::new(), Some(group.clone()), None)
         .await
         .unwrap();
     let second = a
-        .item_add("second".into(), Vec::new(), Some(group.clone()))
+        .item_add("second".into(), Vec::new(), Some(group.clone()), None)
         .await
         .unwrap();
     assert_eq!(first.group_id.as_ref(), Some(&group));
@@ -684,7 +705,12 @@ async fn items_sharing_a_group_id_keep_it_across_sync() {
 async fn item_add_refuses_an_attachment_that_was_never_staged() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;
     let (handle, _dir) = new_handle(&relay_url).await;
-    assert!(handle.item_add(String::new(), vec![vec![0u8; 32]], None).await.is_err());
+    assert!(
+        handle
+            .item_add(String::new(), vec![vec![0u8; 32]], None, None)
+            .await
+            .is_err()
+    );
     assert!(handle.items_list().await.unwrap().is_empty());
 }
 
@@ -716,8 +742,8 @@ async fn a_device_invited_by_a_second_member_syncs_with_everyone() {
         assert_eq!(handle.members_list().await.unwrap().len(), 3);
     }
 
-    let from_a = a.item_add("from A".into(), Vec::new(), None).await.unwrap();
-    let from_c = c.item_add("from C".into(), Vec::new(), None).await.unwrap();
+    let from_a = a.item_add("from A".into(), Vec::new(), None, None).await.unwrap();
+    let from_c = c.item_add("from C".into(), Vec::new(), None, None).await.unwrap();
     assert!(from_a.synced && from_c.synced);
     for handle in [&a, &b, &c] {
         handle.sync_now().await.unwrap();
@@ -759,7 +785,7 @@ async fn a_group_name_syncs_and_reaches_a_late_joiner_through_resync() {
     pair(&a, &b).await;
 
     let group = new_group_id();
-    a.item_add("photo".into(), Vec::new(), Some(group.clone()))
+    a.item_add("photo".into(), Vec::new(), Some(group.clone()), None)
         .await
         .unwrap();
     a.group_rename(group.clone(), "  Japan trip ".into()).await.unwrap();
@@ -782,4 +808,41 @@ async fn a_group_name_syncs_and_reaches_a_late_joiner_through_resync() {
     let items = c.items_list().await.unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].group_name.as_deref(), Some("Japan trip"));
+}
+
+#[tokio::test]
+async fn an_item_with_a_ttl_expires_and_the_app_is_told() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (handle, _dir) = new_handle(&relay_url).await;
+
+    let burning = handle
+        .item_add("burn".to_string(), Vec::new(), None, Some(1_000))
+        .await
+        .unwrap();
+    let kept = handle
+        .item_add("keep".to_string(), Vec::new(), None, None)
+        .await
+        .unwrap();
+    let expires_at = burning.expires_at_ms.expect("a ttl sets an expiry");
+    assert!(expires_at >= burning.created_at_ms + 1_000);
+    assert_eq!(kept.expires_at_ms, None);
+
+    assert_eq!(handle.items_purge_expired().await, 0);
+
+    let mut events = Box::pin(handle.events_stream());
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    assert_eq!(handle.items_purge_expired().await, 1);
+
+    let removed = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while let Some(event) = futures_util::StreamExt::next(&mut events).await {
+            if let StashEvent::ItemRemoved { id } = event {
+                return id;
+            }
+        }
+        unreachable!("the event stream ended")
+    })
+    .await
+    .expect("an ItemRemoved event");
+    assert_eq!(removed, burning.id);
+    assert_eq!(handle.items_list().await.unwrap(), vec![kept]);
 }

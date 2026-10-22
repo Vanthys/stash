@@ -96,6 +96,7 @@ mod tests {
             text: text.into(),
             attachments: Vec::new(),
             group_id: None,
+            expires_at: None,
         }
     }
 
