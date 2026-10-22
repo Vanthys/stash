@@ -249,11 +249,16 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
               actions: [TextButton(onPressed: () => Navigator.of(context).maybePop(), child: const Text('Close'))],
             ),
           Expanded(
-            child: ListView(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              children: [
-                if (item.text.isNotEmpty) Padding(padding: const EdgeInsets.all(16), child: _textBody(item)),
-                for (final attachment in item.attachments) _AttachmentTile(item: item, attachment: attachment),
+            child: CustomScrollView(
+              slivers: [
+                const SliverToBoxAdapter(child: SizedBox(height: 8)),
+                if (item.text.isNotEmpty)
+                  SliverPadding(padding: const EdgeInsets.all(16), sliver: _textBody(item)),
+                SliverList.builder(
+                  itemCount: item.attachments.length,
+                  itemBuilder: (context, i) => _AttachmentTile(item: item, attachment: item.attachments[i]),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 8)),
               ],
             ),
           ),
@@ -263,18 +268,20 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   }
 
   Widget _textBody(ItemView item) {
-    if (item.kind != ItemKind.link) return NoteMarkdown(data: item.text);
+    if (item.kind != ItemKind.link) return NoteMarkdownSliver(data: item.text);
     final uri = Uri.tryParse(item.text.trim());
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (uri != null) LinkPreviewCard(uri: uri, fallback: const SizedBox.shrink()),
-        InkWell(
-          onTap: _openLink,
-          child: Text(item.text, style: const TextStyle(color: Colors.blue, decoration: TextDecoration.underline)),
-        ),
-      ],
+    return SliverToBoxAdapter(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (uri != null) LinkPreviewCard(uri: uri, fallback: const SizedBox.shrink()),
+          InkWell(
+            onTap: _openLink,
+            child: Text(item.text, style: const TextStyle(color: Colors.blue, decoration: TextDecoration.underline)),
+          ),
+        ],
+      ),
     );
   }
 }
