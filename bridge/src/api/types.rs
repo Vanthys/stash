@@ -172,6 +172,8 @@ pub enum SyncPathView {
 pub struct SyncSummaryView {
     pub applied: usize,
     pub rejected: usize,
+    /// From devices on another protocol version, so unreadable. They need the same app version.
+    pub incompatible: usize,
 }
 
 impl From<sync::SyncSummary> for SyncSummaryView {
@@ -179,6 +181,7 @@ impl From<sync::SyncSummary> for SyncSummaryView {
         Self {
             applied: s.applied,
             rejected: s.rejected,
+            incompatible: s.incompatible,
         }
     }
 }

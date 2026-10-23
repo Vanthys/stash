@@ -379,7 +379,8 @@ class _SyncSection extends StatelessWidget {
               : Text(
                   'Last: ${path == SyncPathView.direct ? 'direct' : 'relay'} · '
                   '${summary?.applied ?? 0} applied, ${summary?.rejected ?? 0} rejected · '
-                  '${formatRelative(lastSync)}',
+                  '${formatRelative(lastSync)}'
+                  '${(summary?.incompatible.toInt() ?? 0) > 0 ? '\n${summary!.incompatible} from a device on another version, update the apps to match' : ''}',
                 ),
           trailing: service.syncing ? const CircularProgressIndicator() : const Icon(Icons.chevron_right),
           onTap: service.syncing

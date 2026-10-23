@@ -237,7 +237,8 @@ async fn pairing_then_sync_now_converges_two_handles() {
         summary,
         SyncSummaryView {
             applied: 2,
-            rejected: 0
+            rejected: 0,
+            incompatible: 0
         }
     );
 
@@ -485,7 +486,8 @@ async fn resync_all_lets_a_late_joining_member_see_a_pre_existing_item() {
         summary,
         SyncSummaryView {
             applied: 1,
-            rejected: 0
+            rejected: 0,
+            incompatible: 0
         }
     );
     assert_eq!(c.items_list().await.unwrap(), vec![view]);
@@ -845,4 +847,27 @@ async fn an_item_with_a_ttl_expires_and_the_app_is_told() {
     .expect("an ItemRemoved event");
     assert_eq!(removed, burning.id);
     assert_eq!(handle.items_list().await.unwrap(), vec![kept]);
+}
+
+#[tokio::test]
+async fn pairing_with_a_device_on_another_protocol_version_says_so() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (handle, _dir) = new_handle(&relay_url).await;
+
+    let mut request = handle.pairing_request_bytes().await.unwrap();
+    // The first four bytes are the sender's protocol version.
+    request[..4].copy_from_slice(&(stash_schema::PROTOCOL_VERSION + 1).to_be_bytes());
+
+    let error = handle.pairing_accept(request.clone()).await.unwrap_err().to_string();
+    assert!(error.contains("protocol version"), "{error}");
+    assert!(
+        error.contains(&(stash_schema::PROTOCOL_VERSION + 1).to_string()),
+        "{error}"
+    );
+
+    let error = handle.pairing_apply_response(request).await.unwrap_err().to_string();
+    assert!(error.contains("protocol version"), "{error}");
+
+    let error = handle.pairing_accept(b"hello".to_vec()).await.unwrap_err().to_string();
+    assert!(error.contains("not a stash pairing code"), "{error}");
 }

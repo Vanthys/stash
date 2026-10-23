@@ -26,7 +26,7 @@ use stash_engine::sync;
 use stash_engine::{AttachmentError, EditError, Engine};
 use stash_schema::{
     Attachment, BlobId, DeviceId, DevicePublicIdentity, GroupId, ItemId, ItemOp, LogEntry, MembershipOp, PairResponse,
-    StashItem, wire,
+    StashItem,
 };
 use stash_storage::ThumbnailStore;
 use stash_transport::{DirectListener, MailboxClient};

@@ -9,7 +9,8 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use stash_schema::{DeviceId, LogEntry, MailboxToken, WireEnvelope, wire};
+use stash_schema::version::{self, Received, VersionError};
+use stash_schema::{DeviceId, LogEntry, MailboxToken, WireEnvelope};
 use stash_transport::{DirectConnection, DirectError, MailboxClient, TransportError};
 
 use crate::{Engine, EngineError};
@@ -19,6 +20,8 @@ pub enum SyncError {
     Engine(EngineError),
     Transport(TransportError),
     Direct(DirectError),
+    /// The other device speaks another protocol version.
+    Incompatible(VersionError),
 }
 
 impl From<EngineError> for SyncError {
@@ -45,6 +48,7 @@ impl std::fmt::Display for SyncError {
             SyncError::Engine(e) => write!(f, "{e}"),
             SyncError::Transport(e) => write!(f, "{e}"),
             SyncError::Direct(e) => write!(f, "{e}"),
+            SyncError::Incompatible(e) => write!(f, "{e}"),
         }
     }
 }
@@ -56,6 +60,8 @@ pub struct SyncSummary {
     pub applied: usize,
     /// Envelopes that failed to decode, decrypt or verify. Dropped, not fatal.
     pub rejected: usize,
+    /// Messages from devices on another protocol version. Dropped: they can't be read.
+    pub incompatible: usize,
 }
 
 pub async fn pull_and_apply(
@@ -68,9 +74,16 @@ pub async fn pull_and_apply(
 
     let mut summary = SyncSummary::default();
     for bytes in raw {
-        let Ok(envelope) = wire::decode::<WireEnvelope>(&bytes) else {
-            summary.rejected += 1;
-            continue;
+        let envelope = match version::decode::<WireEnvelope>(&bytes) {
+            Received::Message(envelope) => envelope,
+            Received::Incompatible(_) => {
+                summary.incompatible += 1;
+                continue;
+            }
+            Received::Malformed => {
+                summary.rejected += 1;
+                continue;
+            }
         };
         match engine.open_from_mailbox(now_ms, &envelope) {
             Ok(_) => summary.applied += 1,
@@ -88,7 +101,7 @@ pub async fn broadcast(engine: &Engine, client: &MailboxClient, entry: &LogEntry
 /// callers can release the engine lock before the network calls.
 pub async fn push_sealed(client: &MailboxClient, sealed: Vec<(MailboxToken, WireEnvelope)>) -> Result<(), SyncError> {
     for (token, envelope) in sealed {
-        let bytes = wire::encode(&envelope).expect("a freshly sealed WireEnvelope always encodes");
+        let bytes = version::encode(&envelope);
         client.push(&token, bytes).await?;
     }
     Ok(())
@@ -105,7 +118,7 @@ pub async fn broadcast_epoch_rotate(
     broadcast(engine, client, &entry).await?;
 
     for envelope in engine.seal_for_control_all_members(&entry)? {
-        let bytes = wire::encode(&envelope).expect("a freshly sealed ControlEnvelope always encodes");
+        let bytes = version::encode(&envelope);
         client.push(&envelope.control_token, bytes).await?;
     }
     Ok(())
@@ -126,7 +139,7 @@ pub async fn notify_removed(
         LogEntry::EpochRotate(rotate.clone()),
     ] {
         let envelope = engine.seal_for_control(removed, &entry)?;
-        let bytes = wire::encode(&envelope).expect("a freshly sealed ControlEnvelope always encodes");
+        let bytes = version::encode(&envelope);
         client.push(&envelope.control_token, bytes).await?;
     }
     Ok(())
@@ -143,9 +156,16 @@ pub async fn pull_and_apply_control(
 
     let mut summary = SyncSummary::default();
     for bytes in raw {
-        let Ok(envelope) = wire::decode::<stash_schema::ControlEnvelope>(&bytes) else {
-            summary.rejected += 1;
-            continue;
+        let envelope = match version::decode::<stash_schema::ControlEnvelope>(&bytes) {
+            Received::Message(envelope) => envelope,
+            Received::Incompatible(_) => {
+                summary.incompatible += 1;
+                continue;
+            }
+            Received::Malformed => {
+                summary.rejected += 1;
+                continue;
+            }
         };
         match engine.open_from_control(now_ms, &envelope) {
             Ok(_) => summary.applied += 1,
@@ -164,7 +184,7 @@ pub async fn deliver_pair_response(
     response: &stash_schema::PairResponse,
 ) -> Result<(), SyncError> {
     let token = stash_crdt::pair_response_token(recipient);
-    let bytes = wire::encode(response).expect("a freshly built PairResponse always encodes");
+    let bytes = version::encode(response);
     client.push(&token, bytes).await?;
     Ok(())
 }
@@ -176,9 +196,18 @@ pub async fn poll_pair_response(
 ) -> Result<Option<stash_schema::PairResponse>, SyncError> {
     let token = stash_crdt::pair_response_token(own_device_id);
     let raw = client.pull(&token).await?;
-    Ok(raw
-        .iter()
-        .find_map(|bytes| wire::decode::<stash_schema::PairResponse>(bytes).ok()))
+    let mut incompatible = None;
+    for bytes in &raw {
+        match version::decode::<stash_schema::PairResponse>(bytes) {
+            Received::Message(response) => return Ok(Some(response)),
+            Received::Incompatible(e) => incompatible = Some(e),
+            Received::Malformed => {}
+        }
+    }
+    match incompatible {
+        Some(e) => Err(SyncError::Incompatible(e)),
+        None => Ok(None),
+    }
 }
 
 pub async fn send_over_direct(
@@ -188,7 +217,7 @@ pub async fn send_over_direct(
     entry: &LogEntry,
 ) -> Result<(), SyncError> {
     let (_token, envelope) = engine.seal_for(recipient, entry)?;
-    let bytes = wire::encode(&envelope).expect("a freshly sealed WireEnvelope always encodes");
+    let bytes = version::encode(&envelope);
     conn.send_frame(&bytes).await?;
     Ok(())
 }
@@ -201,9 +230,16 @@ pub async fn recv_over_direct(
 ) -> Result<SyncSummary, SyncError> {
     let mut summary = SyncSummary::default();
     while let Some(bytes) = conn.recv_frame().await? {
-        let Ok(envelope) = wire::decode::<WireEnvelope>(&bytes) else {
-            summary.rejected += 1;
-            continue;
+        let envelope = match version::decode::<WireEnvelope>(&bytes) {
+            Received::Message(envelope) => envelope,
+            Received::Incompatible(_) => {
+                summary.incompatible += 1;
+                continue;
+            }
+            Received::Malformed => {
+                summary.rejected += 1;
+                continue;
+            }
         };
         match engine.open_from_mailbox(now_ms, &envelope) {
             Ok(_) => summary.applied += 1,
@@ -244,7 +280,7 @@ pub async fn send_to_peer(
     }
 
     let (token, envelope) = engine.seal_for(recipient, entry)?;
-    let bytes = wire::encode(&envelope).expect("a freshly sealed WireEnvelope always encodes");
+    let bytes = version::encode(&envelope);
     mailbox_client.push(&token, bytes).await?;
     Ok(SendPath::Relay)
 }
