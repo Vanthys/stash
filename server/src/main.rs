@@ -38,6 +38,12 @@ async fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
 
+    info!(
+        version = env!("CARGO_PKG_VERSION"),
+        protocol = stash_schema::PROTOCOL_VERSION,
+        "stash-server: starting"
+    );
+
     let bind_addr = std::env::var("STASH_RELAY_BIND").unwrap_or_else(|_| "127.0.0.1:7420".to_string());
     let blob_dir = std::env::var("STASH_RELAY_DATA_DIR").unwrap_or_else(|_| "./relay-data".to_string());
 

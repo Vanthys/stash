@@ -2,7 +2,7 @@ name: stash
 description: "End-to-end encrypted personal sync for notes, links and files."
 publish_to: 'none'
 
-version: 1.0.0+1
+version: 0.1.0+1
 
 environment:
   sdk: ^3.13.2
