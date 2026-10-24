@@ -29,7 +29,7 @@ async fn item_sync_over_a_real_relay_converges_two_engines() {
     // Shortcut for pairing.
     b.epoch = a.current_epoch().cloned();
 
-    let op = a.add_item(now(), "text/plain", b"hello from A".to_vec());
+    let op = a.add_item(now(), "hello from A", Vec::new(), None).unwrap();
     let item_id = match &op {
         ItemOp::Add(item) => item.item_id,
         _ => unreachable!(),
@@ -42,10 +42,11 @@ async fn item_sync_over_a_real_relay_converges_two_engines() {
         summary,
         SyncSummary {
             applied: 1,
-            rejected: 0
+            rejected: 0,
+            ..Default::default()
         }
     );
-    assert_eq!(b.get_item(&item_id).unwrap().inline_payload, b"hello from A");
+    assert_eq!(b.get_item(&item_id).unwrap().text, "hello from A");
 }
 
 #[tokio::test]
@@ -70,7 +71,8 @@ async fn a_stray_garbage_frame_is_rejected_not_fatal() {
         summary,
         SyncSummary {
             applied: 0,
-            rejected: 1
+            rejected: 1,
+            ..Default::default()
         }
     );
 }
@@ -83,7 +85,7 @@ async fn item_sync_over_a_direct_tcp_connection_converges_two_engines() {
     a.apply_membership_op(&b.own_join_op()).unwrap();
     b.epoch = a.current_epoch().cloned();
 
-    let op = a.add_item(now(), "text/plain", b"hello over LAN".to_vec());
+    let op = a.add_item(now(), "hello over LAN", Vec::new(), None).unwrap();
     let item_id = match &op {
         ItemOp::Add(item) => item.item_id,
         _ => unreachable!(),
@@ -108,10 +110,11 @@ async fn item_sync_over_a_direct_tcp_connection_converges_two_engines() {
         summary,
         SyncSummary {
             applied: 1,
-            rejected: 0
+            rejected: 0,
+            ..Default::default()
         }
     );
-    assert_eq!(b.get_item(&item_id).unwrap().inline_payload, b"hello over LAN");
+    assert_eq!(b.get_item(&item_id).unwrap().text, "hello over LAN");
 }
 
 async fn paired_engines_with_relay() -> (Engine, Engine, MailboxClient, tempfile::TempDir) {
@@ -132,7 +135,7 @@ async fn send_to_peer_prefers_direct_when_a_live_address_is_known() {
     let listener = stash_transport::DirectListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
 
-    let op = a.add_item(now(), "text/plain", b"prefer direct".to_vec());
+    let op = a.add_item(now(), "prefer direct", Vec::new(), None).unwrap();
     let item_id = match &op {
         ItemOp::Add(item) => item.item_id,
         _ => unreachable!(),
@@ -148,7 +151,7 @@ async fn send_to_peer_prefers_direct_when_a_live_address_is_known() {
 
     assert_eq!(path, SendPath::Direct);
     recv_over_direct(&mut accepted_conn, &mut b, now()).await.unwrap();
-    assert_eq!(b.get_item(&item_id).unwrap().inline_payload, b"prefer direct");
+    assert_eq!(b.get_item(&item_id).unwrap().text, "prefer direct");
 
     let summary = pull_and_apply(&mut b, &client, now()).await.unwrap();
     assert_eq!(summary, SyncSummary::default());
@@ -159,7 +162,7 @@ async fn send_to_peer_falls_back_to_relay_with_no_known_address() {
     let (mut a, mut b, client, _dir) = paired_engines_with_relay().await;
     let b_device_id = b.device_id();
 
-    let op = a.add_item(now(), "text/plain", b"no address known".to_vec());
+    let op = a.add_item(now(), "no address known", Vec::new(), None).unwrap();
     let item_id = match &op {
         ItemOp::Add(item) => item.item_id,
         _ => unreachable!(),
@@ -182,10 +185,11 @@ async fn send_to_peer_falls_back_to_relay_with_no_known_address() {
         summary,
         SyncSummary {
             applied: 1,
-            rejected: 0
+            rejected: 0,
+            ..Default::default()
         }
     );
-    assert_eq!(b.get_item(&item_id).unwrap().inline_payload, b"no address known");
+    assert_eq!(b.get_item(&item_id).unwrap().text, "no address known");
 }
 
 #[tokio::test]
@@ -199,7 +203,7 @@ async fn send_to_peer_falls_back_to_relay_when_direct_is_refused() {
         listener.local_addr().unwrap()
     };
 
-    let op = a.add_item(now(), "text/plain", b"direct is stale".to_vec());
+    let op = a.add_item(now(), "direct is stale", Vec::new(), None).unwrap();
     let item_id = match &op {
         ItemOp::Add(item) => item.item_id,
         _ => unreachable!(),
@@ -222,10 +226,11 @@ async fn send_to_peer_falls_back_to_relay_when_direct_is_refused() {
         summary,
         SyncSummary {
             applied: 1,
-            rejected: 0
+            rejected: 0,
+            ..Default::default()
         }
     );
-    assert_eq!(b.get_item(&item_id).unwrap().inline_payload, b"direct is stale");
+    assert_eq!(b.get_item(&item_id).unwrap().text, "direct is stale");
 }
 
 #[tokio::test]
@@ -254,7 +259,8 @@ async fn device_offline_during_rotation_recovers_by_polling_its_control_token() 
         recovery_summary,
         SyncSummary {
             applied: 1,
-            rejected: 0
+            rejected: 0,
+            ..Default::default()
         }
     );
     assert_eq!(d.current_epoch(), a.current_epoch());
@@ -309,9 +315,57 @@ async fn device_offline_across_multiple_rotations_catches_up_in_one_poll() {
         recovery_summary,
         SyncSummary {
             applied: 2,
-            rejected: 0
+            rejected: 0,
+            ..Default::default()
         }
     );
     assert_eq!(d.current_epoch(), a.current_epoch());
     assert_eq!(d.current_epoch().unwrap().epoch, 3);
+}
+
+/// What a device on another protocol version would push.
+fn from_another_version(payload: &[u8]) -> Vec<u8> {
+    let mut bytes = version::frame(payload);
+    bytes[..4].copy_from_slice(&(stash_schema::PROTOCOL_VERSION + 1).to_be_bytes());
+    bytes
+}
+
+#[tokio::test]
+async fn messages_from_another_protocol_version_are_counted_not_mistaken_for_garbage() {
+    let (client, _dir) = spawn_test_relay().await;
+    let mut engine = Engine::new_genesis(DeviceIdentity::generate());
+    let token = engine.own_mailbox_token().unwrap();
+
+    client
+        .push(&token, from_another_version(b"whatever the new format is"))
+        .await
+        .unwrap();
+    client.push(&token, b"not a wire envelope".to_vec()).await.unwrap();
+
+    let summary = pull_and_apply(&mut engine, &client, now()).await.unwrap();
+    assert_eq!(
+        summary,
+        SyncSummary {
+            applied: 0,
+            rejected: 1,
+            incompatible: 1
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_pair_response_from_another_protocol_version_is_reported_as_such() {
+    let (client, _dir) = spawn_test_relay().await;
+    let new_device = Engine::new_genesis(DeviceIdentity::generate());
+    let token = stash_crdt::pair_response_token(&new_device.device_id());
+    client.push(&token, from_another_version(b"x")).await.unwrap();
+
+    let result = poll_pair_response(&client, &new_device.device_id()).await;
+    match result {
+        Err(SyncError::Incompatible(VersionError::Mismatch { ours, theirs })) => {
+            assert_eq!(ours, stash_schema::PROTOCOL_VERSION);
+            assert_eq!(theirs, ours + 1);
+        }
+        other => panic!("expected an incompatible error, got {other:?}"),
+    }
 }

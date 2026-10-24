@@ -179,7 +179,9 @@ mod tests {
         let background = BackgroundSync::spawn(Arc::clone(&b), client.clone(), None, Duration::from_millis(20));
         let mut ticks = background.subscribe();
 
-        let op = a.add_item(1_700_000_000_000, "text/plain", b"via background loop".to_vec());
+        let op = a
+            .add_item(1_700_000_000_000, "via background loop", Vec::new(), None)
+            .unwrap();
         let item_id = match &op {
             ItemOp::Add(item) => item.item_id,
             _ => unreachable!(),
@@ -189,7 +191,7 @@ mod tests {
         recv_matching(&mut ticks, |t| matches!(t, SyncTick::MailboxPolled(s) if s.applied > 0)).await;
 
         let guard = b.lock().await;
-        assert_eq!(guard.get_item(&item_id).unwrap().inline_payload, b"via background loop");
+        assert_eq!(guard.get_item(&item_id).unwrap().text, "via background loop");
     }
 
     #[tokio::test]
@@ -213,7 +215,9 @@ mod tests {
         let background = BackgroundSync::spawn(Arc::clone(&b), client, Some(listener), Duration::from_secs(3600));
         let mut ticks = background.subscribe();
 
-        let op = a.add_item(1_700_000_000_000, "text/plain", b"via direct accept".to_vec());
+        let op = a
+            .add_item(1_700_000_000_000, "via direct accept", Vec::new(), None)
+            .unwrap();
         let item_id = match &op {
             ItemOp::Add(item) => item.item_id,
             _ => unreachable!(),
@@ -231,7 +235,7 @@ mod tests {
         .await;
 
         let guard = b.lock().await;
-        assert_eq!(guard.get_item(&item_id).unwrap().inline_payload, b"via direct accept");
+        assert_eq!(guard.get_item(&item_id).unwrap().text, "via direct accept");
     }
 
     #[tokio::test]

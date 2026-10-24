@@ -1,4 +1,5 @@
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:mime/mime.dart';
 import 'package:provider/provider.dart';
@@ -10,8 +11,7 @@ Future<void> showComposeSheet(BuildContext context) {
   return showModalBottomSheet(context: context, isScrollControlled: true, builder: (_) => const _ComposeSheet());
 }
 
-enum _ComposeKind { text, link, file }
-
+/// A note, a link, files, or any mix: text plus attachments, like an email.
 class _ComposeSheet extends StatefulWidget {
   const _ComposeSheet();
 
@@ -19,10 +19,18 @@ class _ComposeSheet extends StatefulWidget {
   State<_ComposeSheet> createState() => _ComposeSheetState();
 }
 
+const _defaultTtl = Duration(days: 1);
+const _ttlPresets = [('1 hour', Duration(hours: 1)), ('1 day', _defaultTtl), ('1 week', Duration(days: 7))];
+
 class _ComposeSheetState extends State<_ComposeSheet> {
-  _ComposeKind _kind = _ComposeKind.text;
   final _textController = TextEditingController();
-  PlatformFile? _pickedFile;
+  final List<PlatformFile> _files = [];
+
+  /// Each file as its own item in one group, instead of one item with all files.
+  bool _separate = false;
+
+  /// Null keeps the item for good.
+  Duration? _ttl;
   bool _busy = false;
   String? _error;
 
@@ -32,22 +40,22 @@ class _ComposeSheetState extends State<_ComposeSheet> {
     super.dispose();
   }
 
-  Future<void> _pickFile() async {
-    final file = await FilePicker.pickFile();
-    if (file != null) {
-      setState(() => _pickedFile = file);
-    }
+  Future<void> _pickFiles() async {
+    final picked = await FilePicker.pickFiles();
+    if (picked.isNotEmpty) setState(() => _files.addAll(picked));
   }
 
-  String? _validate() => switch (_kind) {
-    _ComposeKind.text || _ComposeKind.link => _textController.text.trim().isEmpty ? 'Nothing to add' : null,
-    _ComposeKind.file => _pickedFile == null ? 'Pick a file first' : null,
-  };
+  NewAttachment _attachment(PlatformFile file) => NewAttachment(
+    name: file.name,
+    mimeType: lookupMimeType(file.name) ?? 'application/octet-stream',
+    readBytes: file.readAsBytes,
+    path: kIsWeb ? null : file.path,
+  );
 
   Future<void> _submit() async {
-    final invalid = _validate();
-    if (invalid != null) {
-      setState(() => _error = invalid);
+    final text = _textController.text;
+    if (text.trim().isEmpty && _files.isEmpty) {
+      setState(() => _error = 'Nothing to add');
       return;
     }
     final service = context.read<ItemsModel>();
@@ -56,18 +64,11 @@ class _ComposeSheetState extends State<_ComposeSheet> {
       _error = null;
     });
     try {
-      switch (_kind) {
-        case _ComposeKind.text:
-          await service.addTextItem(_textController.text);
-        case _ComposeKind.link:
-          await service.addLinkItem(_textController.text.trim());
-        case _ComposeKind.file:
-          final file = _pickedFile!;
-          await service.addFileItem(
-            mimeType: lookupMimeType(file.name) ?? 'application/octet-stream',
-            fileName: file.name,
-            readBytes: file.readAsBytes,
-          );
+      final files = _files.map(_attachment).toList();
+      if (_separate && files.length > 1) {
+        await service.addGroup(text: text, files: files, ttl: _ttl);
+      } else {
+        await service.addItem(text: text, files: files, ttl: _ttl);
       }
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
@@ -80,53 +81,74 @@ class _ComposeSheetState extends State<_ComposeSheet> {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: EdgeInsets.only(
-        left: 24,
-        right: 24,
-        top: 24,
-        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-      ),
+      padding: EdgeInsets.only(left: 24, right: 24, top: 24, bottom: MediaQuery.of(context).viewInsets.bottom + 24),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text('Add to stash', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 16),
-          SegmentedButton<_ComposeKind>(
-            segments: const [
-              ButtonSegment(value: _ComposeKind.text, label: Text('Note'), icon: Icon(Icons.notes)),
-              ButtonSegment(value: _ComposeKind.link, label: Text('Link'), icon: Icon(Icons.link)),
-              ButtonSegment(value: _ComposeKind.file, label: Text('File'), icon: Icon(Icons.attach_file)),
-            ],
-            selected: {_kind},
-            onSelectionChanged: (s) => setState(() => _kind = s.first),
+          TextField(
+            controller: _textController,
+            minLines: 3,
+            maxLines: 8,
+            autofocus: true,
+            decoration: const InputDecoration(
+              hintText: 'Write a note or paste a link...',
+              border: OutlineInputBorder(),
+            ),
           ),
-          const SizedBox(height: 16),
-          switch (_kind) {
-            _ComposeKind.text => TextField(
-              controller: _textController,
-              minLines: 3,
-              maxLines: 8,
-              autofocus: true,
-              decoration: const InputDecoration(hintText: 'Write a note...', border: OutlineInputBorder()),
+          const SizedBox(height: 12),
+          if (_files.isNotEmpty) ...[
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final file in _files)
+                  InputChip(
+                    avatar: const Icon(Icons.attach_file, size: 18),
+                    label: Text(file.name, overflow: TextOverflow.ellipsis),
+                    onDeleted: _busy ? null : () => setState(() => _files.remove(file)),
+                  ),
+              ],
             ),
-            _ComposeKind.link => TextField(
-              controller: _textController,
-              autofocus: true,
-              keyboardType: TextInputType.url,
-              decoration: const InputDecoration(hintText: 'https://...', border: OutlineInputBorder()),
+            const SizedBox(height: 8),
+          ],
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: _busy ? null : _pickFiles,
+              icon: const Icon(Icons.attach_file),
+              label: Text(_files.isEmpty ? 'Attach files' : 'Attach more'),
             ),
-            _ComposeKind.file => OutlinedButton.icon(
-              onPressed: _pickFile,
-              icon: const Icon(Icons.folder_open),
-              label: Text(_pickedFile?.name ?? 'Choose a file'),
+          ),
+          if (_files.length > 1)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Add as separate items'),
+              subtitle: const Text('Each file becomes its own item, grouped together'),
+              value: _separate,
+              onChanged: _busy ? null : (on) => setState(() => _separate = on),
             ),
-          },
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Burn after a while'),
+            subtitle: const Text('Disappears from every device'),
+            value: _ttl != null,
+            onChanged: _busy ? null : (on) => setState(() => _ttl = on ? _defaultTtl : null),
+          ),
+          if (_ttl != null)
+            SegmentedButton<Duration>(
+              showSelectedIcon: false,
+              segments: [for (final (label, ttl) in _ttlPresets) ButtonSegment(value: ttl, label: Text(label))],
+              selected: {_ttl!},
+              onSelectionChanged: _busy ? null : (selection) => setState(() => _ttl = selection.single),
+            ),
           if (_error != null) ...[
             const SizedBox(height: 8),
             Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
           ],
-          const SizedBox(height: 24),
+          const SizedBox(height: 16),
           FilledButton(
             onPressed: _busy ? null : _submit,
             child: _busy ? const CircularProgressIndicator() : const Text('Add'),

@@ -3,10 +3,9 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/app_log.dart';
 import '../../core/services/link_preview.dart';
+import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/services/theme_settings.dart';
-import '../../core/utils/describe_error.dart';
-import '../../core/utils/looks_like_url.dart';
 import '../../core/utils/relative_time.dart';
 import '../../rust_api.dart';
 import '../devices/nodes.dart';
@@ -14,6 +13,7 @@ import 'about_section.dart';
 import 'appearance_section.dart';
 import 'debug_section.dart';
 import 'logs_section.dart';
+import 'relay_page.dart';
 
 enum _Group {
   appearance('Appearance', Icons.palette_outlined),
@@ -241,7 +241,7 @@ class _SyncRelayBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Column(children: [_RelayStatus(), _SyncSection(), Divider(), _RelaySection()]);
+    return const Column(children: [_RelayStatus(), _SyncSection()]);
   }
 }
 
@@ -279,7 +279,7 @@ class _RelayStatusState extends State<_RelayStatus> {
     if (!service.hasRelay) {
       icon = Icons.cloud_off_outlined;
       title = 'No relay configured';
-      detail = 'Items stay on this device and nothing syncs. Add a relay below.';
+      detail = 'Items stay on this device and nothing syncs. Tap to add a relay.';
       background = scheme.surfaceContainerHighest;
       foreground = scheme.onSurface;
     } else if (service.sync.syncError != null) {
@@ -290,31 +290,38 @@ class _RelayStatusState extends State<_RelayStatus> {
       foreground = scheme.onErrorContainer;
     } else {
       icon = Icons.cloud_done_outlined;
-      final host = _url == null ? null : Uri.tryParse(_url!)?.host;
-      title = host == null || host.isEmpty ? 'Relay configured' : 'Relay: $host';
+      title = _url == null ? 'Relay configured' : 'Relay: ${relayDisplayName(_url!)}';
       detail = lastSync == null ? 'Not synced yet' : 'Last synced ${formatRelative(lastSync)}';
       background = scheme.secondaryContainer;
       foreground = scheme.onSecondaryContainer;
     }
     return Padding(
       padding: const EdgeInsets.all(16),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(16)),
-        child: Row(
-          children: [
-            Icon(icon, color: foreground),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: TextStyle(color: foreground, fontWeight: FontWeight.w600)),
-                  if (detail != null) Text(detail, style: TextStyle(color: foreground)),
-                ],
-              ),
+      child: Material(
+        color: background,
+        borderRadius: BorderRadius.circular(16),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const RelayPage())),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Icon(icon, color: foreground),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: TextStyle(color: foreground, fontWeight: FontWeight.w600)),
+                      if (detail != null) Text(detail, style: TextStyle(color: foreground)),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right, color: foreground),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -379,7 +386,8 @@ class _SyncSection extends StatelessWidget {
               : Text(
                   'Last: ${path == SyncPathView.direct ? 'direct' : 'relay'} · '
                   '${summary?.applied ?? 0} applied, ${summary?.rejected ?? 0} rejected · '
-                  '${formatRelative(lastSync)}',
+                  '${formatRelative(lastSync)}'
+                  '${(summary?.incompatible.toInt() ?? 0) > 0 ? '\n${summary!.incompatible} from a device on another version, update the apps to match' : ''}',
                 ),
           trailing: service.syncing ? const CircularProgressIndicator() : const Icon(Icons.chevron_right),
           onTap: service.syncing
@@ -393,124 +401,6 @@ class _SyncSection extends StatelessWidget {
                     }
                   }
                 },
-        ),
-      ],
-    );
-  }
-}
-
-class _RelaySection extends StatefulWidget {
-  const _RelaySection();
-
-  @override
-  State<_RelaySection> createState() => _RelaySectionState();
-}
-
-class _RelaySectionState extends State<_RelaySection> {
-  final _urlController = TextEditingController();
-  final _passphraseController = TextEditingController();
-  bool _obscurePassphrase = true;
-  bool _loaded = false;
-  bool _saving = false;
-
-  @override
-  void initState() {
-    super.initState();
-    final service = context.read<StashService>();
-    Future.wait([service.relayUrl(), service.relayPassphrase()]).then((results) {
-      if (mounted) {
-        setState(() {
-          _urlController.text = results[0] ?? '';
-          _passphraseController.text = results[1] ?? '';
-          _loaded = true;
-        });
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _urlController.dispose();
-    _passphraseController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final service = context.read<StashService>();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Padding(
-          padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Text(
-            'All devices in a stash must use the same relay and passphrase. '
-            'Devices joining later get these settings from the pairing code.',
-            style: TextStyle(fontSize: 12),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: TextField(
-            controller: _urlController,
-            enabled: _loaded,
-            decoration: const InputDecoration(
-              labelText: 'Relay URL (leave blank for purely local use)',
-              border: OutlineInputBorder(),
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          child: TextField(
-            controller: _passphraseController,
-            enabled: _loaded,
-            obscureText: _obscurePassphrase,
-            decoration: InputDecoration(
-              labelText: 'Passphrase (leave blank for a public relay)',
-              border: const OutlineInputBorder(),
-              suffixIcon: IconButton(
-                icon: Icon(_obscurePassphrase ? Icons.visibility_off : Icons.visibility),
-                onPressed: () => setState(() => _obscurePassphrase = !_obscurePassphrase),
-              ),
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              onPressed: !_loaded || _saving
-                  ? null
-                  : () async {
-                      final url = normalizeRelayUrl(_urlController.text);
-                      if (url != null && !looksLikeUrl(url)) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Enter a full http(s):// relay URL, or leave it blank')),
-                        );
-                        return;
-                      }
-                      setState(() => _saving = true);
-                      final messenger = ScaffoldMessenger.of(context);
-                      try {
-                        await service.setRelay(
-                          url: url,
-                          passphrase: normalizeRelayPassphrase(_passphraseController.text),
-                        );
-                        _urlController.text = url ?? '';
-                        messenger.showSnackBar(const SnackBar(content: Text('Relay settings saved and applied')));
-                      } catch (e) {
-                        messenger.showSnackBar(
-                          SnackBar(content: Text('Could not apply relay settings: ${describeError(e)}')),
-                        );
-                      } finally {
-                        if (mounted) setState(() => _saving = false);
-                      }
-                    },
-              child: Text(_saving ? 'Saving...' : 'Save'),
-            ),
-          ),
         ),
       ],
     );

@@ -1,11 +1,12 @@
 //! Replicated item log: LWW on `modified_at` (HLC) per item, with one-way
 //! tombstones. Every add mints a fresh `ItemId`, so there is no add/remove
 //! race on one id. A removed id never comes back, whatever a late edit's
-//! timestamp. See technical.md section 5.
+//! timestamp. Group names are a second LWW map, keyed by group id.
+//! See technical.md section 5.
 
 use std::collections::HashMap;
 
-use stash_schema::{HlcTimestamp, ItemId, ItemOp, StashItem};
+use stash_schema::{GroupId, HlcTimestamp, ItemId, ItemOp, StashItem};
 
 /// Time-sortable UUID v7.
 pub fn new_item_id() -> ItemId {
@@ -17,6 +18,8 @@ pub struct ItemLog {
     active: HashMap<ItemId, StashItem>,
     /// Tombstone HLC per id, kept so `compact_tombstones` can age them out.
     tombstones: HashMap<ItemId, HlcTimestamp>,
+    /// Latest name per group, with when it was set.
+    group_names: HashMap<GroupId, (String, HlcTimestamp)>,
 }
 
 impl ItemLog {
@@ -29,7 +32,42 @@ impl ItemLog {
         match op {
             ItemOp::Add(item) => self.apply_add(item),
             ItemOp::Remove { item_id, tombstone_at } => self.apply_remove(item_id, tombstone_at),
+            ItemOp::NameGroup {
+                group_id,
+                name,
+                named_at,
+            } => self.apply_name_group(group_id, name, named_at),
         }
+    }
+
+    /// LWW on `named_at`, tiebreak on the name so all replicas pick the same winner.
+    fn apply_name_group(&mut self, group_id: GroupId, name: String, named_at: HlcTimestamp) {
+        let newer = self
+            .group_names
+            .get(&group_id)
+            .is_none_or(|(current, current_at)| (named_at, &name) > (*current_at, current));
+        if newer {
+            self.group_names.insert(group_id, (name, named_at));
+        }
+    }
+
+    /// `None` if the group was never named or its name was cleared.
+    pub fn group_name(&self, group_id: &GroupId) -> Option<&str> {
+        self.group_names
+            .get(group_id)
+            .map(|(name, _)| name.as_str())
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Every group name as its op, for resending to other devices.
+    pub fn group_name_ops(&self) -> impl Iterator<Item = ItemOp> + '_ {
+        self.group_names
+            .iter()
+            .map(|(group_id, (name, named_at))| ItemOp::NameGroup {
+                group_id: *group_id,
+                name: name.clone(),
+                named_at: *named_at,
+            })
     }
 
     fn apply_add(&mut self, item: StashItem) {
@@ -100,9 +138,10 @@ mod tests {
             item_id,
             created_at,
             modified_at,
-            content_type: "text/plain".to_string(),
-            inline_payload: text.as_bytes().to_vec(),
-            attachment: None,
+            text: text.to_string(),
+            attachments: Vec::new(),
+            group_id: None,
+            expires_at: None,
         }
     }
 
@@ -120,7 +159,7 @@ mod tests {
         let mut log = ItemLog::new();
         log.apply(ItemOp::Add(item(id, ts, ts, "hello")));
 
-        assert_eq!(log.get(&id).unwrap().inline_payload, b"hello");
+        assert_eq!(log.get(&id).unwrap().text, "hello");
         assert_eq!(log.len(), 1);
     }
 
@@ -135,12 +174,12 @@ mod tests {
         let mut in_order = ItemLog::new();
         in_order.apply(ItemOp::Add(early_edit.clone()));
         in_order.apply(ItemOp::Add(late_edit.clone()));
-        assert_eq!(in_order.get(&id).unwrap().inline_payload, b"v2");
+        assert_eq!(in_order.get(&id).unwrap().text, "v2");
 
         let mut out_of_order = ItemLog::new();
         out_of_order.apply(ItemOp::Add(late_edit));
         out_of_order.apply(ItemOp::Add(early_edit));
-        assert_eq!(out_of_order.get(&id).unwrap().inline_payload, b"v2");
+        assert_eq!(out_of_order.get(&id).unwrap().text, "v2");
     }
 
     #[test]
@@ -174,6 +213,40 @@ mod tests {
         log.apply(ItemOp::Add(add.clone()));
         log.apply(ItemOp::Add(add));
         assert_eq!(log.len(), 1);
+    }
+
+    #[test]
+    fn latest_group_name_wins_regardless_of_arrival_order() {
+        let mut clock = HlcClock::new(&[1u8; 32]);
+        let group = [7u8; 16];
+        let first = ItemOp::NameGroup {
+            group_id: group,
+            name: "Trip".to_string(),
+            named_at: clock.next(1_000),
+        };
+        let second = ItemOp::NameGroup {
+            group_id: group,
+            name: "Japan trip".to_string(),
+            named_at: clock.next(2_000),
+        };
+
+        for order in [[first.clone(), second.clone()], [second.clone(), first.clone()]] {
+            let mut log = ItemLog::new();
+            for op in order {
+                log.apply(op);
+            }
+            assert_eq!(log.group_name(&group), Some("Japan trip"));
+        }
+
+        let mut log = ItemLog::new();
+        log.apply(second);
+        log.apply(ItemOp::NameGroup {
+            group_id: group,
+            name: String::new(),
+            named_at: clock.next(3_000),
+        });
+        assert_eq!(log.group_name(&group), None, "an empty name clears it");
+        assert_eq!(log.group_name_ops().count(), 1, "the clear is still resent");
     }
 
     #[test]

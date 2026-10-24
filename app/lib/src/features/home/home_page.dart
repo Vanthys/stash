@@ -9,11 +9,17 @@ import 'package:flutter/services.dart';
 import 'package:mime/mime.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/utils/item_ids.dart';
 import '../../rust_api.dart';
 import '../compose/compose.dart';
 import '../settings/settings_page.dart';
+import 'grid_layout.dart';
+import 'grid_sections.dart';
+import 'group_card.dart';
 import 'item_card.dart';
+import 'item_drag.dart';
 import 'item_search_bar.dart';
 
 class HomePage extends StatefulWidget {
@@ -63,6 +69,7 @@ class _HomePageState extends State<HomePage> {
     final items = context.watch<ItemsModel>();
     // Single values, so a sync poll doesn't rebuild the grid.
     final hasRelay = context.select<StashService, bool>((s) => s.hasRelay);
+    final removed = context.select<StashService, bool>((s) => s.removedFromGroup);
     final syncError = context.select<SyncModel, String?>((s) => s.syncError);
     final syncing = context.select<SyncModel, bool>((s) => s.syncing);
     final hasItems = items.items.isNotEmpty;
@@ -82,13 +89,24 @@ class _HomePageState extends State<HomePage> {
             appBar: _searching ? _searchAppBar() : _defaultAppBar(context, syncing, hasItems),
             body: Column(
               children: [
-                if (!hasRelay)
+                if (removed)
+                  _StatusBanner(
+                    icon: Icons.person_off_outlined,
+                    text:
+                        'This device was removed from the stash and no longer syncs. '
+                        'Reset it to start over or join again.',
+                    actionLabel: 'Reset',
+                    isError: true,
+                    onAction: () => _confirmReset(context),
+                  )
+                else if (!hasRelay)
                   _StatusBanner(
                     icon: Icons.cloud_off_outlined,
                     text: 'No relay configured — items stay on this device and nothing syncs.',
                     actionLabel: 'Set up relay',
-                    onAction: () => Navigator.of(context)
-                        .push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
+                    onAction: () =>
+                        Navigator.of(context)
+                            .push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
                   )
                 else if (syncError != null)
                   _StatusBanner(
@@ -96,8 +114,9 @@ class _HomePageState extends State<HomePage> {
                     text: 'Background sync is failing: $syncError',
                     actionLabel: 'Relay settings',
                     isError: true,
-                    onAction: () => Navigator.of(context)
-                        .push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
+                    onAction: () =>
+                        Navigator.of(context)
+                            .push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
                   ),
                 Expanded(
                   child: RefreshIndicator(
@@ -105,9 +124,9 @@ class _HomePageState extends State<HomePage> {
                     child: _HomeDropTarget(
                       child: _ItemGrid(
                         groups: items.results,
-                        pending: items.pendingFiles,
+                        pending: items.pendingItems,
                         query: items.query,
-                        stashEmpty: !hasItems && items.pendingFiles.isEmpty,
+                        stashEmpty: !hasItems && items.pendingItems.isEmpty,
                         filtering: items.isFiltering,
                       ),
                     ),
@@ -168,6 +187,22 @@ class _HomePageState extends State<HomePage> {
       ],
       bottom: const SearchFilterChips(),
     );
+  }
+
+  Future<void> _confirmReset(BuildContext context) async {
+    final stash = context.read<StashService>();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Reset this device?'),
+        content: const Text('Deletes all local data. Items stay on the devices still in the stash.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Reset')),
+        ],
+      ),
+    );
+    if (confirmed == true) await stash.resetLocalData();
   }
 
   Future<void> _syncNow(BuildContext context) async {
@@ -239,19 +274,25 @@ class _HomeDropTargetState extends State<_HomeDropTarget> {
 
   bool get _supportsDrop => !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
+  /// Everything dropped at once becomes one item.
   Future<void> _handleDrop(DropDoneDetails details) async {
+    if (details.files.isEmpty) return;
     final service = context.read<ItemsModel>();
-    for (final file in details.files) {
-      try {
-        await service.addFileItem(
-          mimeType: lookupMimeType(file.name) ?? 'application/octet-stream',
-          fileName: file.name,
-          readBytes: file.readAsBytes,
-        );
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to add ${file.name}: $e')));
-        }
+    try {
+      await service.addItem(
+        files: [
+          for (final file in details.files)
+            NewAttachment(
+              name: file.name,
+              mimeType: lookupMimeType(file.name) ?? 'application/octet-stream',
+              readBytes: file.readAsBytes,
+              path: file.path,
+            ),
+        ],
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to add the dropped files: $e')));
       }
     }
   }
@@ -303,9 +344,9 @@ class _HomeDropTargetState extends State<_HomeDropTarget> {
   }
 }
 
-class _ItemGrid extends StatelessWidget {
+class _ItemGrid extends StatefulWidget {
   final List<ItemGroup> groups;
-  final List<PendingFile> pending;
+  final List<PendingItem> pending;
   final ItemQuery query;
   final bool stashEmpty;
   final bool filtering;
@@ -318,20 +359,108 @@ class _ItemGrid extends StatelessWidget {
     required this.filtering,
   });
 
-  static const _gridDelegate = SliverGridDelegateWithMaxCrossAxisExtent(
-    maxCrossAxisExtent: 220,
-    mainAxisSpacing: 12,
-    crossAxisSpacing: 12,
-    childAspectRatio: 0.85,
+  @override
+  State<_ItemGrid> createState() => _ItemGridState();
+}
+
+class _ItemGridState extends State<_ItemGrid> {
+  /// Expanded groups, by group id key. Not persisted.
+  final Set<String> _expanded = {};
+
+  /// A plain item's card: dragged, or dropped onto to make a group.
+  Widget _plainItem(ItemView item) => ItemDropTarget(
+    key: ValueKey(base64Encode(item.id)),
+    target: item,
+    child: DraggableItem(
+      item: item,
+      child: ItemCard(item: item),
+    ),
   );
+
+  /// A card inside a group's panel: dragged only. The panel takes the drops,
+  /// so nothing looks like it would make a group within the group.
+  Widget _memberItem(ItemView item) => DraggableItem(
+    key: ValueKey(base64Encode(item.id)),
+    item: item,
+    child: ItemCard(item: item),
+  );
+
+  /// Expanded groups shrinking back into a card. They stay expanded until done.
+  final Set<String> _collapsing = {};
+
+  /// Groups whose card should fade in, having just collapsed.
+  final Set<String> _justCollapsed = {};
+
+  void _toggle(Uint8List groupId) {
+    final key = idKey(groupId);
+    setState(() {
+      if (!_expanded.contains(key)) {
+        _expanded.add(key);
+      } else if (!_collapsing.add(key)) {
+        // Tapped again while collapsing: grow back.
+        _collapsing.remove(key);
+      }
+    });
+  }
+
+  void _collapsed(String key) {
+    if (!mounted || !_collapsing.contains(key)) return;
+    setState(() {
+      _collapsing.remove(key);
+      _expanded.remove(key);
+      _justCollapsed.add(key);
+    });
+    Future.delayed(Motion.medium, () => _justCollapsed.remove(key));
+  }
+
+  // Keyed by id: cards hold thumbnail state that must not move to another item on reorder.
+  Widget _cell(Object entry, int span, GridMetrics metrics) => switch (entry) {
+    final ItemView item => _plainItem(item),
+    final PendingItem pending => _PendingItemCard(key: ObjectKey(pending), label: pending.label),
+    CollapsedGroup<ItemView>(:final members) => ItemDropTarget(
+      key: ValueKey('group:${idKey(members.first.groupId!)}'),
+      target: members.first,
+      child: FadeIn(
+        enabled: _justCollapsed.contains(idKey(members.first.groupId!)),
+        child: GroupCard(members: members, onExpand: () => _toggle(members.first.groupId!)),
+      ),
+    ),
+    ExpandedGroup<ItemView>(:final members) => GroupPanelDropTarget(
+      key: ValueKey('expanded:${idKey(members.first.groupId!)}'),
+      member: members.first,
+      builder: (drop) => ExpandedGroupPanel(
+        members: members,
+        metrics: metrics,
+        span: span,
+        itemBuilder: _memberItem,
+        drop: drop,
+        onCollapse: () => _toggle(members.first.groupId!),
+        collapsing: _collapsing.contains(idKey(members.first.groupId!)),
+        onCollapsed: () => _collapsed(idKey(members.first.groupId!)),
+      ),
+    ),
+    _ => throw StateError('unexpected grid entry'),
+  };
 
   @override
   Widget build(BuildContext context) {
-    if (stashEmpty) {
-      return const _EmptyState(child: Text('Nothing here yet. Tap + to add a note, link, or file.', textAlign: TextAlign.center));
+    if (widget.stashEmpty) {
+      return const _EmptyState(
+        child: Text('Nothing here yet. Tap + to add a note, link, or files.', textAlign: TextAlign.center),
+      );
     }
-    final grid = _placePending(groups, pending, query);
-    if (grid.isEmpty && filtering) {
+    final model = context.watch<ItemsModel>();
+    final sections = arrangeSections(
+      [for (final group in widget.groups) (group.key, group.label, group.items)],
+      groupOf: (item) => switch (model.groupOf(item)) {
+        final groupId? => idKey(groupId),
+        null => null,
+      },
+      membersOf: (key) => model.itemsInGroup(base64Decode(key)),
+      expanded: _expanded,
+    );
+    final grid = _placePending(sections, widget.pending, widget.query);
+    if (grid.isEmpty && widget.filtering) {
       final service = context.read<ItemsModel>();
       return _EmptyState(
         child: Column(
@@ -339,16 +468,13 @@ class _ItemGrid extends StatelessWidget {
           children: [
             const Text('No matching items.', textAlign: TextAlign.center),
             const SizedBox(height: 8),
-            TextButton(
-              onPressed: () => service.setQuery(service.query.cleared()),
-              child: const Text('Clear filters'),
-            ),
+            TextButton(onPressed: () => service.setQuery(service.query.cleared()), child: const Text('Clear filters')),
           ],
         ),
       );
     }
     final headerStyle = Theme.of(context).textTheme.titleSmall;
-    return CustomScrollView(
+    final scroll = CustomScrollView(
       // So pull-to-refresh works with few items.
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
@@ -358,74 +484,79 @@ class _ItemGrid extends StatelessWidget {
               key: ValueKey('header:${group.key}'),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                child: Text('${group.label} · ${group.entries.length}', style: headerStyle),
+                child: Text('${group.label} · ${group.itemCount}', style: headerStyle),
               ),
             ),
           SliverPadding(
             key: ValueKey('grid:${group.key}'),
             padding: const EdgeInsets.all(12),
-            sliver: SliverGrid.builder(
-              gridDelegate: _gridDelegate,
-              itemCount: group.entries.length,
-              // Keyed by id: cards hold thumbnail state that must not move to another item on reorder.
-              itemBuilder: (context, index) => switch (group.entries[index]) {
-                final ItemView item => ItemCard(key: ValueKey(base64Encode(item.id)), item: item),
-                final PendingFile file => _PendingFileCard(key: ObjectKey(file), name: file.name),
-                _ => throw StateError('unexpected grid entry'),
+            sliver: SliverLayoutBuilder(
+              builder: (context, constraints) {
+                final metrics = GridMetrics(constraints.crossAxisExtent);
+                // An expanded group spans as many columns as it has items, up to a full row.
+                final rows = packRows(
+                  group.entries,
+                  metrics.columns,
+                  (entry) => switch (entry) {
+                    ExpandedGroup(:final members) => members.length,
+                    _ => 1,
+                  },
+                );
+                return SliverList.separated(
+                  itemCount: rows.length,
+                  separatorBuilder: (context, _) => const SizedBox(height: GridMetrics.gap),
+                  itemBuilder: (context, index) => GridRowView(
+                    cells: rows[index],
+                    metrics: metrics,
+                    sizesItself: (entry) => entry is ExpandedGroup,
+                    cellBuilder: (entry, span) => _cell(entry, span, metrics),
+                  ),
+                );
               },
             ),
           ),
         ],
       ],
     );
+    return UngroupDropArea(child: scroll);
   }
 }
 
-/// A group of [ItemView]s and [PendingFile]s.
-class _GridGroup {
-  _GridGroup(this.key, this.label, this.entries);
-
-  final String key;
-  final String label;
-  final List<Object> entries;
-}
-
-/// Puts each pending file where its item will land, following the grouping
+/// Puts each pending item where its item will land, following the grouping
 /// and sort done in core/search/src/index.rs. Hidden during a text search,
 /// since its match can't be predicted.
-List<_GridGroup> _placePending(List<ItemGroup> groups, List<PendingFile> pending, ItemQuery query) {
-  final grid = [for (final g in groups) _GridGroup(g.key, g.label, [...g.items])];
+List<GridSection> _placePending(List<GridSection> grid, List<PendingItem> pending, ItemQuery query) {
   if (query.text.trim().isNotEmpty) return grid;
   final oldestFirst = query.sort == SortOrder.createdAsc;
-  // Oldest first, so the newest file ends up at the far end.
-  for (final file in pending.reversed) {
-    if (query.kinds.isNotEmpty && !query.kinds.contains(file.kind)) continue;
+  // Oldest first, so the newest one ends up at the far end.
+  for (final item in pending.reversed) {
+    if (query.kinds.isNotEmpty && !query.kinds.contains(item.kind)) continue;
     final (key, label) = switch (query.groupBy) {
       GroupBy.none => ('all', ''),
-      GroupBy.kind => ('kind:${file.kind.name}', kindLabel(file.kind)),
+      GroupBy.kind => ('kind:${item.kind.name}', kindLabel(item.kind)),
       GroupBy.date => ('date:today', 'Today'),
     };
     var group = grid.where((g) => g.key == key).firstOrNull;
     if (group == null) {
-      group = _GridGroup(key, label, []);
+      group = GridSection(key, label, []);
       // Kind groups have a fixed order. Today comes first, or last when oldest first.
       final index = switch (query.groupBy) {
         GroupBy.kind => grid.indexWhere(
-          (g) => ItemKind.values.indexWhere((k) => 'kind:${k.name}' == g.key) > file.kind.index,
+          (g) => ItemKind.values.indexWhere((k) => 'kind:${k.name}' == g.key) > item.kind.index,
         ),
         _ => oldestFirst ? -1 : 0,
       };
       grid.insert(index < 0 ? grid.length : index, group);
     }
-    oldestFirst ? group.entries.add(file) : group.entries.insert(0, file);
+    oldestFirst ? group.entries.add(item) : group.entries.insert(0, item);
   }
   return grid;
 }
 
-class _PendingFileCard extends StatelessWidget {
-  final String name;
+class _PendingItemCard extends StatelessWidget {
+  final String label;
 
-  const _PendingFileCard({super.key, required this.name});
+  const _PendingItemCard({super.key, required this.label});
 
   @override
   Widget build(BuildContext context) {
@@ -439,7 +570,7 @@ class _PendingFileCard extends StatelessWidget {
             const Icon(Icons.attach_file, size: 28),
             const SizedBox(height: 8),
             Expanded(
-              child: Text(name, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+              child: Text(label, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
             ),
             ClipRRect(borderRadius: BorderRadius.circular(2), child: const LinearProgressIndicator(minHeight: 3)),
             const SizedBox(height: 4),

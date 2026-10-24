@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:stash/src/features/home/item_card.dart';
 import 'package:stash/src/features/home/note_markdown.dart';
 
 Future<void> _pump(WidgetTester tester, String data, {bool compact = false}) {
@@ -17,6 +18,7 @@ Future<void> _pump(WidgetTester tester, String data, {bool compact = false}) {
 int _formulas(WidgetTester tester) => find.byType(Math).evaluate().length;
 
 void main() {
+  _largeNoteTests();
   testWidgets('inline and display math render', (tester) async {
     await _pump(tester, r'Euler: $e^{i\pi} + 1 = 0$, also \(a^2\) and $$\sum_k k$$ inline.');
     expect(_formulas(tester), 3);
@@ -84,5 +86,45 @@ void main() {
     );
     expect(tester.takeException(), isNull);
     expect(_formulas(tester), greaterThan(0));
+  });
+}
+
+void _largeNoteTests() {
+  group('notePreview', () {
+    test('short text is untouched', () {
+      expect(notePreview('a\nb\nc'), 'a\nb\nc');
+    });
+
+    test('cuts at a line boundary', () {
+      final text = List.generate(500, (i) => 'line $i').join('\n');
+      final preview = notePreview(text, maxLines: 10);
+      expect(preview, '${List.generate(10, (i) => 'line $i').join('\n')}\n');
+    });
+
+    test('a single huge line is capped', () {
+      expect(notePreview('x' * 100000, maxChars: 100).length, 100);
+    });
+
+    test('char cap cuts back to the last full line', () {
+      final text = List.filled(100, 'abcdefghi').join('\n');
+      final preview = notePreview(text, maxChars: 25, maxLines: 40);
+      expect(preview, 'abcdefghi\nabcdefghi\n');
+    });
+  });
+
+  testWidgets('viewer sliver builds only the visible blocks', (tester) async {
+    final text = List.generate(300, (i) => 'Paragraph $i with some text.').join('\n\n');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CustomScrollView(slivers: [NoteMarkdownSliver(data: text)]),
+        ),
+      ),
+    );
+    expect(find.textContaining('Paragraph 0 ', findRichText: true), findsOneWidget);
+    expect(find.textContaining('Paragraph 299 ', findRichText: true), findsNothing);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -100000));
+    await tester.pump();
+    expect(find.textContaining('Paragraph 299 ', findRichText: true), findsOneWidget);
   });
 }

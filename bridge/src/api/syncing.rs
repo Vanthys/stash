@@ -16,6 +16,8 @@ impl StashHandle {
 
         let mut ticks = background.subscribe();
         let events = self.events.clone();
+        let engine = Arc::clone(&self.engine);
+        let removal_reported = Arc::clone(&self.removal_reported);
         tokio::spawn(async move {
             while let Ok(tick) = ticks.recv().await {
                 let (path, summary) = match tick {
@@ -27,6 +29,9 @@ impl StashHandle {
                         continue;
                     }
                 };
+                if summary.applied > 0 {
+                    report_removal(&*engine.lock().await, &removal_reported, &events);
+                }
                 let _ = events.send(StashEvent::SyncCompleted {
                     path,
                     summary: summary.into(),
@@ -51,9 +56,11 @@ impl StashHandle {
         let control = sync::pull_and_apply_control(&mut engine, &self.mailbox_client, now)
             .await
             .map_err(err)?;
+        self.report_removal(&engine);
         Ok(SyncSummaryView {
             applied: mailbox.applied + control.applied,
             rejected: mailbox.rejected + control.rejected,
+            incompatible: mailbox.incompatible + control.incompatible,
         })
     }
 

@@ -59,6 +59,9 @@ class StashService extends ChangeNotifier {
   Uint8List? ownDeviceId;
   bool hasRelay = false;
 
+  /// Another device removed this one. Nothing syncs until local data is reset.
+  bool removedFromGroup = false;
+
   /// Why a stored identity failed to open. Shown on onboarding next to reset.
   String? bootstrapError;
 
@@ -215,6 +218,7 @@ class StashService extends ChangeNotifier {
       handle.dispose();
     }
     ownDeviceId = null;
+    removedFromGroup = false;
     items.detach();
     sync.detach();
     devices.detach();
@@ -224,6 +228,7 @@ class StashService extends ChangeNotifier {
     _handle = handle;
     hasRelay = await _identityStore.relayUrl() != null;
     ownDeviceId = await handle.ownDeviceId();
+    removedFromGroup = await handle.isRemoved();
     await Future.wait([items.attach(), devices.attach()]);
     _eventSub = handle.subscribeEvents().listen(_onEvent);
     await sync.attach();
@@ -255,6 +260,10 @@ class StashService extends ChangeNotifier {
         sync.onError(message);
       case StashEvent_SyncCompleted(:final path, :final summary):
         sync.onCompleted(path, summary);
+      case StashEvent_RemovedFromGroup():
+        AppLog.instance.warning('this device was removed from the stash');
+        removedFromGroup = true;
+        notifyListeners();
     }
   }
 

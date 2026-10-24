@@ -30,13 +30,40 @@ fn maybe_derive_token() {
     std::process::exit(0);
 }
 
+fn print_banner() {
+    let disabled = std::env::var("STASH_RELAY_BANNER")
+        .is_ok_and(|v| matches!(v.trim().to_lowercase().as_str(), "0" | "false" | "no" | "off"));
+    if disabled {
+        return;
+    }
+    println!(
+        r"
+  ██▀██ ▀██▀ ██▀██ ██▀██ ██ ██
+  ██▄▄▄  ██  ██▄██ ██▄▄▄ ██▄██
+  ▄▄ █▓  █▓░ █▓░█▓ ▄▄ █▓ █▓░█▓
+  ▀▀▀▀▀  ▀▀  ▀▀ ▀▀ ▀▀▀▀▀ ▀▀ ▀▀
+
+  relay {} | protocol {}
+",
+        env!("CARGO_PKG_VERSION"),
+        stash_schema::PROTOCOL_VERSION
+    );
+}
+
 #[tokio::main]
 async fn main() {
     maybe_derive_token();
+    print_banner();
 
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
+
+    info!(
+        version = env!("CARGO_PKG_VERSION"),
+        protocol = stash_schema::PROTOCOL_VERSION,
+        "stash-server: starting"
+    );
 
     let bind_addr = std::env::var("STASH_RELAY_BIND").unwrap_or_else(|_| "127.0.0.1:7420".to_string());
     let blob_dir = std::env::var("STASH_RELAY_DATA_DIR").unwrap_or_else(|_| "./relay-data".to_string());

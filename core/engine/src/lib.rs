@@ -14,8 +14,9 @@ use stash_crdt::{
 };
 use stash_crypto::{CryptoError, DeviceIdentity};
 use stash_schema::{
-    AttachmentRef, DeviceId, DevicePublicIdentity, EpochCatchupRequest, EpochCatchupResponse, EpochRotate, ItemId,
-    ItemOp, LogEntry, MailboxToken, MembershipOp, PairResponse, StashItem, WireEnvelope,
+    Attachment, BlobId, DeviceId, DevicePublicIdentity, EpochCatchupRequest, EpochCatchupResponse, EpochRotate,
+    GroupId, ItemId, ItemOp, LogEntry, MAX_INLINE_TEXT, MailboxToken, MembershipOp, PairResponse, StashItem,
+    WireEnvelope,
 };
 use stash_search::{GroupKey, Query, SearchIndex};
 use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, StorageError, StorageKey};
@@ -25,6 +26,9 @@ pub mod sync;
 
 /// Fixed nonce is safe because every attachment gets a fresh single-use key.
 const ATTACHMENT_NONCE: [u8; 12] = [0u8; 12];
+
+/// Name of the attachment that holds text over `MAX_INLINE_TEXT`.
+const LONG_TEXT_NAME: &str = "note.txt";
 
 pub struct Engine {
     identity: DeviceIdentity,
@@ -41,6 +45,9 @@ pub struct Engine {
     epoch_store: Option<EpochStore>,
     /// Devices we've received a valid message from since process start.
     heard_from: HashSet<DeviceId>,
+    /// Left out of a rotation. A removal also shows in `membership`, but
+    /// the rotation can arrive first.
+    excluded: bool,
 }
 
 #[derive(Debug)]
@@ -113,6 +120,28 @@ impl std::fmt::Display for AttachmentError {
 }
 
 impl std::error::Error for AttachmentError {}
+
+#[derive(Debug)]
+pub enum EditError {
+    NotFound,
+    /// Attachments are fixed once sent, so long text can't move into one.
+    TextTooLong,
+}
+
+impl std::fmt::Display for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EditError::NotFound => write!(f, "the item no longer exists"),
+            EditError::TextTooLong => write!(
+                f,
+                "text is too long to edit, the limit is {} KB",
+                MAX_INLINE_TEXT / 1024
+            ),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
 
 #[derive(Debug)]
 pub enum EngineError {
@@ -188,6 +217,7 @@ impl Engine {
             search: SearchIndex::new(),
             clock,
             heard_from: HashSet::new(),
+            excluded: false,
             item_store: None,
             blob_store: None,
             membership_store: None,
@@ -265,7 +295,11 @@ impl Engine {
             items.apply(op);
         }
         let mut search = SearchIndex::new();
-        search.rebuild(items.active_items());
+        search.rebuild(
+            items
+                .active_items()
+                .map(|item| (item, item.group_id.and_then(|group| items.group_name(&group)))),
+        );
 
         let membership_store = MembershipOpStore::open(data_dir.join("membership.sqlite3"))?;
         let mut membership = MembershipSet::new();
@@ -291,6 +325,7 @@ impl Engine {
             search,
             clock,
             heard_from: HashSet::new(),
+            excluded: false,
             item_store: Some(item_store),
             blob_store: Some(blob_store),
             membership_store: Some(membership_store),
@@ -302,15 +337,32 @@ impl Engine {
     /// log, not from `op`, so an op that loses the LWW merge changes nothing.
     fn apply_item_op(&mut self, op: &ItemOp) {
         self.items.apply(op.clone());
-        let item_id = match op {
-            ItemOp::Add(item) => item.item_id,
-            ItemOp::Remove { item_id, .. } => *item_id,
-        };
-        match self.items.get(&item_id) {
-            Some(item) => self.search.upsert(item),
-            None => self.search.remove(&item_id),
+        match op {
+            ItemOp::Add(StashItem { item_id, .. }) | ItemOp::Remove { item_id, .. } => self.reindex(item_id),
+            // Every member matches the group's name in search.
+            ItemOp::NameGroup { group_id, .. } => {
+                let members: Vec<ItemId> = self
+                    .items
+                    .active_items()
+                    .filter(|item| item.group_id == Some(*group_id))
+                    .map(|item| item.item_id)
+                    .collect();
+                for item_id in &members {
+                    self.reindex(item_id);
+                }
+            }
         }
         self.persist(op);
+    }
+
+    fn reindex(&mut self, item_id: &ItemId) {
+        match self.items.get(item_id) {
+            Some(item) => {
+                let group_name = item.group_id.and_then(|group| self.items.group_name(&group));
+                self.search.upsert(item, group_name);
+            }
+            None => self.search.remove(item_id),
+        }
     }
 
     fn persist(&self, op: &ItemOp) {
@@ -373,14 +425,24 @@ impl Engine {
     pub fn accept_pair_request(&mut self, request: &MembershipOp) -> Result<PairResponse, EngineError> {
         self.apply_membership_op(request)?;
         let epoch = self.epoch.as_ref().ok_or(EngineError::NoEpoch)?;
-        Ok(crdt_accept_pair_request(&self.identity, epoch, request)?)
+        Ok(crdt_accept_pair_request(
+            &self.identity,
+            epoch,
+            &self.membership,
+            request,
+        )?)
     }
 
-    /// New device's half: adopts the responder as a member and its epoch.
+    /// New device's half: adopts the responder's members and its epoch.
     pub fn apply_pair_response(&mut self, response: &PairResponse) -> Result<(), EngineError> {
         let (sender_join, epoch_state) = crdt_apply_pair_response(&self.identity, response)?;
-        self.membership.apply(&sender_join)?;
-        self.persist_membership_op(&sender_join);
+        self.apply_membership_op(&sender_join)?;
+        for op in &response.members {
+            // Includes our own join. One bad op shouldn't cost the others.
+            if let Err(e) = self.apply_membership_op(op) {
+                eprintln!("stash-engine: skipped a membership op from the pair response: {e}");
+            }
+        }
         self.epoch = Some(epoch_state);
         self.persist_epoch();
         Ok(())
@@ -407,6 +469,11 @@ impl Engine {
         self.membership.active_members()
     }
 
+    /// Another member removed this device. It can't rejoin with this identity.
+    pub fn is_removed(&self) -> bool {
+        self.excluded || self.membership.is_removed(&self.identity.device_id())
+    }
+
     /// Returns the `Leave` and `EpochRotate` to broadcast (technical.md §9.2).
     pub fn remove_device(
         &mut self,
@@ -424,9 +491,12 @@ impl Engine {
 
     pub fn apply_epoch_rotation(&mut self, rotate: &EpochRotate) -> Result<RotationOutcome, RotationError> {
         let outcome = apply_rotation(&self.identity, &self.membership, rotate)?;
-        if let RotationOutcome::Included(state) = &outcome {
-            self.epoch = Some(state.clone());
-            self.persist_epoch();
+        match &outcome {
+            RotationOutcome::Included(state) => {
+                self.epoch = Some(state.clone());
+                self.persist_epoch();
+            }
+            RotationOutcome::Excluded => self.excluded = true,
         }
         Ok(outcome)
     }
@@ -457,34 +527,170 @@ impl Engine {
 
     // --- Item log ---------------------------------------------------------
 
-    /// Returns the already-applied op, to broadcast.
-    pub fn add_item(&mut self, now_ms: u64, content_type: impl Into<String>, inline_payload: Vec<u8>) -> ItemOp {
+    /// Applies and returns the op, to broadcast. `attachments` come from
+    /// `store_attachment`. Text over `MAX_INLINE_TEXT` becomes an attachment
+    /// itself, which needs a blob store.
+    pub fn add_item(
+        &mut self,
+        now_ms: u64,
+        text: impl Into<String>,
+        attachments: Vec<Attachment>,
+        group_id: Option<GroupId>,
+    ) -> Result<ItemOp, AttachmentError> {
+        self.add_item_expiring(now_ms, text, attachments, group_id, None)
+    }
+
+    /// Like `add_item`. With `expires_at`, every device drops the item once
+    /// that wall-clock time has passed, see `purge_expired`.
+    pub fn add_item_expiring(
+        &mut self,
+        now_ms: u64,
+        text: impl Into<String>,
+        mut attachments: Vec<Attachment>,
+        group_id: Option<GroupId>,
+        expires_at: Option<u64>,
+    ) -> Result<ItemOp, AttachmentError> {
+        let mut text = text.into();
+        if text.len() > MAX_INLINE_TEXT {
+            let long_text = self.store_attachment(LONG_TEXT_NAME, "text/plain", text.as_bytes(), None)?;
+            attachments.insert(0, long_text);
+            text = String::new();
+        }
         let ts = self.clock.next(now_ms);
-        let item = StashItem {
+        let op = ItemOp::Add(StashItem {
             item_id: new_item_id(),
             created_at: ts,
             modified_at: ts,
-            content_type: content_type.into(),
-            inline_payload,
-            attachment: None,
-        };
-        let op = ItemOp::Add(item);
+            text,
+            attachments,
+            group_id,
+            expires_at,
+        });
         self.apply_item_op(&op);
-        op
+        Ok(op)
     }
 
-    /// An edit is a re-`Add` with a newer timestamp. `None` if the item isn't active.
-    pub fn edit_item(&mut self, now_ms: u64, item_id: ItemId, inline_payload: Vec<u8>) -> Option<ItemOp> {
-        let current = self.items.get(&item_id)?.clone();
+    /// Removes every item whose `expires_at` has passed, on this device only:
+    /// each device does the same on its own, so nothing is broadcast. Besides
+    /// the usual removal, their blobs and stored ops are deleted. Returns the
+    /// removed items, so the caller can clear what it cached.
+    pub fn purge_expired(&mut self, now_ms: u64) -> Vec<StashItem> {
+        let expired: Vec<StashItem> = self
+            .items
+            .active_items()
+            .filter(|item| item.is_expired(now_ms))
+            .cloned()
+            .collect();
+        if expired.is_empty() {
+            return expired;
+        }
+        for item in &expired {
+            let tombstone_at = self.clock.next(now_ms);
+            self.apply_item_op(&ItemOp::Remove {
+                item_id: item.item_id,
+                tombstone_at,
+            });
+        }
+        if let Some(store) = &self.item_store {
+            let ids: HashSet<ItemId> = expired.iter().map(|item| item.item_id).collect();
+            if let Err(e) = store.forget_items(&ids) {
+                eprintln!("stash-engine: failed to forget expired items: {e}");
+            }
+        }
+        if let Some(blobs) = &self.blob_store {
+            for attachment in expired.iter().flat_map(|item| &item.attachments) {
+                if let Err(e) = blobs.delete(&attachment.blob_id) {
+                    eprintln!("stash-engine: failed to delete expired blob: {e}");
+                }
+            }
+        }
+        expired
+    }
+
+    /// Replaces the text; attachments are fixed. An edit is a re-`Add` with a newer timestamp.
+    pub fn edit_item(&mut self, now_ms: u64, item_id: ItemId, text: impl Into<String>) -> Result<ItemOp, EditError> {
+        let text = text.into();
+        if text.len() > MAX_INLINE_TEXT {
+            return Err(EditError::TextTooLong);
+        }
+        let current = self.items.get(&item_id).ok_or(EditError::NotFound)?.clone();
         let ts = self.clock.next(now_ms);
-        let item = StashItem {
+        let op = ItemOp::Add(StashItem {
             modified_at: ts,
-            inline_payload,
+            text,
             ..current
-        };
-        let op = ItemOp::Add(item);
+        });
         self.apply_item_op(&op);
-        Some(op)
+        Ok(op)
+    }
+
+    /// Moves an item into a group, or out of any with `None`. Like an edit, a re-`Add` with a newer timestamp.
+    pub fn set_item_group(
+        &mut self,
+        now_ms: u64,
+        item_id: ItemId,
+        group_id: Option<GroupId>,
+    ) -> Result<ItemOp, EditError> {
+        let current = self.items.get(&item_id).ok_or(EditError::NotFound)?.clone();
+        let ts = self.clock.next(now_ms);
+        let op = ItemOp::Add(StashItem {
+            modified_at: ts,
+            group_id,
+            ..current
+        });
+        self.apply_item_op(&op);
+        Ok(op)
+    }
+
+    /// Moves items into a group, or out of theirs with `None`. Items already
+    /// there and unknown items are skipped. A group this leaves with a single
+    /// item dissolves, so that item is moved out too. Returns every op made.
+    pub fn set_items_group(&mut self, now_ms: u64, item_ids: &[ItemId], group_id: Option<GroupId>) -> Vec<ItemOp> {
+        let mut ops = Vec::new();
+        let mut left = HashSet::new();
+        for item_id in item_ids {
+            let Some(old) = self.items.get(item_id).map(|item| item.group_id) else {
+                continue;
+            };
+            if old == group_id {
+                continue;
+            }
+            left.extend(old);
+            ops.extend(self.set_item_group(now_ms, *item_id, group_id).ok());
+        }
+        for group in left {
+            ops.extend(self.dissolve_if_lone(now_ms, group));
+        }
+        ops
+    }
+
+    /// Removes items, dissolving any group this leaves with a single item.
+    /// Returns every op made.
+    pub fn remove_items(&mut self, now_ms: u64, item_ids: &[ItemId]) -> Vec<ItemOp> {
+        let left: HashSet<GroupId> = item_ids
+            .iter()
+            .filter_map(|id| self.items.get(id).and_then(|item| item.group_id))
+            .collect();
+        let mut ops: Vec<ItemOp> = item_ids.iter().map(|id| self.remove_item(now_ms, *id)).collect();
+        for group in left {
+            ops.extend(self.dissolve_if_lone(now_ms, group));
+        }
+        ops
+    }
+
+    /// A group of one is no group: moves its last item out.
+    fn dissolve_if_lone(&mut self, now_ms: u64, group_id: GroupId) -> Option<ItemOp> {
+        let members: Vec<ItemId> = self
+            .items
+            .active_items()
+            .filter(|item| item.group_id == Some(group_id))
+            .map(|item| item.item_id)
+            .take(2)
+            .collect();
+        match members[..] {
+            [last] => self.set_item_group(now_ms, last, None).ok(),
+            _ => None,
+        }
     }
 
     pub fn remove_item(&mut self, now_ms: u64, item_id: ItemId) -> ItemOp {
@@ -494,55 +700,69 @@ impl Engine {
         op
     }
 
-    /// Encrypts `plaintext` under a fresh key into the blob store and adds an
-    /// item referencing it.
-    pub fn add_attachment(
-        &mut self,
-        now_ms: u64,
-        content_type: impl Into<String>,
-        mime_type: impl Into<String>,
-        plaintext: &[u8],
-    ) -> Result<ItemOp, AttachmentError> {
-        let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
-
-        let blob_key = stash_crypto::random_secret();
-        let ciphertext = stash_crypto::aead_seal(&blob_key, &ATTACHMENT_NONCE, plaintext)?;
-        let size_bytes = ciphertext.len() as u64;
-        let blob_id = blob_store.put(&ciphertext)?;
-
-        let ts = self.clock.next(now_ms);
-        let item = StashItem {
-            item_id: new_item_id(),
-            created_at: ts,
-            modified_at: ts,
-            content_type: content_type.into(),
-            inline_payload: Vec::new(),
-            attachment: Some(AttachmentRef {
-                blob_id,
-                size_bytes,
-                blob_key,
-                mime_type: mime_type.into(),
-            }),
+    /// Last write wins. An empty name clears it.
+    pub fn name_group(&mut self, now_ms: u64, group_id: GroupId, name: impl Into<String>) -> ItemOp {
+        let op = ItemOp::NameGroup {
+            group_id,
+            name: name.into(),
+            named_at: self.clock.next(now_ms),
         };
-        let op = ItemOp::Add(item);
         self.apply_item_op(&op);
-        Ok(op)
+        op
     }
 
-    /// `Ok(None)` if the item is missing or has no attachment.
-    pub fn get_attachment_plaintext(&self, item_id: &ItemId) -> Result<Option<Vec<u8>>, AttachmentError> {
-        let Some(item) = self.items.get(item_id) else {
-            return Ok(None);
-        };
-        let Some(attachment) = &item.attachment else {
-            return Ok(None);
-        };
+    /// `None` if the group has no name.
+    pub fn group_name(&self, group_id: &GroupId) -> Option<&str> {
+        self.items.group_name(group_id)
+    }
+
+    /// Every group name as its op, for resending to other devices.
+    pub fn group_name_ops(&self) -> impl Iterator<Item = ItemOp> + '_ {
+        self.items.group_name_ops()
+    }
+
+    /// Encrypts `plaintext` under a fresh key into the blob store, for `add_item`.
+    pub fn store_attachment(
+        &self,
+        name: impl Into<String>,
+        mime_type: impl Into<String>,
+        plaintext: &[u8],
+        preview: Option<Vec<u8>>,
+    ) -> Result<Attachment, AttachmentError> {
+        let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
+        let blob_key = stash_crypto::random_secret();
+        let ciphertext = stash_crypto::aead_seal(&blob_key, &ATTACHMENT_NONCE, plaintext)?;
+        let blob_id = blob_store.put(&ciphertext)?;
+        Ok(Attachment {
+            name: name.into(),
+            mime_type: mime_type.into(),
+            size_bytes: plaintext.len() as u64,
+            blob_id,
+            blob_key,
+            preview,
+        })
+    }
+
+    /// `None` if the item is gone or has no such attachment.
+    pub fn attachment(&self, item_id: &ItemId, blob_id: &BlobId) -> Option<&Attachment> {
+        self.items
+            .get(item_id)?
+            .attachments
+            .iter()
+            .find(|attachment| attachment.blob_id == *blob_id)
+    }
+
+    /// `BlobMissing` until the ciphertext is fetched, see `store_attachment_ciphertext`.
+    pub fn attachment_plaintext(&self, attachment: &Attachment) -> Result<Vec<u8>, AttachmentError> {
         let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
         let ciphertext = blob_store
             .get(&attachment.blob_id)?
             .ok_or(AttachmentError::BlobMissing)?;
-        let plaintext = stash_crypto::aead_open(&attachment.blob_key, &ATTACHMENT_NONCE, &ciphertext)?;
-        Ok(Some(plaintext))
+        Ok(stash_crypto::aead_open(
+            &attachment.blob_key,
+            &ATTACHMENT_NONCE,
+            &ciphertext,
+        )?)
     }
 
     pub fn item(&self, item_id: &ItemId) -> Option<&StashItem> {
@@ -550,25 +770,30 @@ impl Engine {
     }
 
     /// Raw ciphertext, for uploading to the relay.
-    pub fn attachment_ciphertext(&self, blob_id: &[u8; 32]) -> Result<Option<Vec<u8>>, AttachmentError> {
+    pub fn attachment_ciphertext(&self, blob_id: &BlobId) -> Result<Option<Vec<u8>>, AttachmentError> {
         let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
         Ok(blob_store.get(blob_id)?)
     }
 
     /// Stores fetched ciphertext. The store is content-addressed, so wrong
     /// bytes land under a different `blob_id` and are never served for this one.
-    pub fn store_attachment_ciphertext(&self, ciphertext: &[u8]) -> Result<[u8; 32], AttachmentError> {
+    pub fn store_attachment_ciphertext(&self, ciphertext: &[u8]) -> Result<BlobId, AttachmentError> {
         let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
         Ok(blob_store.put(ciphertext)?)
     }
 
     /// Observes the op's timestamp first so later local events sort after it.
+    /// An `Add` that has already expired is dropped, so a stale peer can't bring it back.
     pub fn apply_remote_item_op(&mut self, now_ms: u64, op: ItemOp) {
         let remote_ts = match &op {
             ItemOp::Add(item) => item.modified_at,
             ItemOp::Remove { tombstone_at, .. } => *tombstone_at,
+            ItemOp::NameGroup { named_at, .. } => *named_at,
         };
         self.clock.observe(now_ms, remote_ts);
+        if matches!(&op, ItemOp::Add(item) if item.is_expired(now_ms)) {
+            return;
+        }
         self.apply_item_op(&op);
     }
 

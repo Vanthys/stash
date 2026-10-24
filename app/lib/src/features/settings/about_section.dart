@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../rust_api.dart';
+
 const _sourceUrl = 'https://github.com/vanthys/stash';
 
 class AboutBody extends StatefulWidget {
@@ -13,12 +15,17 @@ class AboutBody extends StatefulWidget {
 
 class _AboutBodyState extends State<AboutBody> {
   String? _version;
+  int? _protocol;
 
   @override
   void initState() {
     super.initState();
     PackageInfo.fromPlatform().then((info) {
       if (mounted) setState(() => _version = '${info.version} (${info.buildNumber})');
+    }, onError: (_) {});
+    // Wrapped so a missing Rust library (widget tests) fails into onError.
+    Future(protocolVersion).then((protocol) {
+      if (mounted) setState(() => _protocol = protocol);
     }, onError: (_) {});
   }
 
@@ -41,6 +48,7 @@ class _AboutBodyState extends State<AboutBody> {
                   children: [
                     Text('Stash', style: text.headlineSmall),
                     Text(_version == null ? '' : 'Version $_version', style: text.bodyMedium),
+                    if (_protocol != null) Text('Protocol $_protocol', style: text.bodySmall),
                   ],
                 ),
               ),

@@ -1,12 +1,19 @@
 //! Append-only SQLite log of `ItemOp`s, replayed into `stash_crdt::ItemLog` on load.
 //! Each op is encoded and sealed whole under the `StorageKey`; only `seq` is plaintext.
+//! `FORMAT_VERSION` is kept in SQLite's `user_version`, since an old database
+//! would otherwise only fail once its rows don't decode.
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 
 use rusqlite::{Connection, params};
-use stash_schema::{ItemOp, wire};
+use stash_schema::{ItemId, ItemOp, wire};
 
 use crate::{StorageError, StorageKey};
+
+/// Bumped whenever the encoding of a stored `ItemOp` changes. No migration:
+/// an older database is reported as `IncompatibleSchema`.
+pub const FORMAT_VERSION: i64 = 3;
 
 /// The mutex only makes the store `Sync`, which `Engine` needs. Access is
 /// already serialized by the owning `Engine`.
@@ -28,13 +35,25 @@ impl ItemOpStore {
 
     fn init(conn: Connection, key: StorageKey) -> Result<Self, StorageError> {
         crate::ensure_columns(&conn, "item_ops", &["seq", "nonce", "ciphertext"])?;
-        conn.execute_batch(
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'item_ops')",
+            [],
+            |row| row.get(0),
+        )?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if exists && version != FORMAT_VERSION {
+            return Err(StorageError::IncompatibleSchema { table: "item_ops" });
+        }
+        conn.execute_batch(&format!(
             "CREATE TABLE IF NOT EXISTS item_ops (
                 seq        INTEGER PRIMARY KEY AUTOINCREMENT,
                 nonce      BLOB NOT NULL,
                 ciphertext BLOB NOT NULL
-            );",
-        )?;
+            );
+            PRAGMA user_version = {FORMAT_VERSION};"
+        ))?;
+        // Freed pages are zeroed, so a forgotten item can't be read back from the file.
+        conn.execute_batch("PRAGMA secure_delete = ON;")?;
         Ok(Self {
             conn: Mutex::new(conn),
             key,
@@ -48,6 +67,28 @@ impl ItemOpStore {
             "INSERT INTO item_ops (nonce, ciphertext) VALUES (?1, ?2)",
             params![nonce.to_vec(), ciphertext],
         )?;
+        Ok(())
+    }
+
+    /// Deletes every `Add` of these items, so their text and attachment keys leave the disk.
+    /// Any `Remove` stays.
+    pub fn forget_items(&self, item_ids: &HashSet<ItemId>) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT seq, nonce, ciphertext FROM item_ops ORDER BY seq ASC")?;
+        let rows: Vec<(i64, Vec<u8>, Vec<u8>)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(stmt);
+
+        let tx = conn.unchecked_transaction()?;
+        for (seq, nonce, ciphertext) in rows {
+            let plaintext = crate::open(&self.key, &nonce, &ciphertext)?;
+            let op: ItemOp = wire::decode(&plaintext).map_err(|_| StorageError::Malformed)?;
+            if matches!(&op, ItemOp::Add(item) if item_ids.contains(&item.item_id)) {
+                tx.execute("DELETE FROM item_ops WHERE seq = ?1", params![seq])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -86,7 +127,7 @@ impl ItemOpStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stash_schema::{AttachmentRef, HlcTimestamp, ItemId, StashItem};
+    use stash_schema::{Attachment, HlcTimestamp, ItemId, StashItem};
 
     const KEY: StorageKey = [1u8; 32];
     const OTHER_KEY: StorageKey = [2u8; 32];
@@ -96,10 +137,32 @@ mod tests {
             item_id,
             created_at,
             modified_at,
-            content_type: "text/plain".to_string(),
-            inline_payload: text.as_bytes().to_vec(),
-            attachment: None,
+            text: text.to_string(),
+            attachments: Vec::new(),
+            group_id: None,
+            expires_at: None,
         }
+    }
+
+    #[test]
+    fn forget_items_drops_their_adds_and_keeps_the_rest() {
+        let store = ItemOpStore::open_in_memory(KEY).unwrap();
+        store.append(&ItemOp::Add(item([1; 16], 1, 1, "gone"))).unwrap();
+        store.append(&ItemOp::Add(item([2; 16], 2, 2, "kept"))).unwrap();
+        store.append(&ItemOp::Add(item([1; 16], 1, 3, "gone, edited"))).unwrap();
+        store
+            .append(&ItemOp::Remove {
+                item_id: [1; 16],
+                tombstone_at: 4,
+            })
+            .unwrap();
+
+        store.forget_items(&HashSet::from([[1u8; 16]])).unwrap();
+
+        let ops = store.all_ops().unwrap();
+        assert_eq!(ops.len(), 2);
+        assert!(matches!(&ops[0], ItemOp::Add(i) if i.text == "kept"));
+        assert!(matches!(&ops[1], ItemOp::Remove { item_id, .. } if *item_id == [1; 16]));
     }
 
     #[test]
@@ -120,6 +183,28 @@ mod tests {
         let err = ItemOpStore::open(&path, KEY)
             .err()
             .expect("old layout must be rejected");
+        assert!(matches!(err, StorageError::IncompatibleSchema { table: "item_ops" }));
+    }
+
+    #[test]
+    fn opening_a_database_with_an_older_item_format_is_an_incompatible_schema_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("items.sqlite3");
+        // Same columns as today, but no format version.
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE item_ops (
+                    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+                    nonce      BLOB NOT NULL,
+                    ciphertext BLOB NOT NULL
+                );",
+            )
+            .unwrap();
+
+        let err = ItemOpStore::open(&path, KEY)
+            .err()
+            .expect("old format must be rejected");
         assert!(matches!(err, StorageError::IncompatibleSchema { table: "item_ops" }));
     }
 
@@ -159,25 +244,38 @@ mod tests {
         for op in store.all_ops().unwrap() {
             log.apply(op);
         }
-        assert_eq!(log.get(&id).unwrap().inline_payload, b"v2");
+        assert_eq!(log.get(&id).unwrap().text, "v2");
     }
 
     #[test]
-    fn attachment_ref_roundtrips() {
+    fn attachments_roundtrip() {
         let store = ItemOpStore::open_in_memory(KEY).unwrap();
         let id = [3u8; 16];
         let item = StashItem {
             item_id: id,
             created_at: 100,
             modified_at: 100,
-            content_type: "image/png".to_string(),
-            inline_payload: Vec::new(),
-            attachment: Some(AttachmentRef {
-                blob_id: [7u8; 32],
-                size_bytes: 12345,
-                blob_key: [9u8; 32],
-                mime_type: "image/png".to_string(),
-            }),
+            text: "two photos".to_string(),
+            attachments: vec![
+                Attachment {
+                    name: "a.png".to_string(),
+                    mime_type: "image/png".to_string(),
+                    size_bytes: 12345,
+                    blob_id: [7u8; 32],
+                    blob_key: [9u8; 32],
+                    preview: Some(vec![1, 2, 3]),
+                },
+                Attachment {
+                    name: "b.png".to_string(),
+                    mime_type: "image/png".to_string(),
+                    size_bytes: 6789,
+                    blob_id: [8u8; 32],
+                    blob_key: [10u8; 32],
+                    preview: None,
+                },
+            ],
+            group_id: Some([4u8; 16]),
+            expires_at: None,
         };
         store.append(&ItemOp::Add(item.clone())).unwrap();
 

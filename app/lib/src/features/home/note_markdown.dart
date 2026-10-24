@@ -27,18 +27,20 @@ class NoteMarkdown extends StatelessWidget {
       styleSheet: sheet,
       blockSyntaxes: [_MathBlockSyntax()],
       inlineSyntaxes: [_MathInlineSyntax()],
-      builders: {
-        _inlineTag: _InlineMathBuilder(),
-        _blockTag: _BlockMathBuilder(style: sheet.p, scrollable: !compact),
-      },
+      builders: _builders(sheet, compact),
       imageBuilder: compact ? (uri, title, alt) => _imagePlaceholder(theme, alt) : null,
-      onTapLink: compact
-          ? null
-          : (text, href, title) {
-              final uri = href == null ? null : Uri.tryParse(href);
-              if (uri != null) launchUrl(uri, mode: LaunchMode.externalApplication);
-            },
+      onTapLink: compact ? null : _openLink,
     );
+  }
+
+  static Map<String, MarkdownElementBuilder> _builders(MarkdownStyleSheet sheet, bool compact) => {
+    _inlineTag: _InlineMathBuilder(),
+    _blockTag: _BlockMathBuilder(style: sheet.p, scrollable: !compact),
+  };
+
+  static void _openLink(String text, String? href, String? title) {
+    final uri = href == null ? null : Uri.tryParse(href);
+    if (uri != null) launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
   static MarkdownStyleSheet _compactStyleSheet(ThemeData theme) {
@@ -76,6 +78,45 @@ class NoteMarkdown extends StatelessWidget {
         ],
       ],
     );
+  }
+}
+
+/// Full-size [NoteMarkdown] as a sliver: top-level blocks are laid out only as they scroll into view.
+class NoteMarkdownSliver extends StatelessWidget {
+  final String data;
+
+  const NoteMarkdownSliver({super.key, required this.data});
+
+  @override
+  Widget build(BuildContext context) {
+    final sheet = MarkdownStyleSheet.fromTheme(Theme.of(context));
+    return _BlockList(
+      data: data,
+      selectable: true,
+      styleSheet: sheet,
+      blockSyntaxes: [_MathBlockSyntax()],
+      inlineSyntaxes: [_MathInlineSyntax()],
+      builders: NoteMarkdown._builders(sheet, false),
+      onTapLink: NoteMarkdown._openLink,
+    );
+  }
+}
+
+class _BlockList extends MarkdownWidget {
+  const _BlockList({
+    required super.data,
+    super.selectable,
+    super.styleSheet,
+    super.blockSyntaxes,
+    super.inlineSyntaxes,
+    super.builders,
+    super.onTapLink,
+  });
+
+  @override
+  Widget build(BuildContext context, List<Widget>? children) {
+    final blocks = children ?? const <Widget>[];
+    return SliverList.builder(itemCount: blocks.length, itemBuilder: (context, i) => blocks[i]);
   }
 }
 

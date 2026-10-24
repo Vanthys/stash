@@ -72,30 +72,35 @@ $$\text{mailbox\_token} = \text{HMAC-SHA256}(\text{GroupKey}, \text{"mailbox:"} 
 
 ## 3. Data Schema & Item Inlining
 
-Items under 64 KB (text snippets, URLs, small markdown notes) are embedded directly within the encrypted log payload. Media files (images, audio clips, small APKs $< 50\text{ MB}$) use an attachment pointer.
+An item works like an email: optional text plus zero or more attachments. Text up to 64 KB is embedded in the encrypted log payload; longer text is stored as an attachment instead. Files (images, audio clips, small APKs $< 50\text{ MB}$) travel as attachment pointers. Defined in `core/schema/src/lib.rs`, encoded with postcard.
 
 ```protobuf
 message StashItem {
-  string item_id           = 1; // UUID v7 (Time-sortable)
-  uint64 created_at        = 2; // Unix timestamp ms
-  uint64 modified_at       = 3; // packed Hybrid Logical Clock, not a raw wall-clock read — see section 5
-  string content_type      = 4; // "text/plain", "text/markdown", "text/uri-list", "image/png", "application/octet-stream"
-  
-  // Inlined directly for small items (<= 64 KB)
-  bytes inline_payload     = 5; 
-  
-  // Present only for media/files (> 64 KB)
-  AttachmentRef attachment = 6; 
+  bytes item_id                   = 1; // UUID v7 (Time-sortable)
+  uint64 created_at               = 2; // packed Hybrid Logical Clock, see section 5
+  uint64 modified_at              = 3; // packed Hybrid Logical Clock, not a raw wall-clock read — see section 5
+  string text                     = 4; // at most 64 KB; the only field an edit changes
+  repeated Attachment attachments = 5; // fixed once sent
+  optional bytes group_id         = 6; // items with the same id are shown and handled together
+  optional uint64 expires_at      = 7; // wall-clock ms; every device drops the item after it
 }
 
-message AttachmentRef {
-  string blob_id           = 1; // BLAKE3(ciphertext)
-  uint64 size_bytes        = 2;
-  bytes blob_key           = 3; // 256-bit symmetric AEAD key
-  string mime_type         = 4;
+message Attachment {
+  string name              = 1; // original file name
+  string mime_type         = 2;
+  uint64 size_bytes        = 3; // plaintext size
+  bytes blob_id            = 4; // BLAKE3(ciphertext)
+  bytes blob_key           = 5; // 256-bit symmetric AEAD key
+  optional bytes preview   = 6; // ThumbHash of an image or video, ~25 bytes
 }
 
 ```
+
+* **Derived kind:** The kind isn't stored. Text only is a note, a bare http(s) URL is a link, and an item with attachments takes their shared kind (image, video, PDF), or "file" when they differ. Kind filters match an item if any of its attachments has that kind.
+* **Edits:** Attachments are fixed once sent, so an edit only replaces `text`, and LWW on the whole item (section 5) stays correct.
+* **Groups:** There is no group record. Items sharing a `group_id` form a group, so LWW stays per item and nothing has to exist before the first member. A group's name is a separate `ItemOp::NameGroup`, last write wins per group id; an empty name falls back to the first item. Searching a group's name finds its items.
+* **Ephemeral items:** `expires_at` is fixed once sent, so an edit can't change it and LWW can't undo it. Each device removes expired items on its own (text, blobs, thumbnails, search entries, and the stored `Add` ops), so no message is sent for it. An `Add` that is already expired on arrival is dropped, so a stale peer or replay can't bring the item back. It is meant for things you don't want to keep, not secrets: like disappearing messages elsewhere it relies on well-behaved devices, and nothing stops a copy. The relay can't see `expires_at` and relies on its own bounded queues.
+* **Versioning:** `PROTOCOL_VERSION` in `core/schema` is bumped on every breaking change to what devices send each other; golden tests pin the encodings. Every payload that leaves a device (relay mailbox, control channel, pair response, direct frames, and the pairing QR or pasted text) starts with it as four big-endian bytes, so a device on another version can say why it can't read a message instead of failing to decode it. Such messages are dropped and counted as `incompatible` in the sync summary, and pairing across versions fails with an error naming both versions. Local item databases carry their own format version and are reset, not migrated, when it changes. The app shares the workspace version (CI checks `pubspec.yaml` against it); the relay has its own, logged at startup together with its protocol version.
 
 ---
 
@@ -200,6 +205,17 @@ A small `MembershipLog` — an OR-Set of `(device_id, ed25519_public, x25519_pub
 replicates through the same `LOG_PUSH`/`LOG_PULL` machinery as the item log (section 6/7).
 Any device can emit a signed `DeviceJoin` or `DeviceLeave`. This converges the same way
 the item log does; no rotation logic is needed just to agree on membership.
+
+* **Joining through any member:** `PAIR_RESPONSE` carries the inviter's full membership
+  history (every signed join, then the leaves in order), so a new device knows every
+  member, not just the one that invited it.
+* **Missed joins:** an envelope from a sender that isn't a member yet is accepted only if
+  it decrypts under the current epoch and carries that sender's own self-signed join.
+  Holding the epoch secret means some member admitted it; this device just missed the join.
+* **Removal is permanent:** removed device ids are kept, so a late or replayed join can't
+  bring a device back. Rejoining takes a reset, which gives a new identity. The remover
+  also sends the leave and the rotation to the removed device's control token (section
+  9.6), so it learns it was removed instead of silently going stale.
 
 **Limitation — flat, unilateral admission:** `DeviceJoin` is self-attested (a device
 signs its own identity as proof of key possession) and any active member's copy of the
