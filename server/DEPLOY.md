@@ -65,6 +65,14 @@ curl -I http://127.0.0.1:7420/mailbox/$(printf '%064x' 1)
 `200` means it's up (public relay). `401` means it's up and private: add
 `-H "Authorization: Bearer <token>"` to get `200`.
 
+For monitoring, `/health` needs no token and reports the relay and protocol
+versions:
+
+```sh
+curl http://127.0.0.1:7420/health
+# {"status":"ok","version":"0.1.0","protocol":2}
+```
+
 ## Troubleshooting
 
 | Symptom in the app | Cause |
@@ -79,7 +87,9 @@ curl -I http://127.0.0.1:7420/mailbox/$(printf '%064x' 1)
   entries are in memory only and vanish on restart; devices catch up from
   their own logs on the next sync.
 - Update: `docker compose pull && docker compose up -d`. Logs:
-  `docker compose logs -f`.
+  `docker compose logs -f`. The log starts with a stash logo and the relay
+  and protocol versions, so you can tell the instance apart; set
+  `STASH_RELAY_BANNER=false` (or `0`, `no`, `off`) to turn the logo off.
 - One instance only: the in-memory mailbox isn't shared between replicas.
 - The image is just the static binary, with no shell, so `docker exec … sh`
   won't work. Use the logs, or inspect `data/` from the host.

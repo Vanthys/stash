@@ -60,6 +60,7 @@ impl StashHandle {
         Ok(SyncSummaryView {
             applied: mailbox.applied + control.applied,
             rejected: mailbox.rejected + control.rejected,
+            incompatible: mailbox.incompatible + control.incompatible,
         })
     }
 

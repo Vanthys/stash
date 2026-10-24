@@ -1,15 +1,26 @@
 use super::*;
+use stash_schema::version::{self, Received};
+
+/// Pairing bytes cross devices as a QR code or pasted text, so they carry the
+/// protocol version like every other message and say so when it doesn't match.
+fn unwrap_pairing<T>(received: Received<T>) -> Result<T, ApiError> {
+    match received {
+        Received::Message(message) => Ok(message),
+        Received::Incompatible(e) => Err(err(e)),
+        Received::Malformed => Err(err("not a stash pairing code")),
+    }
+}
 
 impl StashHandle {
     pub async fn pairing_request_bytes(&self) -> Result<Vec<u8>, ApiError> {
         let engine = self.engine.lock().await;
-        wire::encode(&engine.pair_request()).map_err(err)
+        Ok(version::encode(&engine.pair_request()))
     }
 
     /// Existing-device side of pairing. Admits the new device, broadcasts the join,
     /// and pushes the response to the new device via the relay.
     pub async fn pairing_accept(&self, request_bytes: Vec<u8>) -> Result<PairAcceptResult, ApiError> {
-        let request: MembershipOp = wire::decode(&request_bytes).map_err(err)?;
+        let request: MembershipOp = unwrap_pairing(version::decode(&request_bytes))?;
         let new_device_id = match &request {
             MembershipOp::Join { device, .. } => device.device_id.to_vec(),
             _ => Vec::new(),
@@ -34,7 +45,7 @@ impl StashHandle {
         }
         Ok(PairAcceptResult {
             device_id: new_device_id,
-            response_bytes: wire::encode(&response).map_err(err)?,
+            response_bytes: version::encode(&response),
             relay_delivered: relay_error.is_none(),
             relay_error,
         })
@@ -42,7 +53,7 @@ impl StashHandle {
 
     /// New-device side of pairing.
     pub async fn pairing_apply_response(&self, response_bytes: Vec<u8>) -> Result<(), ApiError> {
-        let response: PairResponse = wire::decode(&response_bytes).map_err(err)?;
+        let response: PairResponse = unwrap_pairing(version::decode(&response_bytes))?;
         let mut engine = self.engine.lock().await;
         engine.apply_pair_response(&response).map_err(err)
     }
@@ -74,7 +85,7 @@ impl StashHandle {
         let response = sync::poll_pair_response(&self.mailbox_client, &own_id)
             .await
             .map_err(err)?;
-        response.map(|r| wire::encode(&r).map_err(err)).transpose()
+        Ok(response.map(|r| version::encode(&r)))
     }
 
     pub async fn own_device_id(&self) -> Vec<u8> {

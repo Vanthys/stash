@@ -40,6 +40,17 @@ jobs:
         run: just codegen
 
       # Each check runs even if an earlier one failed, so one run shows all problems.
+      # The app shares the workspace version. The relay has its own, in server/Cargo.toml.
+      - name: app version matches the workspace
+        if: ${{ !cancelled() }}
+        run: |
+          workspace=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          app=$(sed -n 's/^version: \([0-9.]*\)+.*/\1/p' app/pubspec.yaml)
+          if [ -z "$workspace" ] || [ "$workspace" != "$app" ]; then
+            echo "app/pubspec.yaml is at '$app', the workspace at '$workspace'" >&2
+            exit 1
+          fi
+
       - name: cargo fmt
         if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
         run: cargo fmt --all --check

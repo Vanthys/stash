@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -89,6 +89,17 @@ fn fail(context: &str, err: impl std::fmt::Display, status: StatusCode) -> Respo
     status.into_response()
 }
 
+/// Reports the relay and protocol versions. Routed after the auth and trace layers,
+/// so it needs no token and probes don't flood the log.
+async fn health() -> Response {
+    let body = format!(
+        r#"{{"status":"ok","version":"{}","protocol":{}}}"#,
+        env!("CARGO_PKG_VERSION"),
+        stash_schema::PROTOCOL_VERSION
+    );
+    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+}
+
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/blob", post(put_blob))
@@ -100,6 +111,7 @@ pub fn build_router(state: AppState) -> Router {
         .layer(DefaultBodyLimit::disable())
         .layer(middleware::from_fn_with_state(state.clone(), require_access_token))
         .layer(TraceLayer::new_for_http())
+        .route("/health", get(health))
         .with_state(state)
 }
 
@@ -220,6 +232,31 @@ mod tests {
         let router = build_router(state_private([1u8; 32]));
         let status = get(router, &mailbox_path(), Some([1u8; 32])).await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn health_reports_both_versions_without_a_token_on_a_private_relay() {
+        let router = build_router(state_private([1u8; 32]));
+        let resp = router
+            .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(
+            body.contains(&format!("\"version\":\"{}\"", env!("CARGO_PKG_VERSION"))),
+            "{body}"
+        );
+        assert!(
+            body.contains(&format!("\"protocol\":{}", stash_schema::PROTOCOL_VERSION)),
+            "{body}"
+        );
     }
 
     #[tokio::test]
