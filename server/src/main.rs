@@ -30,9 +30,30 @@ fn maybe_derive_token() {
     std::process::exit(0);
 }
 
+fn print_banner() {
+    let disabled = std::env::var("STASH_RELAY_BANNER")
+        .is_ok_and(|v| matches!(v.trim().to_lowercase().as_str(), "0" | "false" | "no" | "off"));
+    if disabled {
+        return;
+    }
+    println!(
+        r"
+  ██▀██ ▀██▀ ██▀██ ██▀██ ██ ██
+  ██▄▄▄  ██  ██▄██ ██▄▄▄ ██▄██
+  ▄▄ █▓  █▓░ █▓░█▓ ▄▄ █▓ █▓░█▓
+  ▀▀▀▀▀  ▀▀  ▀▀ ▀▀ ▀▀▀▀▀ ▀▀ ▀▀
+
+  relay {} | protocol {}
+",
+        env!("CARGO_PKG_VERSION"),
+        stash_schema::PROTOCOL_VERSION
+    );
+}
+
 #[tokio::main]
 async fn main() {
     maybe_derive_token();
+    print_banner();
 
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
