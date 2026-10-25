@@ -12,3 +12,5 @@ PRODUCT_BUNDLE_IDENTIFIER = com.vanthys.stash
 
 // The copyright displayed in application information
 PRODUCT_COPYRIGHT = Copyright © 2026 com.vanthys. All rights reserved.
+
+#include? "Local.xcconfig"
