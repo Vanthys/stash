@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/widgets/text_prompt_dialog.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
@@ -11,7 +12,7 @@ import '../pairing/pairing_page.dart';
 import 'readvert.dart';
 
 class DevicesPage extends StatelessWidget {
-  /// Shown inside the wide Settings layout, which provides the title.
+  /// Shown inside the wide Settings layout
   final bool embedded;
 
   const DevicesPage({super.key, this.embedded = false});
@@ -72,9 +73,12 @@ class _DeviceTile extends StatelessWidget {
   /// Nicknames are local only and never broadcast.
   Future<void> _editNickname(BuildContext context) async {
     final service = context.read<DevicesModel>();
-    final result = await showDialog<String>(
-      context: context,
-      builder: (_) => _NicknameDialog(initial: service.nicknameFor(member.deviceId), hint: 'Device $_fingerprint'),
+    final result = await showTextPrompt(
+      context,
+      title: 'Nickname this device',
+      confirmLabel: 'Save',
+      initial: service.nicknameFor(member.deviceId),
+      hint: 'Device $_fingerprint',
     );
     if (result != null) {
       await service.setNickname(member.deviceId, result);
@@ -107,43 +111,5 @@ class _DeviceTile extends StatelessWidget {
         }
       }
     }
-  }
-}
-
-/// Owns its controller so it outlives the dialog's exit animation.
-class _NicknameDialog extends StatefulWidget {
-  final String? initial;
-  final String hint;
-
-  const _NicknameDialog({required this.initial, required this.hint});
-
-  @override
-  State<_NicknameDialog> createState() => _NicknameDialogState();
-}
-
-class _NicknameDialogState extends State<_NicknameDialog> {
-  late final _controller = TextEditingController(text: widget.initial);
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Nickname this device'),
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        decoration: InputDecoration(hintText: widget.hint),
-        onSubmitted: (value) => Navigator.pop(context, value),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        TextButton(onPressed: () => Navigator.pop(context, _controller.text), child: const Text('Save')),
-      ],
-    );
   }
 }

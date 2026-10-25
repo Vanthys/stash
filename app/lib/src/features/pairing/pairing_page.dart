@@ -259,10 +259,30 @@ class _InviteTabState extends State<_InviteTab> {
   /// Set when the new device is on a different relay or none, so it must scan the code.
   String? _relayMismatch;
 
+  late final DevicesModel _devices = context.read<DevicesModel>();
+
+  @override
+  void initState() {
+    super.initState();
+    _devices.addListener(_checkJoined);
+  }
+
   @override
   void dispose() {
+    _devices.removeListener(_checkJoined);
     _name.dispose();
     super.dispose();
+  }
+
+  /// No longer pending means the new device announced itself.
+  void _checkJoined() {
+    final deviceId = _deviceId;
+    if (deviceId == null || _finished || _devices.isPendingMember(deviceId)) return;
+    _finished = true;
+    final name = _name.text.trim().isEmpty ? 'New device' : _name.text.trim();
+    final messenger = ScaffoldMessenger.of(context);
+    Navigator.of(context).pop();
+    messenger.showSnackBar(SnackBar(content: Text('$name joined the stash.')));
   }
 
   Future<void> _accept(StashService service, PairEnvelope request) async {
@@ -278,8 +298,10 @@ class _InviteTabState extends State<_InviteTab> {
     }
     final deviceId = Uint8List.fromList(result.deviceId);
     final suggested = (request.deviceName ?? '').trim();
-    _name.text = suggested.isEmpty ? 'Unknown device' : suggested;
-    await service.devices.setNickname(deviceId, _name.text);
+    final name = suggested.isEmpty ? 'Unknown device' : suggested;
+    await service.devices.setNickname(deviceId, name);
+    if (!mounted) return;
+    _name.text = name;
     setState(() {
       _deviceId = deviceId;
       _result = result;
@@ -291,24 +313,14 @@ class _InviteTabState extends State<_InviteTab> {
         relayPassphrase: ownPassphrase,
       ).encode();
     });
+    // It may have announced itself already.
+    _checkJoined();
   }
 
   @override
   Widget build(BuildContext context) {
     final service = context.read<StashService>();
     final result = _result;
-    // No longer pending means the new device announced itself.
-    final deviceId = _deviceId;
-    if (deviceId != null && !_finished && !context.watch<DevicesModel>().isPendingMember(deviceId)) {
-      _finished = true;
-      final name = _name.text.trim().isEmpty ? 'New device' : _name.text.trim();
-      final navigator = Navigator.of(context);
-      final messenger = ScaffoldMessenger.of(context);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        navigator.pop();
-        messenger.showSnackBar(SnackBar(content: Text('$name joined the stash.')));
-      });
-    }
     final needsCode = _relayMismatch != null || (result != null && !result.relayDelivered);
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
@@ -361,6 +373,9 @@ class _JoinTabState extends State<_JoinTab> {
   bool _done = false;
   Timer? _pollTimer;
 
+  /// A slow relay can make a poll outlast the interval.
+  bool _polling = false;
+
   String? _pollError;
 
   String? _applyError;
@@ -405,6 +420,16 @@ class _JoinTabState extends State<_JoinTab> {
   }
 
   Future<void> _poll() async {
+    if (_polling) return;
+    _polling = true;
+    try {
+      await _pollOnce();
+    } finally {
+      _polling = false;
+    }
+  }
+
+  Future<void> _pollOnce() async {
     final service = context.read<StashService>();
     // Backing out detaches the handle before this screen is disposed.
     if (!service.hasHandle) return;

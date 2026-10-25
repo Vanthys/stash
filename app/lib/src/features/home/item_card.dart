@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/utils/item_ids.dart';
 import '../../core/utils/relative_time.dart';
 import '../../rust_api.dart';
 import 'attachment_thumbnail.dart';
@@ -142,7 +143,8 @@ class ItemCard extends StatelessWidget {
       padding: EdgeInsets.zero,
       tooltip: 'More',
       onSelected: (action) => action(),
-      itemBuilder: (context) => [
+      // `_`, not `context`: the actions run after the menu's route is gone.
+      itemBuilder: (_) => [
         PopupMenuItem(
           value: () => openItem(context, item, edit: true),
           child: ListTile(
@@ -285,7 +287,8 @@ class _AttachmentMosaic extends StatelessWidget {
     final hidden = attachments.length - shown.length;
     Widget tile(int index) {
       final thumbnail = AttachmentThumbnail(
-        key: ValueKey(shown[index].blobId),
+        // By content: each event brings a new list instance.
+        key: ValueKey(idKey(shown[index].blobId)),
         itemId: itemId,
         attachment: shown[index],
       );
