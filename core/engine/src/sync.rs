@@ -12,6 +12,7 @@ use std::time::Duration;
 use stash_schema::version::{self, Received, VersionError};
 use stash_schema::{DeviceId, LogEntry, MailboxToken, WireEnvelope};
 use stash_transport::{DirectConnection, DirectError, MailboxClient, TransportError};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::{Engine, EngineError};
 
@@ -64,33 +65,54 @@ pub struct SyncSummary {
     pub incompatible: usize,
 }
 
+/// Decodes each frame and hands it to `open`, which returns whether it applied.
+fn apply_frames<T>(
+    frames: Vec<Vec<u8>>,
+    decode: impl Fn(&[u8]) -> Received<T>,
+    mut open: impl FnMut(&T) -> bool,
+) -> SyncSummary {
+    let mut summary = SyncSummary::default();
+    for bytes in frames {
+        match decode(&bytes) {
+            Received::Message(message) if open(&message) => summary.applied += 1,
+            Received::Message(_) | Received::Malformed => summary.rejected += 1,
+            Received::Incompatible(_) => summary.incompatible += 1,
+        }
+    }
+    summary
+}
+
+fn apply_mailbox_frames(engine: &mut Engine, now_ms: u64, frames: Vec<Vec<u8>>) -> SyncSummary {
+    apply_frames(frames, version::decode::<WireEnvelope>, |envelope| {
+        engine.open_from_mailbox(now_ms, envelope).is_ok()
+    })
+}
+
+fn apply_control_frames(engine: &mut Engine, now_ms: u64, frames: Vec<Vec<u8>>) -> SyncSummary {
+    apply_frames(frames, version::decode::<stash_schema::ControlEnvelope>, |envelope| {
+        engine.open_from_control(now_ms, envelope).is_ok()
+    })
+}
+
 pub async fn pull_and_apply(
     engine: &mut Engine,
     client: &MailboxClient,
     now_ms: u64,
 ) -> Result<SyncSummary, SyncError> {
-    let token = engine.own_mailbox_token()?;
-    let raw = client.pull(&token).await?;
+    let raw = client.pull(&engine.own_mailbox_token()?).await?;
+    Ok(apply_mailbox_frames(engine, now_ms, raw))
+}
 
-    let mut summary = SyncSummary::default();
-    for bytes in raw {
-        let envelope = match version::decode::<WireEnvelope>(&bytes) {
-            Received::Message(envelope) => envelope,
-            Received::Incompatible(_) => {
-                summary.incompatible += 1;
-                continue;
-            }
-            Received::Malformed => {
-                summary.rejected += 1;
-                continue;
-            }
-        };
-        match engine.open_from_mailbox(now_ms, &envelope) {
-            Ok(_) => summary.applied += 1,
-            Err(_) => summary.rejected += 1,
-        }
-    }
-    Ok(summary)
+/// `pull_and_apply` for a shared engine: locks it only to read the token and
+/// to apply, not during the pull.
+pub async fn pull_and_apply_shared(
+    engine: &AsyncMutex<Engine>,
+    client: &MailboxClient,
+    now_ms: u64,
+) -> Result<SyncSummary, SyncError> {
+    let token = engine.lock().await.own_mailbox_token()?;
+    let raw = client.pull(&token).await?;
+    Ok(apply_mailbox_frames(&mut *engine.lock().await, now_ms, raw))
 }
 
 pub async fn broadcast(engine: &Engine, client: &MailboxClient, entry: &LogEntry) -> Result<(), SyncError> {
@@ -151,28 +173,19 @@ pub async fn pull_and_apply_control(
     client: &MailboxClient,
     now_ms: u64,
 ) -> Result<SyncSummary, SyncError> {
-    let token = engine.own_control_token();
-    let raw = client.pull(&token).await?;
+    let raw = client.pull(&engine.own_control_token()).await?;
+    Ok(apply_control_frames(engine, now_ms, raw))
+}
 
-    let mut summary = SyncSummary::default();
-    for bytes in raw {
-        let envelope = match version::decode::<stash_schema::ControlEnvelope>(&bytes) {
-            Received::Message(envelope) => envelope,
-            Received::Incompatible(_) => {
-                summary.incompatible += 1;
-                continue;
-            }
-            Received::Malformed => {
-                summary.rejected += 1;
-                continue;
-            }
-        };
-        match engine.open_from_control(now_ms, &envelope) {
-            Ok(_) => summary.applied += 1,
-            Err(_) => summary.rejected += 1,
-        }
-    }
-    Ok(summary)
+/// `pull_and_apply_control` for a shared engine, see `pull_and_apply_shared`.
+pub async fn pull_and_apply_control_shared(
+    engine: &AsyncMutex<Engine>,
+    client: &MailboxClient,
+    now_ms: u64,
+) -> Result<SyncSummary, SyncError> {
+    let token = engine.lock().await.own_control_token();
+    let raw = client.pull(&token).await?;
+    Ok(apply_control_frames(&mut *engine.lock().await, now_ms, raw))
 }
 
 /// Uses a dedicated pairing token, not the control token: `pull_and_apply_control`
@@ -228,25 +241,31 @@ pub async fn recv_over_direct(
     engine: &mut Engine,
     now_ms: u64,
 ) -> Result<SyncSummary, SyncError> {
-    let mut summary = SyncSummary::default();
+    let frames = recv_frames(conn).await?;
+    Ok(apply_mailbox_frames(engine, now_ms, frames))
+}
+
+/// `recv_over_direct` for a shared engine: reads every frame first and locks
+/// only to apply them. The peer decides when it closes, so this gives up
+/// after `timeout`.
+pub async fn recv_over_direct_shared(
+    conn: &mut DirectConnection,
+    engine: &AsyncMutex<Engine>,
+    now_ms: u64,
+    timeout: Duration,
+) -> Result<SyncSummary, SyncError> {
+    let frames = tokio::time::timeout(timeout, recv_frames(conn))
+        .await
+        .map_err(|_| DirectError::Io(std::io::ErrorKind::TimedOut.into()))??;
+    Ok(apply_mailbox_frames(&mut *engine.lock().await, now_ms, frames))
+}
+
+async fn recv_frames(conn: &mut DirectConnection) -> Result<Vec<Vec<u8>>, SyncError> {
+    let mut frames = Vec::new();
     while let Some(bytes) = conn.recv_frame().await? {
-        let envelope = match version::decode::<WireEnvelope>(&bytes) {
-            Received::Message(envelope) => envelope,
-            Received::Incompatible(_) => {
-                summary.incompatible += 1;
-                continue;
-            }
-            Received::Malformed => {
-                summary.rejected += 1;
-                continue;
-            }
-        };
-        match engine.open_from_mailbox(now_ms, &envelope) {
-            Ok(_) => summary.applied += 1,
-            Err(_) => summary.rejected += 1,
-        }
+        frames.push(bytes);
     }
-    Ok(summary)
+    Ok(frames)
 }
 
 /// Informational only.

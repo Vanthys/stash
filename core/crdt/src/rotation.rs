@@ -176,6 +176,8 @@ pub enum RotationOutcome {
     Included(EpochState),
     /// No wrap for this device: it was removed.
     Excluded,
+    /// Not newer than the current epoch, e.g. a late second copy. Ignored.
+    Stale,
 }
 
 /// Wraps a fresh epoch secret for every active member except `removed`.
@@ -334,7 +336,7 @@ mod tests {
         let b_outcome = apply_rotation(&b, &membership, &rotate).unwrap();
         let b_epoch2 = match b_outcome {
             RotationOutcome::Included(state) => state,
-            RotationOutcome::Excluded => panic!("B should be included in the new epoch"),
+            _ => panic!("B should be included in the new epoch"),
         };
         assert_eq!(b_epoch2, a_epoch2);
 

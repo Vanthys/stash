@@ -8,12 +8,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
 
 /// Guards against a peer claiming a huge length to force a large allocation.
-const MAX_FRAME_LEN: u32 = 16 * 1024 * 1024;
+const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum DirectError {
     Io(std::io::Error),
-    FrameTooLarge(u32),
+    FrameTooLarge(usize),
 }
 
 impl From<std::io::Error> for DirectError {
@@ -26,7 +26,7 @@ impl std::fmt::Display for DirectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DirectError::Io(e) => write!(f, "LAN direct-sync I/O error: {e}"),
-            DirectError::FrameTooLarge(n) => write!(f, "peer sent an oversized frame ({n} bytes)"),
+            DirectError::FrameTooLarge(n) => write!(f, "frame over the size limit ({n} bytes)"),
         }
     }
 }
@@ -62,6 +62,10 @@ impl DirectConnection {
     }
 
     pub async fn send_frame(&mut self, bytes: &[u8]) -> Result<(), DirectError> {
+        // The receiver would refuse it anyway.
+        if bytes.len() > MAX_FRAME_LEN {
+            return Err(DirectError::FrameTooLarge(bytes.len()));
+        }
         self.0.write_all(&(bytes.len() as u32).to_be_bytes()).await?;
         self.0.write_all(bytes).await?;
         Ok(())
@@ -76,12 +80,12 @@ impl DirectConnection {
             Err(e) => return Err(e.into()),
         }
 
-        let len = u32::from_be_bytes(len_bytes);
+        let len = u32::from_be_bytes(len_bytes) as usize;
         if len > MAX_FRAME_LEN {
             return Err(DirectError::FrameTooLarge(len));
         }
 
-        let mut buf = vec![0u8; len as usize];
+        let mut buf = vec![0u8; len];
         self.0.read_exact(&mut buf).await?;
         Ok(Some(buf))
     }
@@ -131,7 +135,17 @@ mod tests {
     #[tokio::test]
     async fn oversized_length_prefix_is_rejected() {
         let (mut a, mut b) = connected_pair().await;
-        a.0.write_all(&(MAX_FRAME_LEN + 1).to_be_bytes()).await.unwrap();
+        a.0.write_all(&(MAX_FRAME_LEN as u32 + 1).to_be_bytes()).await.unwrap();
         assert!(matches!(b.recv_frame().await, Err(DirectError::FrameTooLarge(_))));
+    }
+
+    #[tokio::test]
+    async fn oversized_frame_is_refused_before_sending() {
+        let (mut a, _b) = connected_pair().await;
+        let too_big = vec![0u8; MAX_FRAME_LEN + 1];
+        assert!(matches!(
+            a.send_frame(&too_big).await,
+            Err(DirectError::FrameTooLarge(_))
+        ));
     }
 }

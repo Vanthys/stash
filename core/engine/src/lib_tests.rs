@@ -39,6 +39,80 @@ fn removed_device_is_excluded_from_the_next_epoch() {
     assert!(matches!(outcome, RotationOutcome::Excluded));
 }
 
+/// A and B, both members, with B on A's epoch. C is a third member to remove.
+fn two_members_and_a_third(a: &mut Engine, b: &mut Engine, c: &Engine) {
+    a.apply_membership_op(&b.own_join_op()).unwrap();
+    b.apply_membership_op(&a.own_join_op()).unwrap();
+    a.apply_membership_op(&c.own_join_op()).unwrap();
+    b.apply_membership_op(&c.own_join_op()).unwrap();
+    b.epoch = a.current_epoch().cloned();
+}
+
+#[test]
+fn a_late_rotation_does_not_roll_the_epoch_back() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let c = Engine::new_genesis(DeviceIdentity::generate());
+    let d = Engine::new_genesis(DeviceIdentity::generate());
+    two_members_and_a_third(&mut a, &mut b, &c);
+    for x in [&mut a, &mut b] {
+        x.apply_membership_op(&d.own_join_op()).unwrap();
+    }
+
+    let (_, rotate_2) = a.remove_device(c.device_id(), 2).unwrap();
+    let (_, rotate_3) = a.remove_device(d.device_id(), 3).unwrap();
+
+    assert!(matches!(
+        b.apply_epoch_rotation(&rotate_3).unwrap(),
+        RotationOutcome::Included(_)
+    ));
+    assert!(matches!(
+        b.apply_epoch_rotation(&rotate_2).unwrap(),
+        RotationOutcome::Stale
+    ));
+    // The second copy of the same rotation, from the control channel.
+    assert!(matches!(
+        b.apply_epoch_rotation(&rotate_3).unwrap(),
+        RotationOutcome::Stale
+    ));
+    assert_eq!(b.current_epoch(), a.current_epoch());
+}
+
+#[test]
+fn a_rotation_from_before_a_device_joined_does_not_mark_it_removed() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let c = Engine::new_genesis(DeviceIdentity::generate());
+    a.apply_membership_op(&c.own_join_op()).unwrap();
+    let (_, rotate_2) = a.remove_device(c.device_id(), 2).unwrap();
+
+    // B joins after the rotation, so it has no wrap in it.
+    a.apply_membership_op(&b.own_join_op()).unwrap();
+    b.apply_membership_op(&a.own_join_op()).unwrap();
+    b.epoch = a.current_epoch().cloned();
+    assert!(matches!(
+        b.apply_epoch_rotation(&rotate_2).unwrap(),
+        RotationOutcome::Stale
+    ));
+    assert!(!b.is_removed());
+}
+
+#[test]
+fn a_late_catchup_response_does_not_roll_the_epoch_back() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let c = Engine::new_genesis(DeviceIdentity::generate());
+    two_members_and_a_third(&mut a, &mut b, &c);
+
+    let old_answer = a.handle_catchup_request(&b.request_catchup()).unwrap();
+    let (_, rotate_2) = a.remove_device(c.device_id(), 2).unwrap();
+    b.apply_epoch_rotation(&rotate_2).unwrap();
+
+    let a_x25519 = a.public_identity().x25519_public;
+    b.apply_catchup_response(&a_x25519, &old_answer).unwrap();
+    assert_eq!(b.current_epoch(), a.current_epoch());
+}
+
 #[test]
 fn a_device_offline_during_rotation_recovers_via_the_control_channel() {
     let mut a = Engine::new_genesis(DeviceIdentity::generate());

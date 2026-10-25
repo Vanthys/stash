@@ -1964,7 +1964,6 @@ name = "stash-engine"
 version = "0.1.0"
 dependencies = [
  "axum",
- "rusqlite",
  "stash-crdt",
  "stash-crypto",
  "stash-schema",

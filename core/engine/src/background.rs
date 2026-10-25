@@ -20,6 +20,9 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// How long an accepted LAN peer may take to send everything and close.
+const DIRECT_RECV_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[derive(Debug, Clone)]
 pub enum SyncTick {
     MailboxPolled(SyncSummary),
@@ -54,8 +57,7 @@ impl BackgroundSync {
                     ticker.tick().await;
                     let now = now_ms();
 
-                    let mut guard = engine.lock().await;
-                    match sync::pull_and_apply(&mut guard, &mailbox_client, now).await {
+                    match sync::pull_and_apply_shared(&engine, &mailbox_client, now).await {
                         Ok(summary) => {
                             let _ = ticks.send(SyncTick::MailboxPolled(summary));
                         }
@@ -66,7 +68,7 @@ impl BackgroundSync {
                             let _ = ticks.send(SyncTick::PollFailed(e.to_string()));
                         }
                     }
-                    match sync::pull_and_apply_control(&mut guard, &mailbox_client, now).await {
+                    match sync::pull_and_apply_control_shared(&engine, &mailbox_client, now).await {
                         Ok(summary) => {
                             let _ = ticks.send(SyncTick::ControlPolled(summary));
                         }
@@ -95,8 +97,7 @@ impl BackgroundSync {
                     let engine = Arc::clone(&engine);
                     let ticks = ticks.clone();
                     tokio::spawn(async move {
-                        let mut guard = engine.lock().await;
-                        match sync::recv_over_direct(&mut conn, &mut guard, now_ms()).await {
+                        match sync::recv_over_direct_shared(&mut conn, &engine, now_ms(), DIRECT_RECV_TIMEOUT).await {
                             Ok(summary) => {
                                 let _ = ticks.send(SyncTick::DirectReceived(summary));
                             }
@@ -236,6 +237,27 @@ mod tests {
 
         let guard = b.lock().await;
         assert_eq!(guard.get_item(&item_id).unwrap().text, "via direct accept");
+    }
+
+    #[tokio::test]
+    async fn a_direct_peer_that_stays_open_does_not_hold_the_engine() {
+        let b = Arc::new(AsyncMutex::new(Engine::new_genesis(DeviceIdentity::generate())));
+        let listener = DirectListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _background = BackgroundSync::spawn(
+            Arc::clone(&b),
+            MailboxClient::disabled(),
+            Some(listener),
+            Duration::from_secs(3600),
+        );
+
+        let _open = stash_transport::DirectConnection::connect(addr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert!(
+            timeout(Duration::from_secs(1), b.lock()).await.is_ok(),
+            "an idle LAN peer must not block every other engine call"
+        );
     }
 
     #[tokio::test]

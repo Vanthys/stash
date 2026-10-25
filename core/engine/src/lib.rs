@@ -62,13 +62,6 @@ impl From<StorageError> for OpenError {
     }
 }
 
-/// `MembershipOpStore` still returns plain `rusqlite` errors.
-impl From<rusqlite::Error> for OpenError {
-    fn from(e: rusqlite::Error) -> Self {
-        OpenError::Storage(StorageError::Sqlite(e))
-    }
-}
-
 impl From<std::io::Error> for OpenError {
     fn from(e: std::io::Error) -> Self {
         OpenError::Io(e)
@@ -489,7 +482,12 @@ impl Engine {
         Ok((leave, rotate))
     }
 
+    /// Rotations arrive twice (mailbox and control channel) and in any order,
+    /// so one that isn't newer than the current epoch is ignored (technical.md §9.3).
     pub fn apply_epoch_rotation(&mut self, rotate: &EpochRotate) -> Result<RotationOutcome, RotationError> {
+        if !self.is_newer_epoch(rotate.epoch) {
+            return Ok(RotationOutcome::Stale);
+        }
         let outcome = apply_rotation(&self.identity, &self.membership, rotate)?;
         match &outcome {
             RotationOutcome::Included(state) => {
@@ -497,8 +495,13 @@ impl Engine {
                 self.persist_epoch();
             }
             RotationOutcome::Excluded => self.excluded = true,
+            RotationOutcome::Stale => {}
         }
         Ok(outcome)
+    }
+
+    fn is_newer_epoch(&self, epoch: u64) -> bool {
+        self.epoch.as_ref().is_none_or(|current| epoch > current.epoch)
     }
 
     /// technical.md §9.4. `known_epoch` is 0 when this device has none.
@@ -519,6 +522,10 @@ impl Engine {
         responder_x25519_public: &[u8; 32],
         response: &EpochCatchupResponse,
     ) -> Result<(), RotationError> {
+        // Several peers may answer, and a late answer can trail a rotation.
+        if !self.is_newer_epoch(response.epoch) {
+            return Ok(());
+        }
         let state = crdt_apply_catchup_response(&self.identity, responder_x25519_public, response)?;
         self.epoch = Some(state);
         self.persist_epoch();
