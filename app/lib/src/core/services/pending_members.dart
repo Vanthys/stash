@@ -23,7 +23,10 @@ class PendingMembers {
   }
 
   /// Drops devices that are gone or have been heard from.
-  Future<void> reconcile(List<DeviceView> members, Future<bool> Function(Uint8List deviceId) heardFrom) async {
+  Future<void> reconcile(
+    List<DeviceView> members,
+    Future<bool> Function(Uint8List deviceId) heardFrom,
+  ) async {
     final pending = await _load();
     if (pending.isEmpty) return;
     final before = pending.length;

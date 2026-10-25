@@ -29,8 +29,14 @@ class IdentityStore {
   }
 
   Future<void> save(StoredIdentity identity) async {
-    await _secure.write(key: _seedKey, value: base64Encode(identity.ed25519Seed));
-    await _secure.write(key: _secretKey, value: base64Encode(identity.x25519Secret));
+    await _secure.write(
+      key: _seedKey,
+      value: base64Encode(identity.ed25519Seed),
+    );
+    await _secure.write(
+      key: _secretKey,
+      value: base64Encode(identity.x25519Secret),
+    );
   }
 
   /// Leaves the data directory alone.
@@ -50,7 +56,11 @@ class IdentityStore {
     if (await dir.exists()) await dir.delete(recursive: true);
   }
 
-  static const _stashFiles = ['items.sqlite3', 'membership.sqlite3', 'epoch.sqlite3'];
+  static const _stashFiles = [
+    'items.sqlite3',
+    'membership.sqlite3',
+    'epoch.sqlite3',
+  ];
 
   /// A dedicated subdirectory, because on Linux/Windows shared preferences
   /// live in the support dir itself and must survive a wipe. Older installs
@@ -66,12 +76,15 @@ class IdentityStore {
   }
 
   Future<void> _migrateLegacyLayout(Directory support, Directory target) async {
-    String join(Directory d, String name) => '${d.path}${Platform.pathSeparator}$name';
+    String join(Directory d, String name) =>
+        '${d.path}${Platform.pathSeparator}$name';
     for (final name in _stashFiles) {
       // Sidecars must move too or committed data can be lost.
       for (final suffix in ['', '-wal', '-shm', '-journal']) {
         final file = File(join(support, '$name$suffix'));
-        if (await file.exists()) await file.rename(join(target, '$name$suffix'));
+        if (await file.exists()) {
+          await file.rename(join(target, '$name$suffix'));
+        }
       }
     }
     final blobs = Directory(join(support, 'blobs'));

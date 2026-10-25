@@ -8,7 +8,11 @@ import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 
 Future<void> showComposeSheet(BuildContext context) {
-  return showModalBottomSheet(context: context, isScrollControlled: true, builder: (_) => const _ComposeSheet());
+  return showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    builder: (_) => const _ComposeSheet(),
+  );
 }
 
 /// A note, a link, files, or any mix: text plus attachments, like an email.
@@ -20,7 +24,11 @@ class _ComposeSheet extends StatefulWidget {
 }
 
 const _defaultTtl = Duration(days: 1);
-const _ttlPresets = [('1 hour', Duration(hours: 1)), ('1 day', _defaultTtl), ('1 week', Duration(days: 7))];
+const _ttlPresets = [
+  ('1 hour', Duration(hours: 1)),
+  ('1 day', _defaultTtl),
+  ('1 week', Duration(days: 7)),
+];
 
 class _ComposeSheetState extends State<_ComposeSheet> {
   final _textController = TextEditingController();
@@ -81,7 +89,12 @@ class _ComposeSheetState extends State<_ComposeSheet> {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: EdgeInsets.only(left: 24, right: 24, top: 24, bottom: MediaQuery.of(context).viewInsets.bottom + 24),
+      padding: EdgeInsets.only(
+        left: 24,
+        right: 24,
+        top: 24,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -108,7 +121,9 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                   InputChip(
                     avatar: const Icon(Icons.attach_file, size: 18),
                     label: Text(file.name, overflow: TextOverflow.ellipsis),
-                    onDeleted: _busy ? null : () => setState(() => _files.remove(file)),
+                    onDeleted: _busy
+                        ? null
+                        : () => setState(() => _files.remove(file)),
                   ),
               ],
             ),
@@ -126,7 +141,9 @@ class _ComposeSheetState extends State<_ComposeSheet> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Add as separate items'),
-              subtitle: const Text('Each file becomes its own item, grouped together'),
+              subtitle: const Text(
+                'Each file becomes its own item, grouped together',
+              ),
               value: _separate,
               onChanged: _busy ? null : (on) => setState(() => _separate = on),
             ),
@@ -135,23 +152,35 @@ class _ComposeSheetState extends State<_ComposeSheet> {
             title: const Text('Burn after a while'),
             subtitle: const Text('Disappears from every device'),
             value: _ttl != null,
-            onChanged: _busy ? null : (on) => setState(() => _ttl = on ? _defaultTtl : null),
+            onChanged: _busy
+                ? null
+                : (on) => setState(() => _ttl = on ? _defaultTtl : null),
           ),
           if (_ttl != null)
             SegmentedButton<Duration>(
               showSelectedIcon: false,
-              segments: [for (final (label, ttl) in _ttlPresets) ButtonSegment(value: ttl, label: Text(label))],
+              segments: [
+                for (final (label, ttl) in _ttlPresets)
+                  ButtonSegment(value: ttl, label: Text(label)),
+              ],
               selected: {_ttl!},
-              onSelectionChanged: _busy ? null : (selection) => setState(() => _ttl = selection.single),
+              onSelectionChanged: _busy
+                  ? null
+                  : (selection) => setState(() => _ttl = selection.single),
             ),
           if (_error != null) ...[
             const SizedBox(height: 8),
-            Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
           ],
           const SizedBox(height: 16),
           FilledButton(
             onPressed: _busy ? null : _submit,
-            child: _busy ? const CircularProgressIndicator() : const Text('Add'),
+            child: _busy
+                ? const CircularProgressIndicator()
+                : const Text('Add'),
           ),
         ],
       ),

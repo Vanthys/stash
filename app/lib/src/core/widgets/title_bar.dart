@@ -21,10 +21,22 @@ class WindowFrame extends StatelessWidget {
     return Stack(
       children: [
         child,
-        Positioned(top: 0, left: 0, child: _WindowButtons(side: chrome.buttonLayout.start, start: true)),
-        Positioned(top: 0, right: 0, child: _WindowButtons(side: chrome.buttonLayout.end, start: false)),
+        Positioned(
+          top: 0,
+          left: 0,
+          child: _WindowButtons(side: chrome.buttonLayout.start, start: true),
+        ),
+        Positioned(
+          top: 0,
+          right: 0,
+          child: _WindowButtons(side: chrome.buttonLayout.end, start: false),
+        ),
         // Sides leave room for corner handles only when there are any.
-        for (final edge in edges) _ResizeHandle(edge: edge, inset: edges.contains(ResizeEdge.topLeft) ? 12 : 0),
+        for (final edge in edges)
+          _ResizeHandle(
+            edge: edge,
+            inset: edges.contains(ResizeEdge.topLeft) ? 12 : 0,
+          ),
       ],
     );
   }
@@ -44,8 +56,14 @@ class StashAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   final bool _empty;
 
-  const StashAppBar({super.key, this.title, this.leading, this.actions, this.bottom, this.dragByTitle = true})
-    : _empty = false;
+  const StashAppBar({
+    super.key,
+    this.title,
+    this.leading,
+    this.actions,
+    this.bottom,
+    this.dragByTitle = true,
+  }) : _empty = false;
 
   const StashAppBar._empty()
     : title = null,
@@ -57,22 +75,32 @@ class StashAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   /// A bar to drag the window by, for pages without an app bar. Null with the system title bar.
   static PreferredSizeWidget? windowOnly(BuildContext context) =>
-      context.watch<WindowChrome?>()?.isActive ?? false ? const StashAppBar._empty() : null;
+      context.watch<WindowChrome?>()?.isActive ?? false
+      ? const StashAppBar._empty()
+      : null;
 
   @override
-  Size get preferredSize => Size.fromHeight(kToolbarHeight + (bottom?.preferredSize.height ?? 0));
+  Size get preferredSize =>
+      Size.fromHeight(kToolbarHeight + (bottom?.preferredSize.height ?? 0));
 
   @override
   Widget build(BuildContext context) {
     // Nullable, so pages also build without the provider (tests).
     final chrome = context.watch<WindowChrome?>();
     if (chrome == null || !chrome.isActive) {
-      return AppBar(title: title, leading: leading, actions: actions, bottom: bottom);
+      return AppBar(
+        title: title,
+        leading: leading,
+        actions: actions,
+        bottom: bottom,
+      );
     }
     final media = MediaQuery.of(context);
     final padding = media.padding;
     final bar = AppBar(
-      title: title == null || !dragByTitle ? title : _WindowDragArea(child: title),
+      title: title == null || !dragByTitle
+          ? title
+          : _WindowDragArea(child: title),
       leading: leading,
       automaticallyImplyLeading: !_empty,
       actions: actions,
@@ -86,8 +114,12 @@ class StashAppBar extends StatelessWidget implements PreferredSizeWidget {
     return MediaQuery(
       data: media.copyWith(
         padding: padding.copyWith(
-          left: padding.left + _WindowButtons.widthOf(context, chrome.buttonLayout.start),
-          right: padding.right + _WindowButtons.widthOf(context, chrome.buttonLayout.end),
+          left:
+              padding.left +
+              _WindowButtons.widthOf(context, chrome.buttonLayout.start),
+          right:
+              padding.right +
+              _WindowButtons.widthOf(context, chrome.buttonLayout.end),
         ),
       ),
       child: bar,
@@ -117,7 +149,8 @@ class _WindowDragArea extends StatelessWidget {
 
 bool get _gtkStyle => defaultTargetPlatform == TargetPlatform.linux;
 
-double _toolbarHeight(BuildContext context) => Theme.of(context).appBarTheme.toolbarHeight ?? kToolbarHeight;
+double _toolbarHeight(BuildContext context) =>
+    Theme.of(context).appBarTheme.toolbarHeight ?? kToolbarHeight;
 
 class _WindowButtons extends StatelessWidget {
   final List<WindowButton> side;
@@ -131,7 +164,9 @@ class _WindowButtons extends StatelessWidget {
   /// Windows buttons are square, as tall as the toolbar.
   static double widthOf(BuildContext context, List<WindowButton> side) {
     if (side.isEmpty) return 0;
-    return _gtkStyle ? side.length * _gtkWidth + _gtkEdge : side.length * _toolbarHeight(context);
+    return _gtkStyle
+        ? side.length * _gtkWidth + _gtkEdge
+        : side.length * _toolbarHeight(context);
   }
 
   @override
@@ -146,8 +181,17 @@ class _WindowButtons extends StatelessWidget {
       children: [
         for (final button in side)
           _gtkStyle
-              ? _GtkButton(button: button, maximized: chrome.maximized, color: color)
-              : _WindowsButton(button: button, maximized: chrome.maximized, color: color, size: height),
+              ? _GtkButton(
+                  button: button,
+                  maximized: chrome.maximized,
+                  color: color,
+                )
+              : _WindowsButton(
+                  button: button,
+                  maximized: chrome.maximized,
+                  color: color,
+                  size: height,
+                ),
       ],
     );
     // Above the navigator, so there's no Material to give the glyphs a text style.
@@ -158,7 +202,10 @@ class _WindowButtons extends StatelessWidget {
         height: height,
         child: _gtkStyle
             ? Padding(
-                padding: EdgeInsets.only(left: start ? _gtkEdge : 0, right: start ? 0 : _gtkEdge),
+                padding: EdgeInsets.only(
+                  left: start ? _gtkEdge : 0,
+                  right: start ? 0 : _gtkEdge,
+                ),
                 child: row,
               )
             : row,
@@ -198,7 +245,11 @@ class _HoverPress extends StatefulWidget {
   final VoidCallback onTap;
   final Widget Function(bool hovered, bool pressed) builder;
 
-  const _HoverPress({required this.label, required this.onTap, required this.builder});
+  const _HoverPress({
+    required this.label,
+    required this.onTap,
+    required this.builder,
+  });
 
   @override
   State<_HoverPress> createState() => _HoverPressState();
@@ -235,7 +286,12 @@ class _WindowsButton extends StatelessWidget {
   final Color color;
   final double size;
 
-  const _WindowsButton({required this.button, required this.maximized, required this.color, required this.size});
+  const _WindowsButton({
+    required this.button,
+    required this.maximized,
+    required this.color,
+    required this.size,
+  });
 
   static const _closeRed = Color(0xFFC42B1C);
 
@@ -288,7 +344,11 @@ class _GtkButton extends StatelessWidget {
   final bool maximized;
   final Color color;
 
-  const _GtkButton({required this.button, required this.maximized, required this.color});
+  const _GtkButton({
+    required this.button,
+    required this.maximized,
+    required this.color,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -305,7 +365,9 @@ class _GtkButton extends StatelessWidget {
           height: 24,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: onSurface.withValues(alpha: pressed ? 0.24 : (hovered ? 0.16 : 0.08)),
+            color: onSurface.withValues(
+              alpha: pressed ? 0.24 : (hovered ? 0.16 : 0.08),
+            ),
           ),
           child: Icon(_icon(button, maximized), size: 14, color: color),
         ),
@@ -342,14 +404,62 @@ class _ResizeHandle extends StatelessWidget {
       ),
     );
     return switch (edge) {
-      ResizeEdge.top => Positioned(top: 0, left: inset, right: inset, height: _thickness, child: handle),
-      ResizeEdge.bottom => Positioned(bottom: 0, left: inset, right: inset, height: _thickness, child: handle),
-      ResizeEdge.left => Positioned(left: 0, top: inset, bottom: inset, width: _thickness, child: handle),
-      ResizeEdge.right => Positioned(right: 0, top: inset, bottom: inset, width: _thickness, child: handle),
-      ResizeEdge.topLeft => Positioned(top: 0, left: 0, width: _corner, height: _corner, child: handle),
-      ResizeEdge.topRight => Positioned(top: 0, right: 0, width: _corner, height: _corner, child: handle),
-      ResizeEdge.bottomLeft => Positioned(bottom: 0, left: 0, width: _corner, height: _corner, child: handle),
-      ResizeEdge.bottomRight => Positioned(bottom: 0, right: 0, width: _corner, height: _corner, child: handle),
+      ResizeEdge.top => Positioned(
+        top: 0,
+        left: inset,
+        right: inset,
+        height: _thickness,
+        child: handle,
+      ),
+      ResizeEdge.bottom => Positioned(
+        bottom: 0,
+        left: inset,
+        right: inset,
+        height: _thickness,
+        child: handle,
+      ),
+      ResizeEdge.left => Positioned(
+        left: 0,
+        top: inset,
+        bottom: inset,
+        width: _thickness,
+        child: handle,
+      ),
+      ResizeEdge.right => Positioned(
+        right: 0,
+        top: inset,
+        bottom: inset,
+        width: _thickness,
+        child: handle,
+      ),
+      ResizeEdge.topLeft => Positioned(
+        top: 0,
+        left: 0,
+        width: _corner,
+        height: _corner,
+        child: handle,
+      ),
+      ResizeEdge.topRight => Positioned(
+        top: 0,
+        right: 0,
+        width: _corner,
+        height: _corner,
+        child: handle,
+      ),
+      ResizeEdge.bottomLeft => Positioned(
+        bottom: 0,
+        left: 0,
+        width: _corner,
+        height: _corner,
+        child: handle,
+      ),
+      ResizeEdge.bottomRight => Positioned(
+        bottom: 0,
+        right: 0,
+        width: _corner,
+        height: _corner,
+        child: handle,
+      ),
     };
   }
 }

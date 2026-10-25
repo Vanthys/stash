@@ -47,10 +47,15 @@ class ThemeSettings extends ChangeNotifier {
       themeMode = ThemeMode.dark;
       amoled = true;
     } else if (modeName != null) {
-      themeMode = ThemeMode.values.firstWhere((m) => m.name == modeName, orElse: () => ThemeMode.system);
+      themeMode = ThemeMode.values.firstWhere(
+        (m) => m.name == modeName,
+        orElse: () => ThemeMode.system,
+      );
     } else {
       final legacyIndex = prefs.getInt(_legacyThemeModeKey);
-      if (legacyIndex != null && legacyIndex >= 0 && legacyIndex < ThemeMode.values.length) {
+      if (legacyIndex != null &&
+          legacyIndex >= 0 &&
+          legacyIndex < ThemeMode.values.length) {
         themeMode = ThemeMode.values[legacyIndex];
       }
     }
@@ -58,7 +63,10 @@ class ThemeSettings extends ChangeNotifier {
     useSystemColors = prefs.getBool(_systemColorsKey) ?? false;
     final accentName = prefs.getString(_accentKey);
     if (accentName != null) {
-      accent = AccentColor.values.firstWhere((a) => a.name == accentName, orElse: () => AccentColor.teal);
+      accent = AccentColor.values.firstWhere(
+        (a) => a.name == accentName,
+        orElse: () => AccentColor.teal,
+      );
     }
     notifyListeners();
   }
@@ -79,7 +87,9 @@ class ThemeSettings extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_amoledKey, on);
     // Otherwise a legacy "amoled" mode value would turn the switch back on.
-    if (prefs.getString(_themeModeKey) == 'amoled') await prefs.setString(_themeModeKey, ThemeMode.dark.name);
+    if (prefs.getString(_themeModeKey) == 'amoled') {
+      await prefs.setString(_themeModeKey, ThemeMode.dark.name);
+    }
   }
 
   Future<void> setAccent(AccentColor accent) async {

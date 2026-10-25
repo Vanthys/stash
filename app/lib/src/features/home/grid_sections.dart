@@ -11,7 +11,8 @@ class GridSection {
     (sum, entry) =>
         sum +
         switch (entry) {
-          CollapsedGroup(:final members) || ExpandedGroup(:final members) => members.length,
+          CollapsedGroup(:final members) ||
+          ExpandedGroup(:final members) => members.length,
           _ => 1,
         },
   );
@@ -48,7 +49,8 @@ List<GridSection> arrangeSections<T extends Object>(
   final placed = <String>{};
   return [
     for (final (key, label, items) in sections)
-      if (_entries(items, groupOf, membersOf, expanded, placed) case final entries when entries.isNotEmpty)
+      if (_entries(items, groupOf, membersOf, expanded, placed)
+          case final entries when entries.isNotEmpty)
         GridSection(key, label, entries),
   ];
 }
@@ -67,7 +69,11 @@ List<Object> _entries<T extends Object>(
       entries.add(item);
     } else if (placed.add(group)) {
       final members = membersOf(group);
-      entries.add(expanded.contains(group) ? ExpandedGroup<T>(members) : CollapsedGroup<T>(members));
+      entries.add(
+        expanded.contains(group)
+            ? ExpandedGroup<T>(members)
+            : CollapsedGroup<T>(members),
+      );
     }
   }
   return entries;

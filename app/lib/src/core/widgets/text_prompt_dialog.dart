@@ -9,8 +9,13 @@ Future<String?> showTextPrompt(
   String? helper,
 }) => showDialog<String>(
   context: context,
-  builder: (_) =>
-      _TextPromptDialog(title: title, confirmLabel: confirmLabel, initial: initial, hint: hint, helper: helper),
+  builder: (_) => _TextPromptDialog(
+    title: title,
+    confirmLabel: confirmLabel,
+    initial: initial,
+    hint: hint,
+    helper: helper,
+  ),
 );
 
 class _TextPromptDialog extends StatefulWidget {
@@ -20,7 +25,13 @@ class _TextPromptDialog extends StatefulWidget {
   final String? hint;
   final String? helper;
 
-  const _TextPromptDialog({required this.title, required this.confirmLabel, this.initial, this.hint, this.helper});
+  const _TextPromptDialog({
+    required this.title,
+    required this.confirmLabel,
+    this.initial,
+    this.hint,
+    this.helper,
+  });
 
   @override
   State<_TextPromptDialog> createState() => _TextPromptDialogState();
@@ -42,12 +53,21 @@ class _TextPromptDialogState extends State<_TextPromptDialog> {
       content: TextField(
         controller: _controller,
         autofocus: true,
-        decoration: InputDecoration(hintText: widget.hint, helperText: widget.helper),
+        decoration: InputDecoration(
+          hintText: widget.hint,
+          helperText: widget.helper,
+        ),
         onSubmitted: (value) => Navigator.pop(context, value),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        TextButton(onPressed: () => Navigator.pop(context, _controller.text), child: Text(widget.confirmLabel)),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: Text(widget.confirmLabel),
+        ),
       ],
     );
   }

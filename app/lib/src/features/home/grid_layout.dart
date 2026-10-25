@@ -13,7 +13,11 @@ class GridCell<T> {
 /// Packs [entries] into rows of [columns], in order. An entry wider than the
 /// row is clamped to it. One that doesn't fit what is left of a row starts the
 /// next, leaving the rest of that row empty.
-List<List<GridCell<T>>> packRows<T>(List<T> entries, int columns, int Function(T entry) spanOf) {
+List<List<GridCell<T>>> packRows<T>(
+  List<T> entries,
+  int columns,
+  int Function(T entry) spanOf,
+) {
   final rows = <List<GridCell<T>>>[];
   var row = <GridCell<T>>[];
   var used = 0;
@@ -51,7 +55,8 @@ class GridMetrics {
   }
 
   /// The same columns with shorter or taller cells.
-  GridMetrics withCellHeight(double cellHeight) => GridMetrics._(columns, cellWidth, cellHeight);
+  GridMetrics withCellHeight(double cellHeight) =>
+      GridMetrics._(columns, cellWidth, cellHeight);
 
   /// Height of [rows] rows, gaps between them included.
   double rowsHeight(int rows) => rows * cellHeight + (rows - 1) * gap;

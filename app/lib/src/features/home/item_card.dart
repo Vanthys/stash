@@ -23,7 +23,10 @@ void openItem(BuildContext context, ItemView item, {bool edit = false}) {
   Navigator.of(context).push(
     MaterialPageRoute(
       builder: (_) => lone
-          ? AttachmentViewerPage(itemId: item.id, attachment: item.attachments.single)
+          ? AttachmentViewerPage(
+              itemId: item.id,
+              attachment: item.attachments.single,
+            )
           : ItemViewerPage(item: item, startEditing: edit),
     ),
   );
@@ -37,14 +40,19 @@ class ItemCard extends StatelessWidget {
 
   Future<void> _copy(BuildContext context) async {
     await Clipboard.setData(ClipboardData(text: item.text));
-    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Copied')));
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Copied')));
+    }
   }
 
   Future<void> _openLink(BuildContext context) async {
     final uri = Uri.tryParse(item.text.trim());
-    if (uri == null || !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+    if (uri == null ||
+        !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open link')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Could not open link')));
       }
     }
   }
@@ -53,7 +61,10 @@ class ItemCard extends StatelessWidget {
     final attachments = item.attachments;
     if (attachments.isEmpty) return _kind == ItemKind.link ? _link() : _note();
     if (attachments.length == 1 && item.text.isEmpty) {
-      return AttachmentThumbnail(itemId: item.id, attachment: attachments.single);
+      return AttachmentThumbnail(
+        itemId: item.id,
+        attachment: attachments.single,
+      );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -63,7 +74,12 @@ class ItemCard extends StatelessWidget {
         ),
         if (item.text.isNotEmpty) ...[
           const SizedBox(height: 6),
-          Text(item.text, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+          Text(
+            item.text,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 13),
+          ),
         ],
       ],
     );
@@ -81,7 +97,11 @@ class ItemCard extends StatelessWidget {
             url,
             maxLines: 6,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 13, color: Colors.blue, decoration: TextDecoration.underline),
+            style: const TextStyle(
+              fontSize: 13,
+              color: Colors.blue,
+              decoration: TextDecoration.underline,
+            ),
           ),
         ),
       ],
@@ -113,13 +133,23 @@ class ItemCard extends StatelessWidget {
     );
   }
 
-  Widget _statusIcon(BuildContext context, ItemsModel service, TransferProgressInfo? progress) {
+  Widget _statusIcon(
+    BuildContext context,
+    ItemsModel service,
+    TransferProgressInfo? progress,
+  ) {
     if (progress != null) {
       final pct = progress.fraction;
-      final verb = progress.direction == TransferDirection.upload ? 'Uploading' : 'Downloading';
+      final verb = progress.direction == TransferDirection.upload
+          ? 'Uploading'
+          : 'Downloading';
       return Tooltip(
         message: pct != null ? '$verb — ${(pct * 100).round()}%' : verb,
-        child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, value: pct)),
+        child: SizedBox(
+          width: 14,
+          height: 14,
+          child: CircularProgressIndicator(strokeWidth: 2, value: pct),
+        ),
       );
     }
     final synced = item.synced;
@@ -156,7 +186,11 @@ class ItemCard extends StatelessWidget {
         if (item.text.isNotEmpty)
           PopupMenuItem(
             value: () => _copy(context),
-            child: const ListTile(leading: Icon(Icons.copy), title: Text('Copy'), contentPadding: EdgeInsets.zero),
+            child: const ListTile(
+              leading: Icon(Icons.copy),
+              title: Text('Copy'),
+              contentPadding: EdgeInsets.zero,
+            ),
           ),
         if (_kind == ItemKind.link)
           PopupMenuItem(
@@ -179,8 +213,14 @@ class ItemCard extends StatelessWidget {
         PopupMenuItem(
           value: () => confirmRemoveItem(context, item.id),
           child: ListTile(
-            leading: Icon(Icons.delete_outline, color: Theme.of(context).colorScheme.error),
-            title: Text('Delete', style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            leading: Icon(
+              Icons.delete_outline,
+              color: Theme.of(context).colorScheme.error,
+            ),
+            title: Text(
+              'Delete',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
             contentPadding: EdgeInsets.zero,
           ),
         ),
@@ -197,13 +237,22 @@ class ItemCard extends StatelessWidget {
       child: Stack(
         children: [
           Positioned.fill(child: _body(context, service, progress)),
-          if (item.expiresAtMs != null) Positioned(top: 6, right: 6, child: BurnBadge(expiresAtMs: item.expiresAtMs!)),
+          if (item.expiresAtMs != null)
+            Positioned(
+              top: 6,
+              right: 6,
+              child: BurnBadge(expiresAtMs: item.expiresAtMs!),
+            ),
         ],
       ),
     );
   }
 
-  Widget _body(BuildContext context, ItemsModel service, ValueListenable<TransferProgressInfo?> progress) {
+  Widget _body(
+    BuildContext context,
+    ItemsModel service,
+    ValueListenable<TransferProgressInfo?> progress,
+  ) {
     return InkWell(
       onTap: () => openItem(context, item),
       child: Padding(
@@ -225,7 +274,10 @@ class ItemCard extends StatelessWidget {
                       padding: const EdgeInsets.only(top: 4),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(2),
-                        child: LinearProgressIndicator(minHeight: 3, value: progress.fraction),
+                        child: LinearProgressIndicator(
+                          minHeight: 3,
+                          value: progress.fraction,
+                        ),
                       ),
                     ),
             ),
@@ -234,14 +286,23 @@ class ItemCard extends StatelessWidget {
               children: [
                 ValueListenableBuilder(
                   valueListenable: progress,
-                  builder: (context, progress, _) => _statusIcon(context, service, progress),
+                  builder: (context, progress, _) =>
+                      _statusIcon(context, service, progress),
                 ),
                 const SizedBox(width: 4),
                 Expanded(
                   child: Tooltip(
-                    message: formatAbsolute(DateTime.fromMillisecondsSinceEpoch(item.createdAtMs.toInt())),
+                    message: formatAbsolute(
+                      DateTime.fromMillisecondsSinceEpoch(
+                        item.createdAtMs.toInt(),
+                      ),
+                    ),
                     child: Text(
-                      formatRelative(DateTime.fromMillisecondsSinceEpoch(item.createdAtMs.toInt())),
+                      formatRelative(
+                        DateTime.fromMillisecondsSinceEpoch(
+                          item.createdAtMs.toInt(),
+                        ),
+                      ),
                       style: Theme.of(context).textTheme.bodySmall,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -264,8 +325,14 @@ Future<void> confirmRemoveItem(BuildContext context, Uint8List id) async {
     builder: (context) => AlertDialog(
       title: const Text('Remove item?'),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-        TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Remove')),
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Remove'),
+        ),
       ],
     ),
   );
@@ -300,7 +367,10 @@ class _AttachmentMosaic extends StatelessWidget {
           ColoredBox(
             color: Colors.black54,
             child: Center(
-              child: Text('+$hidden', style: const TextStyle(color: Colors.white, fontSize: 20)),
+              child: Text(
+                '+$hidden',
+                style: const TextStyle(color: Colors.white, fontSize: 20),
+              ),
             ),
           ),
         ],
@@ -312,7 +382,10 @@ class _AttachmentMosaic extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (final (i, index) in indices.indexed) ...[if (i > 0) gap, Expanded(child: tile(index))],
+          for (final (i, index) in indices.indexed) ...[
+            if (i > 0) gap,
+            Expanded(child: tile(index)),
+          ],
         ],
       ),
     );
@@ -346,8 +419,13 @@ class _AttachmentMosaic extends StatelessWidget {
 
 /// A card shows a few lines, so only a prefix cut at a line boundary is rendered; cost stays flat as notes grow.
 String notePreview(String text, {int maxChars = 1500, int maxLines = 40}) {
-  if (text.length <= maxChars && '\n'.allMatches(text).length < maxLines) return text;
-  final head = text.substring(0, text.length < maxChars ? text.length : maxChars);
+  if (text.length <= maxChars && '\n'.allMatches(text).length < maxLines) {
+    return text;
+  }
+  final head = text.substring(
+    0,
+    text.length < maxChars ? text.length : maxChars,
+  );
   var end = 0;
   for (var lines = 0; lines < maxLines; lines++) {
     final next = head.indexOf('\n', end);

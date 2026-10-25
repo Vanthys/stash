@@ -31,10 +31,12 @@ class ShareIntentService {
     if (_sub != null || !_isSupported) return;
     _sub = ReceiveSharingIntent.instance.getMediaStream().listen(
       _handle,
-      onError: (Object e) => debugPrint('ShareIntentService: media stream error: $e'),
+      onError: (Object e) =>
+          debugPrint('ShareIntentService: media stream error: $e'),
     );
     // A cold-start share doesn't come through the stream.
-    final initial = _peekedInitial ?? await ReceiveSharingIntent.instance.getInitialMedia();
+    final initial =
+        _peekedInitial ?? await ReceiveSharingIntent.instance.getInitialMedia();
     if (initial.isNotEmpty) {
       await _handle(initial);
     }
@@ -47,11 +49,14 @@ class ShareIntentService {
   Future<void> _handle(List<SharedMediaFile> shared) async {
     final text = [
       for (final file in shared)
-        if (file.type == SharedMediaType.text || file.type == SharedMediaType.url) file.path,
+        if (file.type == SharedMediaType.text ||
+            file.type == SharedMediaType.url)
+          file.path,
     ].join('\n');
     final files = [
       for (final file in shared)
-        if (file.type != SharedMediaType.text && file.type != SharedMediaType.url)
+        if (file.type != SharedMediaType.text &&
+            file.type != SharedMediaType.url)
           NewAttachment(
             name: file.path.split(Platform.pathSeparator).last,
             mimeType: file.mimeType ?? 'application/octet-stream',
@@ -62,7 +67,9 @@ class ShareIntentService {
     try {
       await _stash.items.addItem(text: text, files: files);
     } catch (e) {
-      debugPrint('ShareIntentService: failed to add shared item: ${describeError(e)}');
+      debugPrint(
+        'ShareIntentService: failed to add shared item: ${describeError(e)}',
+      );
     }
   }
 

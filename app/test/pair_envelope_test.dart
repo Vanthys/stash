@@ -26,7 +26,9 @@ void main() {
   });
 
   test('request envelope with no relay carries relay info as absent', () {
-    final parsed = PairEnvelope.tryParse(PairEnvelope(kind: PairEnvelopeKind.request, bytes: bytes).encode())!;
+    final parsed = PairEnvelope.tryParse(
+      PairEnvelope(kind: PairEnvelopeKind.request, bytes: bytes).encode(),
+    )!;
     expect(parsed.kind, PairEnvelopeKind.request);
     expect(parsed.relayUrl, isNull);
     expect(parsed.relayPassphrase, isNull);
@@ -47,7 +49,10 @@ void main() {
   });
 
   test('relay URL / passphrase normalization', () {
-    expect(normalizeRelayUrl('  https://relay.example.com/// '), 'https://relay.example.com');
+    expect(
+      normalizeRelayUrl('  https://relay.example.com/// '),
+      'https://relay.example.com',
+    );
     expect(normalizeRelayUrl('   '), isNull);
     expect(normalizeRelayUrl(null), isNull);
     expect(normalizeRelayPassphrase(' secret \n'), 'secret');

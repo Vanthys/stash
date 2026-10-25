@@ -96,7 +96,7 @@ lint: _ensure-codegen
 # Format Rust and Dart sources
 fmt:
     cargo fmt --all
-    cd app && dart format lib test
+    cd app && dart format lib test tool
 
 # Remove Rust and Flutter build output (generated bindings are kept)
 clean:

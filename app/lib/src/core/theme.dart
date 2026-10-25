@@ -9,7 +9,9 @@ ThemeData stashTheme(
   bool amoled = false,
   ColorScheme? systemScheme,
 }) {
-  var scheme = systemScheme ?? ColorScheme.fromSeed(seedColor: seedColor, brightness: brightness);
+  var scheme =
+      systemScheme ??
+      ColorScheme.fromSeed(seedColor: seedColor, brightness: brightness);
   if (amoled && brightness == Brightness.dark) {
     scheme = scheme.copyWith(
       surface: Colors.black,
@@ -22,7 +24,9 @@ ThemeData stashTheme(
   }
   // Mobile sizes look oversized with a mouse, so desktop app bars are denser.
   final desktop = switch (defaultTargetPlatform) {
-    TargetPlatform.windows || TargetPlatform.linux || TargetPlatform.macOS => !kIsWeb,
+    TargetPlatform.windows ||
+    TargetPlatform.linux ||
+    TargetPlatform.macOS => !kIsWeb,
     _ => false,
   };
   return ThemeData(
@@ -37,8 +41,12 @@ ThemeData stashTheme(
       centerTitle: false,
       toolbarHeight: desktop ? 48 : null,
       // Colors as in the Material 3 defaults, which these replace whole.
-      iconTheme: desktop ? IconThemeData(size: 20, color: scheme.onSurface) : null,
-      actionsIconTheme: desktop ? IconThemeData(size: 20, color: scheme.onSurfaceVariant) : null,
+      iconTheme: desktop
+          ? IconThemeData(size: 20, color: scheme.onSurface)
+          : null,
+      actionsIconTheme: desktop
+          ? IconThemeData(size: 20, color: scheme.onSurfaceVariant)
+          : null,
     ),
     cardTheme: CardThemeData(
       elevation: 0,

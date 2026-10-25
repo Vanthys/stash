@@ -157,10 +157,17 @@ class _PendingShareScreen extends StatelessWidget {
               _preview(files.first),
               if (files.length > 1) ...[
                 const SizedBox(height: 8),
-                Text('+ ${files.length - 1} more', style: Theme.of(context).textTheme.bodySmall),
+                Text(
+                  '+ ${files.length - 1} more',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               ],
               const SizedBox(height: 28),
-              const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 2.5)),
+              const SizedBox(
+                width: 28,
+                height: 28,
+                child: CircularProgressIndicator(strokeWidth: 2.5),
+              ),
               const SizedBox(height: 16),
               const Text('Saving to Stash...'),
             ],
@@ -175,11 +182,17 @@ class _PendingShareScreen extends StatelessWidget {
       case SharedMediaType.image:
         return ClipRRect(
           borderRadius: BorderRadius.circular(12),
-          child: Image.file(File(file.path), width: 200, height: 200, fit: BoxFit.cover),
+          child: Image.file(
+            File(file.path),
+            width: 200,
+            height: 200,
+            fit: BoxFit.cover,
+          ),
         );
       case SharedMediaType.text:
       case SharedMediaType.url:
-        final isLink = file.type == SharedMediaType.url || looksLikeUrl(file.path);
+        final isLink =
+            file.type == SharedMediaType.url || looksLikeUrl(file.path);
         return _labeledIcon(isLink ? Icons.link : Icons.notes, file.path);
       case SharedMediaType.video:
         return _labeledIcon(Icons.videocam_outlined, _fileName(file.path));
@@ -196,7 +209,12 @@ class _PendingShareScreen extends StatelessWidget {
       children: [
         Icon(icon, size: 40),
         const SizedBox(height: 12),
-        Text(label, maxLines: 4, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center),
+        Text(
+          label,
+          maxLines: 4,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+        ),
       ],
     );
   }

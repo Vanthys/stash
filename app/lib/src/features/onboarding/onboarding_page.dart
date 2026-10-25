@@ -23,7 +23,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
   bool _devShortcutExpanded = false;
   bool _busy = false;
 
-  void _useDevDefaultRelay() => setState(() => _relayUrlController.text = _devDefaultRelayUrl);
+  void _useDevDefaultRelay() =>
+      setState(() => _relayUrlController.text = _devDefaultRelayUrl);
 
   /// Blank means no relay.
   bool get _relayUrlIsValid {
@@ -44,7 +45,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
       await action();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(describeError(e))));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(describeError(e))));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -55,7 +57,9 @@ class _OnboardingPageState extends State<OnboardingPage> {
   Widget build(BuildContext context) {
     final service = context.read<StashService>();
     final relayUrl = normalizeRelayUrl(_relayUrlController.text);
-    final relayPassphrase = normalizeRelayPassphrase(_relayPassphraseController.text);
+    final relayPassphrase = normalizeRelayPassphrase(
+      _relayPassphraseController.text,
+    );
 
     return Scaffold(
       appBar: StashAppBar.windowOnly(context),
@@ -69,7 +73,10 @@ class _OnboardingPageState extends State<OnboardingPage> {
               children: [
                 const Icon(Icons.inventory_2_outlined, size: 72),
                 const SizedBox(height: 16),
-                Text('Stash', style: Theme.of(context).textTheme.headlineMedium),
+                Text(
+                  'Stash',
+                  style: Theme.of(context).textTheme.headlineMedium,
+                ),
                 const SizedBox(height: 8),
                 const Text(
                   'A private, end-to-end encrypted stash synced across your own devices.',
@@ -87,12 +94,17 @@ class _OnboardingPageState extends State<OnboardingPage> {
                       "Couldn't open your existing stash on this device:\n${service.bootstrapError}\n\n"
                       'Starting a new stash or joining one below replaces it; your other devices still have '
                       'your synced items. Or reset now to clear it out first.',
-                      style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer, fontSize: 12),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onErrorContainer,
+                        fontSize: 12,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 8),
                   TextButton.icon(
-                    onPressed: _busy ? null : () => _run(service.resetLocalData),
+                    onPressed: _busy
+                        ? null
+                        : () => _run(service.resetLocalData),
                     icon: const Icon(Icons.restart_alt),
                     label: const Text('Reset local data'),
                   ),
@@ -103,7 +115,10 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 else ...[
                   Align(
                     alignment: Alignment.centerLeft,
-                    child: Text('Relay (optional)', style: Theme.of(context).textTheme.titleSmall),
+                    child: Text(
+                      'Relay (optional)',
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
                   ),
                   const SizedBox(height: 4),
                   const Align(
@@ -133,8 +148,14 @@ class _OnboardingPageState extends State<OnboardingPage> {
                       labelText: 'Passphrase (leave blank for a public relay)',
                       border: const OutlineInputBorder(),
                       suffixIcon: IconButton(
-                        icon: Icon(_obscurePassphrase ? Icons.visibility_off : Icons.visibility),
-                        onPressed: () => setState(() => _obscurePassphrase = !_obscurePassphrase),
+                        icon: Icon(
+                          _obscurePassphrase
+                              ? Icons.visibility_off
+                              : Icons.visibility,
+                        ),
+                        onPressed: () => setState(
+                          () => _obscurePassphrase = !_obscurePassphrase,
+                        ),
                       ),
                     ),
                   ),
@@ -142,8 +163,12 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   FilledButton.icon(
                     onPressed: !_relayUrlIsValid
                         ? null
-                        : () =>
-                              _run(() => service.createNewStash(relayUrl: relayUrl, relayPassphrase: relayPassphrase)),
+                        : () => _run(
+                            () => service.createNewStash(
+                              relayUrl: relayUrl,
+                              relayPassphrase: relayPassphrase,
+                            ),
+                          ),
                     icon: const Icon(Icons.add_circle_outline),
                     label: const Text('Start a new stash'),
                   ),
@@ -152,7 +177,10 @@ class _OnboardingPageState extends State<OnboardingPage> {
                     onPressed: !_relayUrlIsValid
                         ? null
                         : () => _run(
-                            () => service.startUnpairedStash(relayUrl: relayUrl, relayPassphrase: relayPassphrase),
+                            () => service.startUnpairedStash(
+                              relayUrl: relayUrl,
+                              relayPassphrase: relayPassphrase,
+                            ),
                           ),
                     icon: const Icon(Icons.qr_code_scanner),
                     label: const Text('Join an existing stash'),
@@ -162,11 +190,16 @@ class _OnboardingPageState extends State<OnboardingPage> {
                     child: TextButton(
                       style: TextButton.styleFrom(
                         minimumSize: Size.zero,
-                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 4,
+                        ),
                         visualDensity: VisualDensity.compact,
                         foregroundColor: Theme.of(context).colorScheme.outline,
                       ),
-                      onPressed: () => setState(() => _devShortcutExpanded = !_devShortcutExpanded),
+                      onPressed: () => setState(
+                        () => _devShortcutExpanded = !_devShortcutExpanded,
+                      ),
                       child: Text(
                         _devShortcutExpanded ? 'Hide' : 'Development shortcut',
                         style: const TextStyle(fontSize: 11),
@@ -185,18 +218,27 @@ class _OnboardingPageState extends State<OnboardingPage> {
                       'it (no illegal content, no excessive load) and accept it is '
                       'provided as-is with no support.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 10, color: Theme.of(context).colorScheme.outline),
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: Theme.of(context).colorScheme.outline,
+                      ),
                     ),
                     const SizedBox(height: 4),
                     Center(
                       child: TextButton(
                         style: TextButton.styleFrom(
                           minimumSize: Size.zero,
-                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 4,
+                          ),
                           visualDensity: VisualDensity.compact,
                         ),
                         onPressed: _useDevDefaultRelay,
-                        child: const Text('Use default relay server', style: TextStyle(fontSize: 11)),
+                        child: const Text(
+                          'Use default relay server',
+                          style: TextStyle(fontSize: 11),
+                        ),
                       ),
                     ),
                   ],

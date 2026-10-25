@@ -17,29 +17,40 @@ List<String> arrange(List<String> sections, {Set<String> expanded = const {}}) {
   final result = arrangeSections(
     [
       for (final section in sections)
-        if (section.split(': ') case [final key, final items]) (key, key, items.split(' ')),
+        if (section.split(': ') case [final key, final items])
+          (key, key, items.split(' ')),
     ],
     groupOf: groupOf,
     membersOf: membersOf,
     expanded: expanded,
   );
-  return [for (final section in result) '${section.key}: ${section.entries.map(_show).join(' ')}'];
+  return [
+    for (final section in result)
+      '${section.key}: ${section.entries.map(_show).join(' ')}',
+  ];
 }
 
 String _show(Object entry) => switch (entry) {
-  CollapsedGroup<String>(:final members) => '${groupOf(members.first)}[${members.join(',')}]',
-  ExpandedGroup<String>(:final members) => '${groupOf(members.first)!.toUpperCase()}[${members.join(',')}]',
+  CollapsedGroup<String>(:final members) =>
+    '${groupOf(members.first)}[${members.join(',')}]',
+  ExpandedGroup<String>(:final members) =>
+    '${groupOf(members.first)!.toUpperCase()}[${members.join(',')}]',
   final String item => item,
   _ => throw StateError('unexpected entry'),
 };
 
 void main() {
   test('a group shows once, where its first item comes', () {
-    expect(arrange(['all: x a2 b1 a1 y b2 a3']), ['all: x a[a1,a2,a3] b[b1,b2] y']);
+    expect(arrange(['all: x a2 b1 a1 y b2 a3']), [
+      'all: x a[a1,a2,a3] b[b1,b2] y',
+    ]);
   });
 
   test('a group split over sections stays whole in the first', () {
-    expect(arrange(['today: a3 x', 'yesterday: a1 b1 a2 b2']), ['today: a[a1,a2,a3] x', 'yesterday: b[b1,b2]']);
+    expect(arrange(['today: a3 x', 'yesterday: a1 b1 a2 b2']), [
+      'today: a[a1,a2,a3] x',
+      'yesterday: b[b1,b2]',
+    ]);
   });
 
   test('a section left with nothing goes', () {
@@ -51,6 +62,8 @@ void main() {
   });
 
   test('expanded groups are marked', () {
-    expect(arrange(['all: a1 b1'], expanded: {'b'}), ['all: a[a1,a2,a3] B[b1,b2]']);
+    expect(arrange(['all: a1 b1'], expanded: {'b'}), [
+      'all: a[a1,a2,a3] B[b1,b2]',
+    ]);
   });
 }

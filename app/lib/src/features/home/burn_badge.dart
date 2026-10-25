@@ -12,12 +12,20 @@ class BurnBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Tooltip(
-      message: 'Disappears ${formatAbsolute(DateTime.fromMillisecondsSinceEpoch(expiresAtMs.toInt()))}',
+      message:
+          'Disappears ${formatAbsolute(DateTime.fromMillisecondsSinceEpoch(expiresAtMs.toInt()))}',
       child: DecoratedBox(
-        decoration: BoxDecoration(color: scheme.surface.withValues(alpha: 0.7), shape: BoxShape.circle),
+        decoration: BoxDecoration(
+          color: scheme.surface.withValues(alpha: 0.7),
+          shape: BoxShape.circle,
+        ),
         child: Padding(
           padding: const EdgeInsets.all(3),
-          child: Icon(Icons.local_fire_department_outlined, size: 16, color: scheme.tertiary),
+          child: Icon(
+            Icons.local_fire_department_outlined,
+            size: 16,
+            color: scheme.tertiary,
+          ),
         ),
       ),
     );

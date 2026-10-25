@@ -21,7 +21,9 @@ class _AboutBodyState extends State<AboutBody> {
   void initState() {
     super.initState();
     PackageInfo.fromPlatform().then((info) {
-      if (mounted) setState(() => _version = '${info.version} (${info.buildNumber})');
+      if (mounted) {
+        setState(() => _version = '${info.version} (${info.buildNumber})');
+      }
     }, onError: (_) {});
     // Wrapped so a missing Rust library (widget tests) fails into onError.
     Future(protocolVersion).then((protocol) {
@@ -47,8 +49,12 @@ class _AboutBodyState extends State<AboutBody> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text('Stash', style: text.headlineSmall),
-                    Text(_version == null ? '' : 'Version $_version', style: text.bodyMedium),
-                    if (_protocol != null) Text('Protocol $_protocol', style: text.bodySmall),
+                    Text(
+                      _version == null ? '' : 'Version $_version',
+                      style: text.bodyMedium,
+                    ),
+                    if (_protocol != null)
+                      Text('Protocol $_protocol', style: text.bodySmall),
                   ],
                 ),
               ),
@@ -67,7 +73,10 @@ class _AboutBodyState extends State<AboutBody> {
           leading: const Icon(Icons.code),
           title: const Text('Source code'),
           subtitle: const Text(_sourceUrl),
-          onTap: () => launchUrl(Uri.parse(_sourceUrl), mode: LaunchMode.externalApplication),
+          onTap: () => launchUrl(
+            Uri.parse(_sourceUrl),
+            mode: LaunchMode.externalApplication,
+          ),
         ),
         ListTile(
           leading: const Icon(Icons.description_outlined),
@@ -79,7 +88,11 @@ class _AboutBodyState extends State<AboutBody> {
             applicationVersion: _version,
             applicationIcon: Padding(
               padding: const EdgeInsets.all(8),
-              child: Icon(Icons.inventory_2_outlined, size: 48, color: scheme.primary),
+              child: Icon(
+                Icons.inventory_2_outlined,
+                size: 48,
+                color: scheme.primary,
+              ),
             ),
           ),
         ),
