@@ -5,8 +5,9 @@ import 'package:provider/provider.dart';
 import '../motion.dart';
 import '../services/window_chrome.dart';
 
-/// Puts the app title bar and resize handles around [child] while
-/// [WindowChrome.isActive]. Goes in `MaterialApp.builder`, so it spans every route.
+/// Adds the window buttons and resize handles over [child] while
+/// [WindowChrome.isActive]. Goes in `MaterialApp.builder`, so the buttons stay
+/// put while routes change underneath. Each page's [StashAppBar] is the title bar.
 class WindowFrame extends StatelessWidget {
   final Widget child;
 
@@ -19,12 +20,9 @@ class WindowFrame extends StatelessWidget {
     final edges = chrome.maximized ? const <ResizeEdge>{} : chrome.resizeEdges;
     return Stack(
       children: [
-        Column(
-          children: [
-            const TitleBar(),
-            Expanded(child: child),
-          ],
-        ),
+        child,
+        Positioned(top: 0, left: 0, child: _WindowButtons(side: chrome.buttonLayout.start, start: true)),
+        Positioned(top: 0, right: 0, child: _WindowButtons(side: chrome.buttonLayout.end, start: false)),
         // Sides leave room for corner handles only when there are any.
         for (final edge in edges) _ResizeHandle(edge: edge, inset: edges.contains(ResizeEdge.topLeft) ? 12 : 0),
       ],
@@ -32,57 +30,138 @@ class WindowFrame extends StatelessWidget {
   }
 }
 
-class TitleBar extends StatelessWidget {
-  const TitleBar({super.key});
+/// An [AppBar] that doubles as the window title bar while the app draws its
+/// own: it leaves room for the window buttons, and its empty space and title
+/// drag the window.
+class StashAppBar extends StatelessWidget implements PreferredSizeWidget {
+  final Widget? title;
+  final Widget? leading;
+  final List<Widget>? actions;
+  final PreferredSizeWidget? bottom;
 
-  bool get _gtkStyle => defaultTargetPlatform == TargetPlatform.linux;
+  /// Off for interactive titles, like a search field, which need their own drags.
+  final bool dragByTitle;
+
+  final bool _empty;
+
+  const StashAppBar({super.key, this.title, this.leading, this.actions, this.bottom, this.dragByTitle = true})
+    : _empty = false;
+
+  const StashAppBar._empty()
+    : title = null,
+      leading = null,
+      actions = null,
+      bottom = null,
+      dragByTitle = false,
+      _empty = true;
+
+  /// A bar to drag the window by, for pages without an app bar. Null with the system title bar.
+  static PreferredSizeWidget? windowOnly(BuildContext context) =>
+      context.watch<WindowChrome?>()?.isActive ?? false ? const StashAppBar._empty() : null;
+
+  @override
+  Size get preferredSize => Size.fromHeight(kToolbarHeight + (bottom?.preferredSize.height ?? 0));
 
   @override
   Widget build(BuildContext context) {
-    final chrome = context.watch<WindowChrome>();
-    final scheme = Theme.of(context).colorScheme;
-    final layout = chrome.buttonLayout;
-    final foreground = chrome.focused ? scheme.onSurface : scheme.onSurface.withValues(alpha: 0.5);
-    final title = Text(
-      'Stash',
-      style: Theme.of(context).textTheme.labelLarge?.copyWith(color: foreground),
-      overflow: TextOverflow.ellipsis,
+    // Nullable, so pages also build without the provider (tests).
+    final chrome = context.watch<WindowChrome?>();
+    if (chrome == null || !chrome.isActive) {
+      return AppBar(title: title, leading: leading, actions: actions, bottom: bottom);
+    }
+    final media = MediaQuery.of(context);
+    final padding = media.padding;
+    final bar = AppBar(
+      title: title == null || !dragByTitle ? title : _WindowDragArea(child: title),
+      leading: leading,
+      automaticallyImplyLeading: !_empty,
+      actions: actions,
+      bottom: bottom,
+      backgroundColor: _empty ? Colors.transparent : null,
+      scrolledUnderElevation: _empty ? 0 : null,
+      // Behind the toolbar, so the toolbar's own buttons get their taps undelayed.
+      flexibleSpace: const _WindowDragArea(),
     );
+    // AppBar insets its contents by the padding, which keeps them clear of the window buttons.
+    return MediaQuery(
+      data: media.copyWith(
+        padding: padding.copyWith(
+          left: padding.left + _WindowButtons.widthOf(context, chrome.buttonLayout.start),
+          right: padding.right + _WindowButtons.widthOf(context, chrome.buttonLayout.end),
+        ),
+      ),
+      child: bar,
+    );
+  }
+}
 
-    Widget buttons(List<WindowButton> side) => Row(
+class _WindowDragArea extends StatelessWidget {
+  final Widget? child;
+
+  const _WindowDragArea({this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final chrome = context.read<WindowChrome>();
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      // On pan, not pointer down: a press with no movement stays a
+      // (double) tap for Flutter instead of entering the native move loop.
+      onPanStart: (_) => chrome.startDrag(),
+      onDoubleTap: chrome.toggleMaximize,
+      onSecondaryTap: chrome.showWindowMenu,
+      child: child,
+    );
+  }
+}
+
+bool get _gtkStyle => defaultTargetPlatform == TargetPlatform.linux;
+
+double _toolbarHeight(BuildContext context) => Theme.of(context).appBarTheme.toolbarHeight ?? kToolbarHeight;
+
+class _WindowButtons extends StatelessWidget {
+  final List<WindowButton> side;
+  final bool start;
+
+  const _WindowButtons({required this.side, required this.start});
+
+  static const _gtkWidth = 36.0;
+  static const _gtkEdge = 6.0;
+
+  /// Windows buttons are square, as tall as the toolbar.
+  static double widthOf(BuildContext context, List<WindowButton> side) {
+    if (side.isEmpty) return 0;
+    return _gtkStyle ? side.length * _gtkWidth + _gtkEdge : side.length * _toolbarHeight(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (side.isEmpty) return const SizedBox.shrink();
+    final chrome = context.watch<WindowChrome>();
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final color = chrome.focused ? onSurface : onSurface.withValues(alpha: 0.5);
+    final height = _toolbarHeight(context);
+    final row = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         for (final button in side)
           _gtkStyle
-              ? _GtkButton(button: button, maximized: chrome.maximized, color: foreground)
-              : _WindowsButton(button: button, maximized: chrome.maximized, color: foreground),
+              ? _GtkButton(button: button, maximized: chrome.maximized, color: color)
+              : _WindowsButton(button: button, maximized: chrome.maximized, color: color, size: height),
       ],
     );
-
+    // Above the navigator, so there's no Material to give the glyphs a text style.
     return Material(
-      color: scheme.surface,
+      type: MaterialType.transparency,
       child: SizedBox(
-        height: _gtkStyle ? 40 : 32,
-        child: Row(
-          children: [
-            buttons(layout.start),
-            Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                // On pan, not pointer down: a press with no movement stays a
-                // (double) tap for Flutter instead of entering the native move loop.
-                onPanStart: (_) => chrome.startDrag(),
-                onDoubleTap: chrome.toggleMaximize,
-                onSecondaryTap: chrome.showWindowMenu,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: _gtkStyle ? Center(child: title) : Align(alignment: Alignment.centerLeft, child: title),
-                ),
-              ),
-            ),
-            buttons(layout.end),
-          ],
-        ),
+        // Full toolbar height, so the buttons line up with the app bar's actions.
+        height: height,
+        child: _gtkStyle
+            ? Padding(
+                padding: EdgeInsets.only(left: start ? _gtkEdge : 0, right: start ? 0 : _gtkEdge),
+                child: row,
+              )
+            : row,
       ),
     );
   }
@@ -112,8 +191,8 @@ void _press(BuildContext context, WindowButton button) {
   }
 }
 
-/// Hover and press state for the window buttons, which can't use ink: the
-/// title bar sits above the navigator's overlay.
+/// Hover and press state for the window buttons, which can't use ink: they
+/// sit above the navigator's overlay.
 class _HoverPress extends StatefulWidget {
   final String label;
   final VoidCallback onTap;
@@ -149,15 +228,23 @@ class _HoverPressState extends State<_HoverPress> {
   }
 }
 
-/// Wide rectangular buttons flush with the top edge, as on Windows 11.
+/// Square buttons as tall as the title bar, with the system caption glyphs.
 class _WindowsButton extends StatelessWidget {
   final WindowButton button;
   final bool maximized;
   final Color color;
+  final double size;
 
-  const _WindowsButton({required this.button, required this.maximized, required this.color});
+  const _WindowsButton({required this.button, required this.maximized, required this.color, required this.size});
 
   static const _closeRed = Color(0xFFC42B1C);
+
+  // Codepoints in Segoe Fluent Icons (Windows 11) and Segoe MDL2 Assets (Windows 10).
+  static String _glyph(WindowButton button, bool maximized) => switch (button) {
+    WindowButton.minimize => '',
+    WindowButton.maximize => maximized ? '' : '',
+    WindowButton.close => '',
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -176,10 +263,19 @@ class _WindowsButton extends StatelessWidget {
         return AnimatedContainer(
           duration: Motion.short,
           curve: Motion.curve,
-          width: 46,
-          height: double.infinity,
+          width: size,
+          height: size,
           color: background,
-          child: Icon(_icon(button, maximized), size: 16, color: isClose && active ? Colors.white : color),
+          alignment: Alignment.center,
+          child: Text(
+            _glyph(button, maximized),
+            style: TextStyle(
+              fontFamily: 'Segoe Fluent Icons',
+              fontFamilyFallback: const ['Segoe MDL2 Assets'],
+              fontSize: 10,
+              color: isClose && active ? Colors.white : color,
+            ),
+          ),
         );
       },
     );

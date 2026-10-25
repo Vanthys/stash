@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 /// `amoled` makes the dark background pure black, with containers slightly
@@ -19,6 +20,11 @@ ThemeData stashTheme(
       surfaceContainerHighest: const Color(0xFF141414),
     );
   }
+  // Mobile sizes look oversized with a mouse, so desktop app bars are denser.
+  final desktop = switch (defaultTargetPlatform) {
+    TargetPlatform.windows || TargetPlatform.linux || TargetPlatform.macOS => !kIsWeb,
+    _ => false,
+  };
   return ThemeData(
     brightness: brightness,
     colorScheme: scheme,
@@ -29,6 +35,10 @@ ThemeData stashTheme(
       foregroundColor: scheme.onSurface,
       surfaceTintColor: scheme.surfaceTint,
       centerTitle: false,
+      toolbarHeight: desktop ? 48 : null,
+      // Colors as in the Material 3 defaults, which these replace whole.
+      iconTheme: desktop ? IconThemeData(size: 20, color: scheme.onSurface) : null,
+      actionsIconTheme: desktop ? IconThemeData(size: 20, color: scheme.onSurfaceVariant) : null,
     ),
     cardTheme: CardThemeData(
       elevation: 0,

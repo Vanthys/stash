@@ -41,7 +41,17 @@ Future<void> _fromRunner(WidgetTester tester, String method, Map<String, Object?
   await tester.pump();
 }
 
-Future<WindowChrome> _pump(WidgetTester tester, {Widget home = const Scaffold(body: Text('page'))}) async {
+var _actionTaps = 0;
+
+Widget _page() => Scaffold(
+  appBar: StashAppBar(
+    title: const Text('Stash'),
+    actions: [IconButton(icon: const Icon(Icons.settings), onPressed: () => _actionTaps++)],
+  ),
+  body: const Text('page'),
+);
+
+Future<WindowChrome> _pump(WidgetTester tester, {Widget? home}) async {
   final chrome = WindowChrome();
   await chrome.load();
   await tester.pumpWidget(
@@ -52,17 +62,23 @@ Future<WindowChrome> _pump(WidgetTester tester, {Widget home = const Scaffold(bo
       ],
       child: MaterialApp(
         builder: (context, child) => WindowFrame(child: child!),
-        home: home,
+        home: home ?? _page(),
       ),
     ),
   );
   return chrome;
 }
 
+/// Windows buttons draw font glyphs, not icons, so they're found by their label.
+Finder _windowButton(String label) => find.byWidgetPredicate((w) => w is Semantics && w.properties.label == label);
+
 Iterable<String> _methods(List<MethodCall> calls) => calls.map((c) => c.method);
 
 void main() {
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    _actionTaps = 0;
+  });
 
   // Each test clears debugDefaultTargetPlatformOverride at its end: the
   // framework checks it before tear-downs run.
@@ -81,15 +97,47 @@ void main() {
     expect(calls.map((c) => (c.method, c.arguments)), contains(('setCustomFrame', true)));
     expect(find.text('Stash'), findsOneWidget);
 
-    for (final (icon, method) in [
-      (Icons.minimize, 'minimize'),
-      (Icons.crop_square, 'toggleMaximize'),
-      (Icons.close, 'close'),
-    ]) {
-      await tester.tap(find.byIcon(icon));
+    for (final (label, method) in [('Minimize', 'minimize'), ('Maximize', 'toggleMaximize'), ('Close', 'close')]) {
+      await tester.tap(_windowButton(label));
       await tester.pump();
       expect(calls.last.method, method);
     }
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('app bar actions stay clear of the window buttons and tap at once', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    _mockRunner();
+    await _pump(tester);
+    expect(
+      tester.getRect(find.byIcon(Icons.settings)).right,
+      lessThanOrEqualTo(tester.getRect(_windowButton('Minimize')).left),
+    );
+    await tester.tap(find.byIcon(Icons.settings));
+    // No double-tap timeout to wait out.
+    expect(_actionTaps, 1);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('pages without an app bar get one to drag by', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final calls = _mockRunner();
+    final chrome = await _pump(
+      tester,
+      home: Builder(
+        builder: (context) => Scaffold(appBar: StashAppBar.windowOnly(context), body: const Text('page')),
+      ),
+    );
+    final top = Offset(tester.getCenter(find.byType(AppBar)).dx - 100, 20);
+    await tester.tapAt(top);
+    await tester.pump(kDoubleTapMinTime);
+    await tester.tapAt(top);
+    await tester.pumpAndSettle();
+    expect(_methods(calls), contains('toggleMaximize'));
+
+    await chrome.setEnabled(false);
+    await tester.pump();
+    expect(find.byType(AppBar), findsNothing);
     debugDefaultTargetPlatformOverride = null;
   });
 
@@ -115,11 +163,11 @@ void main() {
     await _pump(tester);
 
     await _fromRunner(tester, 'stateChanged', {'maximized': true});
-    expect(find.byIcon(Icons.filter_none), findsOneWidget);
+    expect(_windowButton('Restore'), findsOneWidget);
 
     await _fromRunner(tester, 'stateChanged', {'fullscreen': true});
-    expect(find.text('Stash'), findsNothing);
-    expect(find.text('page'), findsOneWidget);
+    expect(_windowButton('Close'), findsNothing);
+    expect(find.text('Stash'), findsOneWidget);
     debugDefaultTargetPlatformOverride = null;
   });
 
@@ -145,7 +193,7 @@ void main() {
     expect(chrome.enabled, isFalse);
     expect(calls.last.method, 'setCustomFrame');
     expect(calls.last.arguments, false);
-    expect(find.text('Stash'), findsNothing);
+    expect(_windowButton('Close'), findsNothing);
     expect((await SharedPreferences.getInstance()).getBool('stash.custom_title_bar'), isFalse);
     debugDefaultTargetPlatformOverride = null;
   });

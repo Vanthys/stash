@@ -53,6 +53,7 @@ class StashApp extends StatelessWidget {
               final system = themeSettings.useSystemColors;
               return MaterialApp(
                 title: 'Stash',
+                debugShowCheckedModeBanner: false,
                 theme: stashTheme(
                   Brightness.light,
                   themeSettings.accent.seed,
@@ -121,7 +122,10 @@ class _RootState extends State<_Root> {
             if (pending != null && pending.isNotEmpty) {
               return _PendingShareScreen(files: pending);
             }
-            return const Scaffold(body: Center(child: CircularProgressIndicator()));
+            return Scaffold(
+              appBar: StashAppBar.windowOnly(context),
+              body: const Center(child: CircularProgressIndicator()),
+            );
           },
         );
       case StashLifecycle.needsOnboarding:
@@ -143,6 +147,7 @@ class _PendingShareScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      appBar: StashAppBar.windowOnly(context),
       body: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
