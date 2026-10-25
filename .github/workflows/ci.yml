@@ -63,6 +63,14 @@ jobs:
         if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
         run: cargo test --workspace
 
+      # Diffs only tracked files, so the generated bindings don't count.
+      - name: dart format
+        if: ${{ !cancelled() }}
+        working-directory: app
+        run: |
+          dart format lib test tool
+          git diff --exit-code -- lib test tool
+
       - name: flutter analyze
         if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
         working-directory: app
