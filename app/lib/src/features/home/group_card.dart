@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/utils/item_ids.dart';
+import '../../core/widgets/text_prompt_dialog.dart';
 import '../../rust_api.dart';
 import 'attachment_thumbnail.dart';
 import 'grid_layout.dart';
@@ -52,7 +54,12 @@ class GroupCard extends StatelessWidget {
                   children: [
                     Expanded(
                       child: cover.attachments.isNotEmpty
-                          ? AttachmentThumbnail(itemId: cover.id, attachment: cover.attachments.first)
+                          ? AttachmentThumbnail(
+                              // The cover changes when the first member does.
+                              key: ValueKey(idKey(cover.attachments.first.blobId)),
+                              itemId: cover.id,
+                              attachment: cover.attachments.first,
+                            )
                           : Align(alignment: Alignment.topLeft, child: Icon(kindIcon(cover.kind), size: 28)),
                     ),
                     const SizedBox(height: 6),
@@ -301,24 +308,14 @@ class _GroupMenu extends StatelessWidget {
 
   Future<void> _rename(BuildContext context) async {
     final service = context.read<ItemsModel>();
-    final controller = TextEditingController(text: members.first.groupName ?? '');
-    final name = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Rename group'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(hintText: groupTitle(members), helperText: 'Leave empty to use the first item'),
-          onSubmitted: (value) => Navigator.pop(context, value),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(context, controller.text), child: const Text('Rename')),
-        ],
-      ),
+    final name = await showTextPrompt(
+      context,
+      title: 'Rename group',
+      confirmLabel: 'Rename',
+      initial: members.first.groupName ?? '',
+      hint: groupTitle(members),
+      helper: 'Leave empty to use the first item',
     );
-    controller.dispose();
     if (name != null) await service.renameGroup(members.first.groupId!, name);
   }
 
@@ -349,7 +346,8 @@ class _GroupMenu extends StatelessWidget {
       style: style,
       tooltip: 'More',
       onSelected: (action) => action(),
-      itemBuilder: (context) => [
+      // `_`, not `context`: the actions run after the menu's route is gone.
+      itemBuilder: (_) => [
         PopupMenuItem(
           value: () => _rename(context),
           child: const ListTile(

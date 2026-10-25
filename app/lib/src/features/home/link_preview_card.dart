@@ -18,6 +18,13 @@ class _LinkPreviewCardState extends State<LinkPreviewCard> {
   Future<LinkPreview?>? _future;
 
   @override
+  void didUpdateWidget(LinkPreviewCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // An edited link keeps this State.
+    if (widget.uri != oldWidget.uri) _future = null;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final service = context.watch<LinkPreviewService>();
     if (!service.enabled) return widget.fallback;
