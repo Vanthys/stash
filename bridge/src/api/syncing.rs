@@ -48,15 +48,14 @@ impl StashHandle {
     }
 
     pub async fn sync_now(&self) -> Result<SyncSummaryView, ApiError> {
-        let mut engine = self.engine.lock().await;
         let now = now_ms();
-        let mailbox = sync::pull_and_apply(&mut engine, &self.mailbox_client, now)
+        let mailbox = sync::pull_and_apply_shared(&self.engine, &self.mailbox_client, now)
             .await
             .map_err(err)?;
-        let control = sync::pull_and_apply_control(&mut engine, &self.mailbox_client, now)
+        let control = sync::pull_and_apply_control_shared(&self.engine, &self.mailbox_client, now)
             .await
             .map_err(err)?;
-        self.report_removal(&engine);
+        self.report_removal(&*self.engine.lock().await);
         Ok(SyncSummaryView {
             applied: mailbox.applied + control.applied,
             rejected: mailbox.rejected + control.rejected,

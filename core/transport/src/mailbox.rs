@@ -18,6 +18,9 @@ const PROGRESS_CHUNK_BYTES: usize = 64 * 1024;
 /// whole-request timeout, so this is what stops a dead connection hanging forever.
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Upper bound on what a blob download reserves up front
+const MAX_PREALLOCATION: u64 = 16 * 1024 * 1024;
+
 #[derive(Debug)]
 pub enum TransportError {
     Http(reqwest::Error),
@@ -187,7 +190,8 @@ impl MailboxClient {
         }
         let total = resp.content_length().unwrap_or(0);
         let mut received = 0u64;
-        let mut buf = Vec::with_capacity(total as usize);
+        // The relay isn't trusted, so its length is only a capped hint.
+        let mut buf = Vec::with_capacity(total.min(MAX_PREALLOCATION) as usize);
         let mut stream = resp.bytes_stream();
         // Per-chunk timeout, so only a full stall fails.
         while let Some(chunk) = tokio::time::timeout(STALL_TIMEOUT, stream.next())

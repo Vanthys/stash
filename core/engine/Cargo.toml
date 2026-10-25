@@ -12,7 +12,6 @@ stash-search = { path = "../search" }
 stash-storage = { path = "../storage" }
 stash-transport = { path = "../transport" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
-rusqlite = "0.40.2"
 
 [dev-dependencies]
 axum = "0.7"

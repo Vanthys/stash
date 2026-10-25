@@ -4,6 +4,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 pub struct BlobStore {
     root: PathBuf,
@@ -45,6 +46,27 @@ impl BlobStore {
         }
     }
 
+    /// return every stored blob with its last write time
+    pub fn list(&self) -> io::Result<Vec<([u8; 32], SystemTime)>> {
+        let mut blobs = Vec::new();
+        for shard in fs::read_dir(&self.root)? {
+            let shard = shard?;
+            if !shard.file_type()?.is_dir() {
+                continue;
+            }
+            let prefix = shard.file_name().to_string_lossy().into_owned();
+            for file in fs::read_dir(shard.path())? {
+                let file = file?;
+                let name = format!("{prefix}{}", file.file_name().to_string_lossy());
+                let Some(blob_id) = stash_schema::hex::decode(&name).and_then(|b| <[u8; 32]>::try_from(b).ok()) else {
+                    continue;
+                };
+                blobs.push((blob_id, file.metadata()?.modified()?));
+            }
+        }
+        Ok(blobs)
+    }
+
     fn path_for(&self, blob_id: &[u8; 32]) -> PathBuf {
         let hex = stash_schema::hex::encode(blob_id);
         Path::new(&self.root).join(&hex[0..2]).join(&hex[2..])
@@ -84,6 +106,20 @@ mod tests {
         let (store, _dir) = temp_store();
         assert!(store.get(&[0u8; 32]).unwrap().is_none());
         assert!(!store.contains(&[0u8; 32]));
+    }
+
+    #[test]
+    fn list_finds_every_blob_and_skips_other_files() {
+        let (store, dir) = temp_store();
+        let a = store.put(b"a").unwrap();
+        let b = store.put(b"b").unwrap();
+        fs::write(dir.path().join("stray.txt"), b"not a blob").unwrap();
+
+        let mut ids: Vec<[u8; 32]> = store.list().unwrap().into_iter().map(|(id, _)| id).collect();
+        ids.sort();
+        let mut expected = vec![a, b];
+        expected.sort();
+        assert_eq!(ids, expected);
     }
 
     #[test]

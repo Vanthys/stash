@@ -3,7 +3,9 @@
 use std::sync::Mutex;
 
 use rusqlite::{Connection, params};
-use stash_schema::{DeviceId, MembershipOp};
+use stash_schema::{DevicePublicIdentity, MembershipOp};
+
+use crate::StorageError;
 
 pub struct MembershipOpStore {
     conn: Mutex<Connection>,
@@ -13,17 +15,30 @@ const JOIN_KIND: i64 = 0;
 const LEAVE_KIND: i64 = 1;
 
 impl MembershipOpStore {
-    pub fn open(path: impl AsRef<std::path::Path>) -> rusqlite::Result<Self> {
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, StorageError> {
         let conn = Connection::open(path)?;
         Self::init(conn)
     }
 
-    pub fn open_in_memory() -> rusqlite::Result<Self> {
+    pub fn open_in_memory() -> Result<Self, StorageError> {
         let conn = Connection::open_in_memory()?;
         Self::init(conn)
     }
 
-    fn init(conn: Connection) -> rusqlite::Result<Self> {
+    fn init(conn: Connection) -> Result<Self, StorageError> {
+        crate::ensure_columns(
+            &conn,
+            "membership_ops",
+            &[
+                "seq",
+                "kind",
+                "device_id",
+                "ed25519_public",
+                "x25519_public",
+                "removed_by",
+                "signature",
+            ],
+        )?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS membership_ops (
                 seq            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -38,7 +53,7 @@ impl MembershipOpStore {
         Ok(Self { conn: Mutex::new(conn) })
     }
 
-    pub fn append(&self, op: &MembershipOp) -> rusqlite::Result<()> {
+    pub fn append(&self, op: &MembershipOp) -> Result<(), StorageError> {
         match op {
             MembershipOp::Join { device, signature } => {
                 self.conn.lock().unwrap().execute(
@@ -68,58 +83,86 @@ impl MembershipOpStore {
         Ok(())
     }
 
-    /// In append order.
-    pub fn all_ops(&self) -> rusqlite::Result<Vec<MembershipOp>> {
+    /// In append order. A row with a key or signature of the wrong length is
+    /// `Malformed`, not replayed with zeros.
+    pub fn all_ops(&self) -> Result<Vec<MembershipOp>, StorageError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT kind, device_id, ed25519_public, x25519_public, removed_by, signature
              FROM membership_ops ORDER BY seq ASC",
         )?;
-        let rows = stmt.query_map([], |row| {
-            let kind: i64 = row.get(0)?;
-            let device_id: DeviceId = row.get::<_, Vec<u8>>(1)?.try_into().unwrap_or([0u8; 32]);
-            let signature: [u8; 64] = row.get::<_, Vec<u8>>(5)?.try_into().unwrap_or([0u8; 64]);
-
-            if kind == LEAVE_KIND {
-                let removed_by: DeviceId = row.get::<_, Vec<u8>>(4)?.try_into().unwrap_or([0u8; 32]);
-                return Ok(MembershipOp::Leave {
-                    device_id,
-                    removed_by,
-                    signature,
-                });
-            }
-
-            let ed25519_public: DeviceId = row.get::<_, Vec<u8>>(2)?.try_into().unwrap_or([0u8; 32]);
-            let x25519_public: DeviceId = row.get::<_, Vec<u8>>(3)?.try_into().unwrap_or([0u8; 32]);
-            Ok(MembershipOp::Join {
-                device: stash_schema::DevicePublicIdentity {
-                    device_id,
-                    ed25519_public,
-                    x25519_public,
-                },
-                signature,
-            })
-        })?;
-        rows.collect()
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(Row {
+                    kind: row.get(0)?,
+                    device_id: row.get(1)?,
+                    ed25519_public: row.get(2)?,
+                    x25519_public: row.get(3)?,
+                    removed_by: row.get(4)?,
+                    signature: row.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter().map(Row::into_op).collect()
     }
 
-    pub fn len(&self) -> rusqlite::Result<u64> {
-        self.conn
+    pub fn len(&self) -> Result<u64, StorageError> {
+        let n: i64 = self
+            .conn
             .lock()
             .unwrap()
-            .query_row("SELECT COUNT(*) FROM membership_ops", [], |row| row.get(0))
-            .map(|n: i64| n as u64)
+            .query_row("SELECT COUNT(*) FROM membership_ops", [], |row| row.get(0))?;
+        Ok(n as u64)
     }
 
-    pub fn is_empty(&self) -> rusqlite::Result<bool> {
+    pub fn is_empty(&self) -> Result<bool, StorageError> {
         Ok(self.len()? == 0)
     }
+}
+
+struct Row {
+    kind: i64,
+    device_id: Vec<u8>,
+    ed25519_public: Option<Vec<u8>>,
+    x25519_public: Option<Vec<u8>>,
+    removed_by: Option<Vec<u8>>,
+    signature: Vec<u8>,
+}
+
+impl Row {
+    fn into_op(self) -> Result<MembershipOp, StorageError> {
+        let device_id = fixed(Some(self.device_id))?;
+        let signature = fixed(Some(self.signature))?;
+        match self.kind {
+            JOIN_KIND => Ok(MembershipOp::Join {
+                device: DevicePublicIdentity {
+                    device_id,
+                    ed25519_public: fixed(self.ed25519_public)?,
+                    x25519_public: fixed(self.x25519_public)?,
+                },
+                signature,
+            }),
+            LEAVE_KIND => Ok(MembershipOp::Leave {
+                device_id,
+                removed_by: fixed(self.removed_by)?,
+                signature,
+            }),
+            _ => Err(StorageError::Malformed),
+        }
+    }
+}
+
+fn fixed<const N: usize>(bytes: Option<Vec<u8>>) -> Result<[u8; N], StorageError> {
+    bytes
+        .ok_or(StorageError::Malformed)?
+        .try_into()
+        .map_err(|_| StorageError::Malformed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stash_schema::DevicePublicIdentity;
+    use stash_schema::DeviceId;
 
     fn join(device_id: DeviceId) -> MembershipOp {
         MembershipOp::Join {
@@ -162,6 +205,19 @@ mod tests {
             membership.apply(&op).unwrap();
         }
         assert!(membership.is_active(&identity.device_id()));
+    }
+
+    #[test]
+    fn a_row_with_a_short_key_is_malformed_not_zeroed() {
+        let store = MembershipOpStore::open_in_memory().unwrap();
+        store.append(&join([1u8; 32])).unwrap();
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE membership_ops SET x25519_public = x'0102'", [])
+            .unwrap();
+        assert!(matches!(store.all_ops(), Err(StorageError::Malformed)));
     }
 
     #[test]
