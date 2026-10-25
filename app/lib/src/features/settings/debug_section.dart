@@ -27,7 +27,9 @@ class _DebugBodyState extends State<DebugBody> {
     super.initState();
     final service = context.read<StashService>();
     PackageInfo.fromPlatform().then((info) {
-      if (mounted) setState(() => _version = '${info.version}+${info.buildNumber}');
+      if (mounted) {
+        setState(() => _version = '${info.version}+${info.buildNumber}');
+      }
     }, onError: (_) {});
     service.dataDirPath().then((dir) {
       if (mounted) setState(() => _dataDir = dir);
@@ -39,19 +41,30 @@ class _DebugBodyState extends State<DebugBody> {
 
   List<(String, String)> _rows(StashService service) {
     final id = service.ownDeviceId;
-    final pending = service.devices.members.where((m) => !m.isSelf && service.devices.isPendingMember(m.deviceId)).length;
+    final pending = service.devices.members
+        .where((m) => !m.isSelf && service.devices.isPendingMember(m.deviceId))
+        .length;
     final lastSync = service.sync.lastSyncAt;
     return [
       ('App version', _version ?? '…'),
-      ('Platform', '${Platform.operatingSystem} ${Platform.operatingSystemVersion}'),
-      ('Device ID', id == null ? '—' : base64Url.encode(id).replaceAll('=', '')),
+      (
+        'Platform',
+        '${Platform.operatingSystem} ${Platform.operatingSystemVersion}',
+      ),
+      (
+        'Device ID',
+        id == null ? '—' : base64Url.encode(id).replaceAll('=', ''),
+      ),
       ('Stash state', service.lifecycle.name),
       ('Relay', _relayUrl ?? (service.hasRelay ? 'configured' : 'none')),
       ('Background sync', service.sync.backgroundSyncOn ? 'on' : 'off'),
       ('Last sync', lastSync == null ? 'never' : lastSync.toIso8601String()),
       ('Sync error', service.sync.syncError ?? 'none'),
       ('Items', '${service.items.items.length}'),
-      ('Devices', '${service.devices.members.length}${pending > 0 ? ' ($pending pending)' : ''}'),
+      (
+        'Devices',
+        '${service.devices.members.length}${pending > 0 ? ' ($pending pending)' : ''}',
+      ),
       ('Data folder', _dataDir ?? '…'),
     ];
   }
@@ -61,7 +74,9 @@ class _DebugBodyState extends State<DebugBody> {
     try {
       messenger.showSnackBar(SnackBar(content: Text(await action())));
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('$what failed: ${describeError(e)}')));
+      messenger.showSnackBar(
+        SnackBar(content: Text('$what failed: ${describeError(e)}')),
+      );
     }
   }
 
@@ -84,7 +99,13 @@ class _DebugBodyState extends State<DebugBody> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(label, style: Theme.of(context).textTheme.labelMedium),
-                  SelectableText(value, style: const TextStyle(fontFamily: 'monospace', fontSize: 13)),
+                  SelectableText(
+                    value,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 13,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -98,7 +119,9 @@ class _DebugBodyState extends State<DebugBody> {
                   final text = rows.map((r) => '${r.$1}: ${r.$2}').join('\n');
                   await Clipboard.setData(ClipboardData(text: text));
                   if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Diagnostics copied')));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Diagnostics copied')),
+                    );
                   }
                 },
                 icon: const Icon(Icons.copy),

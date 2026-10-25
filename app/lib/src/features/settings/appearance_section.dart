@@ -26,17 +26,35 @@ class AppearanceBody extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: SegmentedButton<ThemeMode>(
                 segments: const [
-                  ButtonSegment(value: ThemeMode.system, label: Text('System'), icon: Icon(Icons.brightness_auto)),
-                  ButtonSegment(value: ThemeMode.light, label: Text('Light'), icon: Icon(Icons.light_mode)),
-                  ButtonSegment(value: ThemeMode.dark, label: Text('Dark'), icon: Icon(Icons.dark_mode)),
+                  ButtonSegment(
+                    value: ThemeMode.system,
+                    label: Text('System'),
+                    icon: Icon(Icons.brightness_auto),
+                  ),
+                  ButtonSegment(
+                    value: ThemeMode.light,
+                    label: Text('Light'),
+                    icon: Icon(Icons.light_mode),
+                  ),
+                  ButtonSegment(
+                    value: ThemeMode.dark,
+                    label: Text('Dark'),
+                    icon: Icon(Icons.dark_mode),
+                  ),
                 ],
-                selected: {settings.amoled ? ThemeMode.dark : settings.themeMode},
-                onSelectionChanged: settings.amoled ? null : (selection) => settings.setThemeMode(selection.first),
+                selected: {
+                  settings.amoled ? ThemeMode.dark : settings.themeMode,
+                },
+                onSelectionChanged: settings.amoled
+                    ? null
+                    : (selection) => settings.setThemeMode(selection.first),
               ),
             ),
             SwitchListTile(
               title: const Text('Pure black'),
-              subtitle: const Text('True black background for OLED screens. Always uses the dark theme.'),
+              subtitle: const Text(
+                'True black background for OLED screens. Always uses the dark theme.',
+              ),
               value: settings.amoled,
               onChanged: settings.setAmoled,
             ),
@@ -62,7 +80,9 @@ class AppearanceBody extends StatelessWidget {
                     _Swatch(
                       tooltip: accent.label,
                       color: accent.seed,
-                      selected: !(systemAvailable && settings.useSystemColors) && accent == settings.accent,
+                      selected:
+                          !(systemAvailable && settings.useSystemColors) &&
+                          accent == settings.accent,
                       onTap: () => settings.setAccent(accent),
                     ),
                 ],
@@ -91,7 +111,11 @@ class _TitleBarSwitch extends StatelessWidget {
     final chrome = context.watch<WindowChrome>();
     return SwitchListTile(
       title: const Text('App title bar'),
-      subtitle: Text(chrome.supported ? 'Off uses the system title bar.' : 'Not available on this system.'),
+      subtitle: Text(
+        chrome.supported
+            ? 'Off uses the system title bar.'
+            : 'Not available on this system.',
+      ),
       value: chrome.supported && chrome.enabled,
       onChanged: chrome.supported ? chrome.setEnabled : null,
     );
@@ -105,11 +129,20 @@ class _Swatch extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
 
-  const _Swatch({required this.tooltip, required this.color, this.icon, required this.selected, required this.onTap});
+  const _Swatch({
+    required this.tooltip,
+    required this.color,
+    this.icon,
+    required this.selected,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final onColor = ThemeData.estimateBrightnessForColor(color) == Brightness.dark ? Colors.white : Colors.black;
+    final onColor =
+        ThemeData.estimateBrightnessForColor(color) == Brightness.dark
+        ? Colors.white
+        : Colors.black;
     return Tooltip(
       message: tooltip,
       child: InkWell(
@@ -121,7 +154,12 @@ class _Swatch extends StatelessWidget {
           decoration: BoxDecoration(
             color: color,
             shape: BoxShape.circle,
-            border: selected ? Border.all(color: Theme.of(context).colorScheme.onSurface, width: 2) : null,
+            border: selected
+                ? Border.all(
+                    color: Theme.of(context).colorScheme.onSurface,
+                    width: 2,
+                  )
+                : null,
           ),
           child: selected
               ? Icon(Icons.check, color: onColor, size: 20)

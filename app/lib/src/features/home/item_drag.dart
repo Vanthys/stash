@@ -20,8 +20,14 @@ class DraggableItem extends StatelessWidget {
       feedback: Opacity(
         opacity: 0.85,
         child: SizedBox.fromSize(
-          size: (context.findRenderObject() as RenderBox?)?.size ?? const Size(160, 180),
-          child: Material(elevation: 6, borderRadius: BorderRadius.circular(12), child: child),
+          size:
+              (context.findRenderObject() as RenderBox?)?.size ??
+              const Size(160, 180),
+          child: Material(
+            elevation: 6,
+            borderRadius: BorderRadius.circular(12),
+            child: child,
+          ),
         ),
       ),
       childWhenDragging: Opacity(opacity: 0.3, child: child),
@@ -51,7 +57,8 @@ class ItemDropTarget extends StatelessWidget {
     final model = context.read<ItemsModel>();
     return DragTarget<ItemView>(
       onWillAcceptWithDetails: (details) =>
-          !bytesEqual(details.data.id, target.id) && !sameGroup(model, details.data, target),
+          !bytesEqual(details.data.id, target.id) &&
+          !sameGroup(model, details.data, target),
       onAcceptWithDetails: (details) => model.groupWith(details.data, target),
       builder: (context, candidates, _) => AnimatedScale(
         scale: candidates.isEmpty ? 1 : 1.04,
@@ -61,7 +68,12 @@ class ItemDropTarget extends StatelessWidget {
           position: DecorationPosition.foreground,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
-            border: candidates.isEmpty ? null : Border.all(color: Theme.of(context).colorScheme.primary, width: 3),
+            border: candidates.isEmpty
+                ? null
+                : Border.all(
+                    color: Theme.of(context).colorScheme.primary,
+                    width: 3,
+                  ),
           ),
           child: child,
         ),
@@ -81,20 +93,28 @@ class GroupPanelDropTarget extends StatelessWidget {
   final ItemView member;
   final Widget Function(PanelDrop drop) builder;
 
-  const GroupPanelDropTarget({super.key, required this.member, required this.builder});
+  const GroupPanelDropTarget({
+    super.key,
+    required this.member,
+    required this.builder,
+  });
 
   @override
   Widget build(BuildContext context) {
     final model = context.read<ItemsModel>();
     return DragTarget<ItemView>(
       onAcceptWithDetails: (details) {
-        if (!sameGroup(model, details.data, member)) model.groupWith(details.data, member);
+        if (!sameGroup(model, details.data, member)) {
+          model.groupWith(details.data, member);
+        }
       },
-      builder: (context, candidates, _) => builder(switch (candidates.firstOrNull) {
-        null => PanelDrop.none,
-        final dragged when sameGroup(model, dragged, member) => PanelDrop.stay,
-        _ => PanelDrop.add,
-      }),
+      builder: (context, candidates, _) =>
+          builder(switch (candidates.firstOrNull) {
+            null => PanelDrop.none,
+            final dragged when sameGroup(model, dragged, member) =>
+              PanelDrop.stay,
+            _ => PanelDrop.add,
+          }),
     );
   }
 }
@@ -111,7 +131,8 @@ class UngroupDropArea extends StatelessWidget {
     final model = context.read<ItemsModel>();
     return DragTarget<ItemView>(
       onWillAcceptWithDetails: (details) => model.groupOf(details.data) != null,
-      onAcceptWithDetails: (details) => model.setItemsGroup([details.data.id], null),
+      onAcceptWithDetails: (details) =>
+          model.setItemsGroup([details.data.id], null),
       builder: (context, _, _) => child,
     );
   }

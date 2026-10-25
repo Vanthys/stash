@@ -45,13 +45,20 @@ class DevicesModel extends ChangeNotifier {
 
   Future<void> refresh() async {
     members = await _session.handle.membersList();
-    await _pending.reconcile(members, (id) => _session.handle.memberHeardFrom(deviceId: id));
+    await _pending.reconcile(
+      members,
+      (id) => _session.handle.memberHeardFrom(deviceId: id),
+    );
     notifyListeners();
   }
 
   void onJoined(DeviceView device) {
-    AppLog.instance.info('member joined: ${idKey(Uint8List.fromList(device.deviceId)).substring(0, 8)}');
-    if (!members.any((m) => bytesEqual(m.deviceId, device.deviceId))) members.add(device);
+    AppLog.instance.info(
+      'member joined: ${idKey(Uint8List.fromList(device.deviceId)).substring(0, 8)}',
+    );
+    if (!members.any((m) => bytesEqual(m.deviceId, device.deviceId))) {
+      members.add(device);
+    }
     notifyListeners();
   }
 
@@ -67,17 +74,22 @@ class DevicesModel extends ChangeNotifier {
   /// Also re-announces every item: the relay keeps only a short buffer, so
   /// the new device would miss older ones.
   Future<PairAcceptResult> pairingAccept(Uint8List requestBytes) async {
-    final result = await _session.handle.pairingAccept(requestBytes: requestBytes);
+    final result = await _session.handle.pairingAccept(
+      requestBytes: requestBytes,
+    );
     if (result.deviceId.isNotEmpty) {
       await _pending.add(Uint8List.fromList(result.deviceId));
       _watchPending();
     }
     await refresh();
-    if (_session.hasRelay) unawaited(_session.sync.resyncAll().then((_) {}, onError: (_) {}));
+    if (_session.hasRelay) {
+      unawaited(_session.sync.resyncAll().then((_) {}, onError: (_) {}));
+    }
     return result;
   }
 
-  Future<void> removeMember(Uint8List deviceId) => _session.handle.memberRemove(deviceId: deviceId);
+  Future<void> removeMember(Uint8List deviceId) =>
+      _session.handle.memberRemove(deviceId: deviceId);
 
   String? nicknameFor(Uint8List deviceId) => _nicknames[idKey(deviceId)];
 

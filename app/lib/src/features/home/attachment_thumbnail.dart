@@ -32,7 +32,11 @@ class AttachmentThumbnail extends StatefulWidget {
   final Uint8List itemId;
   final AttachmentView attachment;
 
-  const AttachmentThumbnail({super.key, required this.itemId, required this.attachment});
+  const AttachmentThumbnail({
+    super.key,
+    required this.itemId,
+    required this.attachment,
+  });
 
   @override
   State<AttachmentThumbnail> createState() => _AttachmentThumbnailState();
@@ -54,8 +58,16 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
     // A card scrolled away before its turn drops its job.
     bool cancelled() => !mounted;
     _thumbnail = switch (_attachment.kind) {
-      ItemKind.image => model.imageThumbnail(widget.itemId, _attachment, cancelled: cancelled),
-      ItemKind.video => _loadQueued(model, () => _generateVideoThumbnail(model), cancelled),
+      ItemKind.image => model.imageThumbnail(
+        widget.itemId,
+        _attachment,
+        cancelled: cancelled,
+      ),
+      ItemKind.video => _loadQueued(
+        model,
+        () => _generateVideoThumbnail(model),
+        cancelled,
+      ),
       _ => _loadQueued(model, () => _generatePdfThumbnail(model), cancelled),
     };
   }
@@ -110,7 +122,12 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
     if (path == null) return null;
     final Uint8List? bytes;
     try {
-      bytes = await FcNativeVideoThumbnail().saveThumbnailToBytes(srcFile: path, width: 400, height: 400, quality: 60);
+      bytes = await FcNativeVideoThumbnail().saveThumbnailToBytes(
+        srcFile: path,
+        width: 400,
+        height: 400,
+        quality: 60,
+      );
     } finally {
       model.releaseAttachmentTempFile(path);
     }
@@ -123,7 +140,9 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
     if (!hasThumbnail(_attachment)) return _nameTile(context);
     final kind = _attachment.kind;
     // A page is taller than the tile: show its top, not its middle.
-    final alignment = kind == ItemKind.pdf ? Alignment.topCenter : Alignment.center;
+    final alignment = kind == ItemKind.pdf
+        ? Alignment.topCenter
+        : Alignment.center;
     return ClipRRect(
       borderRadius: BorderRadius.circular(4),
       child: Stack(
@@ -135,27 +154,50 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
               final bytes = snapshot.data;
               final Widget child;
               if (bytes != null) {
-                child = Image.memory(bytes, key: const ValueKey('thumbnail'), fit: BoxFit.cover, alignment: alignment);
+                child = Image.memory(
+                  bytes,
+                  key: const ValueKey('thumbnail'),
+                  fit: BoxFit.cover,
+                  alignment: alignment,
+                );
               } else if (_preview != null) {
-                child = _PreviewImage(key: const ValueKey('preview'), preview: _preview!);
+                child = _PreviewImage(
+                  key: const ValueKey('preview'),
+                  preview: _preview!,
+                );
               } else if (snapshot.connectionState == ConnectionState.done) {
-                child = Center(key: const ValueKey('icon'), child: Icon(kindIcon(kind), size: 28));
+                child = Center(
+                  key: const ValueKey('icon'),
+                  child: Icon(kindIcon(kind), size: 28),
+                );
               } else {
                 child = const Center(
                   key: ValueKey('loading'),
-                  child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
                 );
               }
               return AnimatedSwitcher(
                 duration: const Duration(milliseconds: 250),
-                layoutBuilder: (current, previous) =>
-                    Stack(fit: StackFit.expand, children: [...previous, ?current]),
+                layoutBuilder: (current, previous) => Stack(
+                  fit: StackFit.expand,
+                  children: [...previous, ?current],
+                ),
                 child: child,
               );
             },
           ),
           if (kind == ItemKind.video)
-            const Center(child: Icon(Icons.play_circle_fill, size: 36, color: Colors.white70)),
+            const Center(
+              child: Icon(
+                Icons.play_circle_fill,
+                size: 36,
+                color: Colors.white70,
+              ),
+            ),
         ],
       ),
     );
@@ -174,7 +216,12 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
           Icon(kindIcon(_attachment.kind), size: 24),
           const SizedBox(height: 4),
           Expanded(
-            child: Text(_attachment.name, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+            child: Text(
+              _attachment.name,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12),
+            ),
           ),
         ],
       ),
@@ -195,7 +242,12 @@ class _PreviewImage extends StatelessWidget {
         final bytes = snapshot.data;
         if (bytes == null) return const SizedBox.shrink();
         // Smooth upscaling of the tiny image is what makes it a blur.
-        return Image.memory(bytes, fit: BoxFit.cover, filterQuality: FilterQuality.medium, gaplessPlayback: true);
+        return Image.memory(
+          bytes,
+          fit: BoxFit.cover,
+          filterQuality: FilterQuality.medium,
+          gaplessPlayback: true,
+        );
       },
     );
   }

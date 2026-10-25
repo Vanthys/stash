@@ -36,7 +36,9 @@ class AttachmentStore {
   /// Removes the plaintext thumbnail cache older versions kept.
   Future<void> init() async {
     try {
-      final legacy = Directory('${(await getApplicationCacheDirectory()).path}/thumbnails');
+      final legacy = Directory(
+        '${(await getApplicationCacheDirectory()).path}/thumbnails',
+      );
       if (await legacy.exists()) await legacy.delete(recursive: true);
     } catch (e) {
       debugPrint('AttachmentStore.init: $e');
@@ -56,7 +58,9 @@ class AttachmentStore {
       _attachments.remove(key);
       _thumbnails.remove(key);
       unawaited(
-        _handle().thumbnailDelete(blobId: attachment.blobId).catchError((Object e) => debugPrint('forget: $e')),
+        _handle()
+            .thumbnailDelete(blobId: attachment.blobId)
+            .catchError((Object e) => debugPrint('forget: $e')),
       );
     }
   }
@@ -73,7 +77,10 @@ class AttachmentStore {
   /// Not cached.
   Future<Uint8List?> _fetch(Uint8List itemId, AttachmentView attachment) async {
     try {
-      return await _handle().itemGetAttachment(id: itemId, blobId: attachment.blobId);
+      return await _handle().itemGetAttachment(
+        id: itemId,
+        blobId: attachment.blobId,
+      );
     } finally {
       onDownloadFinished(idKey(itemId));
     }
@@ -94,7 +101,9 @@ class AttachmentStore {
     final cached = await cachedThumbnail(attachment);
     if (cached != null) return cached;
     return thumbnailJobs.run<Uint8List?>(() async {
-      final full = _attachments[idKey(attachment.blobId)] ?? await _fetch(itemId, attachment);
+      final full =
+          _attachments[idKey(attachment.blobId)] ??
+          await _fetch(itemId, attachment);
       if (full == null) return null;
       final thumb = await _downscale(full, maxDimension);
       await cacheThumbnail(attachment, thumb);
@@ -118,7 +127,10 @@ class AttachmentStore {
     }
   }
 
-  Future<void> cacheThumbnail(AttachmentView attachment, Uint8List bytes) async {
+  Future<void> cacheThumbnail(
+    AttachmentView attachment,
+    Uint8List bytes,
+  ) async {
     _thumbnails[idKey(attachment.blobId)] = bytes;
     try {
       await _handle().thumbnailPut(blobId: attachment.blobId, thumbnail: bytes);
@@ -129,7 +141,11 @@ class AttachmentStore {
 
   static Future<Uint8List> _downscale(Uint8List bytes, int maxDimension) async {
     // Width only, to keep the aspect ratio.
-    final codec = await ui.instantiateImageCodec(bytes, targetWidth: maxDimension, allowUpscaling: false);
+    final codec = await ui.instantiateImageCodec(
+      bytes,
+      targetWidth: maxDimension,
+      allowUpscaling: false,
+    );
     final frame = await codec.getNextFrame();
     try {
       return await encodeThumbnail(frame.image);
@@ -140,22 +156,38 @@ class AttachmentStore {
 
   /// WebP, encoded in Rust: dart:ui only writes PNG, which is ~17x larger.
   static Future<Uint8List> encodeThumbnail(ui.Image image) async {
-    final rgba = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
-    return thumbnailEncodeWebp(rgba: rgba!.buffer.asUint8List(), width: image.width, height: image.height);
+    final rgba = await image.toByteData(
+      format: ui.ImageByteFormat.rawStraightRgba,
+    );
+    return thumbnailEncodeWebp(
+      rgba: rgba!.buffer.asUint8List(),
+      width: image.width,
+      height: image.height,
+    );
   }
 
   /// Named after the original file. Plaintext on disk: callers must pass the
   /// path to [releaseTempFile]. The bytes aren't kept in memory, since the
   /// file already holds them.
-  Future<String?> tempFilePath(Uint8List itemId, AttachmentView attachment) async {
+  Future<String?> tempFilePath(
+    Uint8List itemId,
+    AttachmentView attachment,
+  ) async {
     final dir = await getTemporaryDirectory();
     final name = attachment.name.isNotEmpty ? attachment.name : 'attachment';
-    final file = File('${dir.path}/$_tempFilePrefix${idKey(attachment.blobId).replaceAll('/', '_')}_$name');
+    final file = File(
+      '${dir.path}/$_tempFilePrefix${idKey(attachment.blobId).replaceAll('/', '_')}_$name',
+    );
     // Held before writing, so a concurrent release can't delete it mid-write.
     _tempFileHolders.update(file.path, (n) => n + 1, ifAbsent: () => 1);
     try {
-      if (await file.exists() && await file.length() == attachment.sizeBytes.toInt()) return file.path;
-      final bytes = _attachments[idKey(attachment.blobId)] ?? await _fetch(itemId, attachment);
+      if (await file.exists() &&
+          await file.length() == attachment.sizeBytes.toInt()) {
+        return file.path;
+      }
+      final bytes =
+          _attachments[idKey(attachment.blobId)] ??
+          await _fetch(itemId, attachment);
       if (bytes == null) {
         releaseTempFile(file.path);
         return null;
@@ -189,7 +221,9 @@ class AttachmentStore {
       final dir = await getTemporaryDirectory();
       await for (final entity in dir.list()) {
         final name = entity.uri.pathSegments.last;
-        if (entity is File && name.startsWith(_tempFilePrefix) && !_tempFileHolders.containsKey(entity.path)) {
+        if (entity is File &&
+            name.startsWith(_tempFilePrefix) &&
+            !_tempFileHolders.containsKey(entity.path)) {
           await entity.delete();
         }
       }

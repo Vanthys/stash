@@ -69,14 +69,19 @@ class _Shape {
   final bool closed;
 
   /// [f] must scale evenly in both directions, as every fit here does.
-  _Shape map(_Point Function(_Point) f) => _Shape(points.map(f).toList(), switch (paint) {
-    _Gradient(:final start, :final end, :final from, :final to) => _Gradient(f(start), f(end), from, to),
-    _Line(:final width) => _Line(_distance(f(const _Point(0, 0)), f(_Point(width, 0)))),
-    final solid => solid,
-  }, closed: closed);
+  _Shape map(_Point Function(_Point) f) =>
+      _Shape(points.map(f).toList(), switch (paint) {
+        _Gradient(:final start, :final end, :final from, :final to) =>
+          _Gradient(f(start), f(end), from, to),
+        _Line(:final width) => _Line(
+          _distance(f(const _Point(0, 0)), f(_Point(width, 0))),
+        ),
+        final solid => solid,
+      }, closed: closed);
 }
 
-double _distance(_Point a, _Point b) => sqrt(pow(a.x - b.x, 2) + pow(a.y - b.y, 2));
+double _distance(_Point a, _Point b) =>
+    sqrt(pow(a.x - b.x, 2) + pow(a.y - b.y, 2));
 
 /// A squircle (|x|^5 + |y|^5 = 1) from -1 to 1.
 final _unit = List.generate(96, (i) {
@@ -86,12 +91,15 @@ final _unit = List.generate(96, (i) {
 });
 
 /// Lays a unit point flat on the isometric grid, centred on (0, cy).
-_Point _flat(_Point p, double cy) => _Point((p.x - p.y) * 44, cy + (p.x + p.y) * 25.5);
+_Point _flat(_Point p, double cy) =>
+    _Point((p.x - p.y) * 44, cy + (p.x + p.y) * 25.5);
 
 /// The outline around [points], clockwise on screen.
 List<_Point> _hull(List<_Point> points) {
-  final sorted = [...points]..sort((a, b) => a.x != b.x ? a.x.compareTo(b.x) : a.y.compareTo(b.y));
-  double cross(_Point o, _Point a, _Point b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  final sorted = [...points]
+    ..sort((a, b) => a.x != b.x ? a.x.compareTo(b.x) : a.y.compareTo(b.y));
+  double cross(_Point o, _Point a, _Point b) =>
+      (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
   List<_Point> half(Iterable<_Point> list) {
     final out = <_Point>[];
     for (final q in list) {
@@ -148,23 +156,37 @@ List<_Shape> _icon({required double depth}) {
 /// The rest of the lower faces is hidden under the layer above anyway.
 List<_Shape> _outline({required double depth}) {
   final face = _unit.map((p) => _flat(p, 0)).toList();
-  int extreme(bool Function(_Point a, _Point b) better) => face.indexed.reduce((a, b) => better(b.$2, a.$2) ? b : a).$1;
-  final left = extreme((a, b) => a.x < b.x), right = extreme((a, b) => a.x > b.x);
+  int extreme(bool Function(_Point a, _Point b) better) =>
+      face.indexed.reduce((a, b) => better(b.$2, a.$2) ? b : a).$1;
+  final left = extreme((a, b) => a.x < b.x),
+      right = extreme((a, b) => a.x > b.x);
   final bottom = extreme((a, b) => a.y > b.y);
   // Indices from [from] to [to], going round the squircle in its own order.
   List<int> arc(int from, int to) => [
-    for (var i = from, n = 0; n <= (to - from) % face.length; i = (i + 1) % face.length, n++) i,
+    for (
+      var i = from, n = 0;
+      n <= (to - from) % face.length;
+      i = (i + 1) % face.length, n++
+    )
+      i,
   ];
   final leftToRight = arc(left, right);
-  final front = leftToRight.contains(bottom) ? leftToRight : arc(right, left).reversed.toList();
-  final back = leftToRight.contains(bottom) ? arc(right, left) : leftToRight.reversed.toList();
+  final front = leftToRight.contains(bottom)
+      ? leftToRight
+      : arc(right, left).reversed.toList();
+  final back = leftToRight.contains(bottom)
+      ? arc(right, left)
+      : leftToRight.reversed.toList();
 
   final line = _Line(_outlineWidth);
   final centres = _layerCentres(depth);
   _Point at(int i, double cy) => _Point(face[i].x, face[i].y + cy);
   return [
     for (final cy in centres)
-      _Shape([for (final i in front) at(i, cy), for (final i in front.reversed) at(i, cy + depth)], line),
+      _Shape([
+        for (final i in front) at(i, cy),
+        for (final i in front.reversed) at(i, cy + depth),
+      ], line),
     _Shape([for (final i in back) at(i, centres.last)], line, closed: false),
   ];
 }
@@ -172,11 +194,25 @@ List<_Shape> _outline({required double depth}) {
 /// [shapes] scaled so their widest extent covers [fraction] of a [size] square, centred in it.
 List<_Shape> _fit(List<_Shape> shapes, double size, double fraction) {
   final points = shapes.expand((s) => s.points);
-  final (minX, maxX) = (points.map((p) => p.x).reduce(min), points.map((p) => p.x).reduce(max));
-  final (minY, maxY) = (points.map((p) => p.y).reduce(min), points.map((p) => p.y).reduce(max));
+  final (minX, maxX) = (
+    points.map((p) => p.x).reduce(min),
+    points.map((p) => p.x).reduce(max),
+  );
+  final (minY, maxY) = (
+    points.map((p) => p.y).reduce(min),
+    points.map((p) => p.y).reduce(max),
+  );
   final scale = size * fraction / max(maxX - minX, maxY - minY);
   final (cx, cy) = ((minX + maxX) / 2, (minY + maxY) / 2);
-  return [for (final s in shapes) s.map((p) => _Point(size / 2 + (p.x - cx) * scale, size / 2 + (p.y - cy) * scale))];
+  return [
+    for (final s in shapes)
+      s.map(
+        (p) => _Point(
+          size / 2 + (p.x - cx) * scale,
+          size / 2 + (p.y - cy) * scale,
+        ),
+      ),
+  ];
 }
 
 /// Like [_fit], but so every point lies within [radius] of the centre: for
@@ -185,7 +221,10 @@ List<_Shape> _fitCircle(List<_Shape> shapes, double size, double radius) {
   final points = shapes.expand((s) => s.points);
   final reach = points.map((p) => sqrt(p.x * p.x + p.y * p.y)).reduce(max);
   final scale = radius / reach;
-  return [for (final s in shapes) s.map((p) => _Point(size / 2 + p.x * scale, size / 2 + p.y * scale))];
+  return [
+    for (final s in shapes)
+      s.map((p) => _Point(size / 2 + p.x * scale, size / 2 + p.y * scale)),
+  ];
 }
 
 // --- Colour ----------------------------------------------------------------
@@ -202,11 +241,14 @@ int _hsl(double h, double s, double l) {
   return channel(0) << 16 | channel(8) << 8 | channel(4);
 }
 
-String _hex(int rgb) => '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
+String _hex(int rgb) =>
+    '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
 
 // --- Vector output -----------------------------------------------------------
 
-String _num(double v) => (v * 100).round() / 100 == v.roundToDouble() ? '${v.round()}' : '${(v * 100).round() / 100}';
+String _num(double v) => (v * 100).round() / 100 == v.roundToDouble()
+    ? '${v.round()}'
+    : '${(v * 100).round() / 100}';
 
 String _pathData(_Shape shape) =>
     '${shape.points.indexed.map((e) => '${e.$1 == 0 ? 'M' : 'L'}${_num(e.$2.x)},${_num(e.$2.y)}').join(' ')}'
@@ -251,7 +293,9 @@ String _vectorDrawable(List<_Shape> shapes) {
     final d = _pathData(shape);
     switch (shape.paint) {
       case _Solid(:final color):
-        paths.add('    <path android:pathData="$d" android:fillColor="${_hex(color)}" />');
+        paths.add(
+          '    <path android:pathData="$d" android:fillColor="${_hex(color)}" />',
+        );
       case _Line(:final width):
         paths.add(
           '    <path android:pathData="$d" android:strokeColor="#FFFFFF" android:strokeWidth="${_num(width)}"\n'
@@ -346,7 +390,14 @@ img.Image _rasterize(List<_Shape> shapes, int size) {
     for (var x = 0; x < size; x++) {
       final i = (y * size + x) * 4;
       int byte(double v) => (v * 255).round().clamp(0, 255);
-      image.setPixelRgba(x, y, byte(px[i]), byte(px[i + 1]), byte(px[i + 2]), byte(px[i + 3]));
+      image.setPixelRgba(
+        x,
+        y,
+        byte(px[i]),
+        byte(px[i + 1]),
+        byte(px[i + 2]),
+        byte(px[i + 3]),
+      );
     }
   }
   return image;
@@ -354,8 +405,11 @@ img.Image _rasterize(List<_Shape> shapes, int size) {
 
 int _gradientAt(_Gradient g, double x, double y) {
   final (dx, dy) = (g.end.x - g.start.x, g.end.y - g.start.y);
-  final t = (((x - g.start.x) * dx + (y - g.start.y) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-  int mix(int shift) => ((g.from >> shift & 0xff) * (1 - t) + (g.to >> shift & 0xff) * t).round();
+  final t =
+      (((x - g.start.x) * dx + (y - g.start.y) * dy) / (dx * dx + dy * dy))
+          .clamp(0.0, 1.0);
+  int mix(int shift) =>
+      ((g.from >> shift & 0xff) * (1 - t) + (g.to >> shift & 0xff) * t).round();
   return mix(16) << 16 | mix(8) << 8 | mix(0);
 }
 
@@ -390,7 +444,9 @@ final _app = File(Platform.script.toFilePath()).parent.parent.parent.path;
 
 void _write(String relative, Object content) {
   final file = File('$_app/$relative')..parent.createSync(recursive: true);
-  content is String ? file.writeAsStringSync(content) : file.writeAsBytesSync(content as List<int>);
+  content is String
+      ? file.writeAsStringSync(content)
+      : file.writeAsBytesSync(content as List<int>);
   stdout.writeln('  $relative');
 }
 
@@ -399,15 +455,27 @@ void main() {
 
   // Reference drawings, for docs and anywhere else an SVG fits.
   _write('assets/icon/stash.svg', _svg(_fit(_icon(depth: _depth), 256, 0.9)));
-  _write('assets/icon/stash-monochrome.svg', _svg(_fit(_outline(depth: _depth), 256, 0.86)));
+  _write(
+    'assets/icon/stash-monochrome.svg',
+    _svg(_fit(_outline(depth: _depth), 256, 0.86)),
+  );
 
   // Android: an adaptive icon. The foreground sits in the 66dp safe zone of
   // its 108dp canvas, since launchers may mask it to a circle. The monochrome
   // layer is a line drawing, which the system tints with the theme colour.
   const res = 'android/app/src/main/res';
-  _write('$res/drawable/ic_launcher_foreground.xml', _vectorDrawable(_fitCircle(_icon(depth: _depth), 108, 32)));
-  _write('$res/drawable/ic_launcher_monochrome.xml', _vectorDrawable(_fitCircle(_outline(depth: _depth), 108, 30)));
-  _write('$res/drawable/ic_launcher_background.xml', _vectorDrawable([_backdrop(108)]));
+  _write(
+    '$res/drawable/ic_launcher_foreground.xml',
+    _vectorDrawable(_fitCircle(_icon(depth: _depth), 108, 32)),
+  );
+  _write(
+    '$res/drawable/ic_launcher_monochrome.xml',
+    _vectorDrawable(_fitCircle(_outline(depth: _depth), 108, 30)),
+  );
+  _write(
+    '$res/drawable/ic_launcher_background.xml',
+    _vectorDrawable([_backdrop(108)]),
+  );
   _write('$res/mipmap-anydpi-v26/ic_launcher.xml', '''
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Generated by app/tool/icons/generate.dart. Do not edit; run `just gen-icons`. -->
@@ -418,8 +486,17 @@ void main() {
 </adaptive-icon>
 ''');
   // Before Android 8, launchers show these as they are.
-  for (final (density, size) in [('mdpi', 48), ('hdpi', 72), ('xhdpi', 96), ('xxhdpi', 144), ('xxxhdpi', 192)]) {
-    _write('$res/mipmap-$density/ic_launcher.png', img.encodePng(_png(size, 0.9)));
+  for (final (density, size) in [
+    ('mdpi', 48),
+    ('hdpi', 72),
+    ('xhdpi', 96),
+    ('xxhdpi', 144),
+    ('xxxhdpi', 192),
+  ]) {
+    _write(
+      '$res/mipmap-$density/ic_launcher.png',
+      img.encodePng(_png(size, 0.9)),
+    );
   }
 
   // Windows: one .ico with every size Explorer and the taskbar ask for.
@@ -435,7 +512,10 @@ void main() {
 
   // macOS: drawn into the 824px body Apple's grid leaves on a 1024px canvas.
   for (final size in [16, 32, 64, 128, 256, 512, 1024]) {
-    _write('macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_$size.png', img.encodePng(_png(size, 0.8)));
+    _write(
+      'macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_$size.png',
+      img.encodePng(_png(size, 0.8)),
+    );
   }
 
   // iOS: must be opaque; the system rounds the corners.
@@ -458,6 +538,9 @@ void main() {
   _write('web/favicon.png', img.encodePng(_png(32, 1)));
   for (final size in [192, 512]) {
     _write('web/icons/Icon-$size.png', img.encodePng(_png(size, 0.9)));
-    _write('web/icons/Icon-maskable-$size.png', img.encodePng(_png(size, 0.62, backdrop: true)));
+    _write(
+      'web/icons/Icon-maskable-$size.png',
+      img.encodePng(_png(size, 0.62, backdrop: true)),
+    );
   }
 }

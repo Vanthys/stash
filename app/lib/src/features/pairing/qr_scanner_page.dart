@@ -33,7 +33,11 @@ class _QrScannerPageState extends State<QrScannerPage> {
       _handled = true;
       Navigator.of(context).pop(raw);
     } else {
-      if (mounted) setState(() => _decodeError = "That QR code doesn't look like a pairing code. Please try again.");
+      if (mounted) {
+        setState(
+          () => _decodeError = "That QR code doesn't look like a pairing code. Please try again.",
+        );
+      }
     }
   }
 
@@ -83,11 +87,21 @@ class _PermissionDenied extends StatelessWidget {
           children: [
             const Icon(Icons.no_photography_outlined, size: 48),
             const SizedBox(height: 16),
-            const Text('Camera unavailable — use paste instead.', textAlign: TextAlign.center),
+            const Text(
+              'Camera unavailable — use paste instead.',
+              textAlign: TextAlign.center,
+            ),
             const SizedBox(height: 8),
-            Text('${error.errorCode}', style: Theme.of(context).textTheme.bodySmall, textAlign: TextAlign.center),
+            Text(
+              '${error.errorCode}',
+              style: Theme.of(context).textTheme.bodySmall,
+              textAlign: TextAlign.center,
+            ),
             const SizedBox(height: 16),
-            FilledButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Back')),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Back'),
+            ),
           ],
         ),
       ),

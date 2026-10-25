@@ -68,7 +68,12 @@ class _SettingsPageState extends State<SettingsPage> {
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
   }
 
-  String _summary(_Group group, StashService service, ThemeSettings theme, LinkPreviewService links) {
+  String _summary(
+    _Group group,
+    StashService service,
+    ThemeSettings theme,
+    LinkPreviewService links,
+  ) {
     switch (group) {
       case _Group.appearance:
         final mode = theme.amoled
@@ -81,11 +86,17 @@ class _SettingsPageState extends State<SettingsPage> {
         return '$mode · ${theme.useSystemColors ? 'system colors' : '${theme.accent.label} accent'}';
       case _Group.sync:
         if (!service.hasRelay) return 'No relay · items stay on this device';
-        if (service.sync.syncError != null) return 'Relay problem · tap for details';
+        if (service.sync.syncError != null) {
+          return 'Relay problem · tap for details';
+        }
         return 'Relay configured · background sync ${service.sync.backgroundSyncOn ? 'on' : 'off'}';
       case _Group.devices:
         final count = service.devices.members.length;
-        final pending = service.devices.members.where((m) => !m.isSelf && service.devices.isPendingMember(m.deviceId)).length;
+        final pending = service.devices.members
+            .where(
+              (m) => !m.isSelf && service.devices.isPendingMember(m.deviceId),
+            )
+            .length;
         return '$count device${count == 1 ? '' : 's'}${pending > 0 ? ' · $pending waiting to connect' : ''}';
       case _Group.links:
         return links.enabled ? 'On' : 'Off';
@@ -111,11 +122,17 @@ class _SettingsPageState extends State<SettingsPage> {
   }) {
     final scheme = Theme.of(context).colorScheme;
     final danger = group == _Group.leave;
-    final warn = group == _Group.sync && service.hasRelay && service.sync.syncError != null;
+    final warn =
+        group == _Group.sync &&
+        service.hasRelay &&
+        service.sync.syncError != null;
     final color = danger || warn ? scheme.error : null;
     return ListTile(
       leading: Icon(group.icon, color: color),
-      title: Text(group.title, style: color == null ? null : TextStyle(color: color)),
+      title: Text(
+        group.title,
+        style: color == null ? null : TextStyle(color: color),
+      ),
       subtitle: Text(_summary(group, service, theme, links)),
       selected: selected,
       selectedTileColor: scheme.secondaryContainer,
@@ -131,7 +148,10 @@ class _SettingsPageState extends State<SettingsPage> {
       padding: const EdgeInsets.fromLTRB(32, 28, 32, 8),
       child: Align(
         alignment: Alignment.centerLeft,
-        child: Text(group.title, style: Theme.of(context).textTheme.headlineSmall),
+        child: Text(
+          group.title,
+          style: Theme.of(context).textTheme.headlineSmall,
+        ),
       ),
     );
     final body = _body(group, embedded: true);
@@ -147,7 +167,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   child: Align(
                     alignment: Alignment.topCenter,
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: _paneContentMaxWidth),
+                      constraints: const BoxConstraints(
+                        maxWidth: _paneContentMaxWidth,
+                      ),
                       child: body,
                     ),
                   ),
@@ -184,7 +206,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 theme,
                 links,
                 selected: wide && group == _selected,
-                onTap: wide ? () => setState(() => _selected = group) : () => _push(group),
+                onTap: wide
+                    ? () => setState(() => _selected = group)
+                    : () => _push(group),
               ),
             ),
           ],
@@ -192,7 +216,10 @@ class _SettingsPageState extends State<SettingsPage> {
         if (!wide) {
           return Scaffold(
             appBar: StashAppBar(title: const Text('Settings')),
-            body: ListView(padding: const EdgeInsets.symmetric(vertical: 8), children: list),
+            body: ListView(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              children: list,
+            ),
           );
         }
         return Scaffold(
@@ -201,7 +228,10 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               SizedBox(
                 width: 340,
-                child: ListView(padding: const EdgeInsets.symmetric(vertical: 8), children: list),
+                child: ListView(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  children: list,
+                ),
               ),
               Expanded(
                 child: Padding(
@@ -210,7 +240,10 @@ class _SettingsPageState extends State<SettingsPage> {
                     color: Theme.of(context).colorScheme.surfaceContainerLow,
                     borderRadius: BorderRadius.circular(28),
                     clipBehavior: Clip.antiAlias,
-                    child: KeyedSubtree(key: ValueKey(_selected), child: _widePane(_selected)),
+                    child: KeyedSubtree(
+                      key: ValueKey(_selected),
+                      child: _widePane(_selected),
+                    ),
                   ),
                 ),
               ),
@@ -280,7 +313,8 @@ class _RelayStatusState extends State<_RelayStatus> {
     if (!service.hasRelay) {
       icon = Icons.cloud_off_outlined;
       title = 'No relay configured';
-      detail = 'Items stay on this device and nothing syncs. Tap to add a relay.';
+      detail =
+          'Items stay on this device and nothing syncs. Tap to add a relay.';
       background = scheme.surfaceContainerHighest;
       foreground = scheme.onSurface;
     } else if (service.sync.syncError != null) {
@@ -291,8 +325,12 @@ class _RelayStatusState extends State<_RelayStatus> {
       foreground = scheme.onErrorContainer;
     } else {
       icon = Icons.cloud_done_outlined;
-      title = _url == null ? 'Relay configured' : 'Relay: ${relayDisplayName(_url!)}';
-      detail = lastSync == null ? 'Not synced yet' : 'Last synced ${formatRelative(lastSync)}';
+      title = _url == null
+          ? 'Relay configured'
+          : 'Relay: ${relayDisplayName(_url!)}';
+      detail = lastSync == null
+          ? 'Not synced yet'
+          : 'Last synced ${formatRelative(lastSync)}';
       background = scheme.secondaryContainer;
       foreground = scheme.onSecondaryContainer;
     }
@@ -303,7 +341,8 @@ class _RelayStatusState extends State<_RelayStatus> {
         borderRadius: BorderRadius.circular(16),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const RelayPage())),
+          onTap: () => Navigator.of(context)
+              .push(MaterialPageRoute<void>(builder: (_) => const RelayPage())),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Row(
@@ -314,8 +353,15 @@ class _RelayStatusState extends State<_RelayStatus> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(title, style: TextStyle(color: foreground, fontWeight: FontWeight.w600)),
-                      if (detail != null) Text(detail, style: TextStyle(color: foreground)),
+                      Text(
+                        title,
+                        style: TextStyle(
+                          color: foreground,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (detail != null)
+                        Text(detail, style: TextStyle(color: foreground)),
                     ],
                   ),
                 ),
@@ -367,14 +413,17 @@ class _SyncSection extends StatelessWidget {
       children: [
         SwitchListTile(
           title: const Text('Background sync'),
-          subtitle: const Text('Poll the relay + control channel automatically while the app is open'),
+          subtitle: const Text(
+            'Poll the relay + control channel automatically while the app is open',
+          ),
           value: service.backgroundSyncOn,
           onChanged: (on) async {
             try {
               await service.setBackgroundSync(on);
             } catch (e) {
               if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text('$e')));
               }
             }
           },
@@ -390,7 +439,9 @@ class _SyncSection extends StatelessWidget {
                   '${formatRelative(lastSync)}'
                   '${(summary?.incompatible.toInt() ?? 0) > 0 ? '\n${summary!.incompatible} from a device on another version, update the apps to match' : ''}',
                 ),
-          trailing: service.syncing ? const CircularProgressIndicator() : const Icon(Icons.chevron_right),
+          trailing: service.syncing
+              ? const CircularProgressIndicator()
+              : const Icon(Icons.chevron_right),
           onTap: service.syncing
               ? null
               : () async {
@@ -398,7 +449,9 @@ class _SyncSection extends StatelessWidget {
                     await service.syncNow();
                   } on ApiError catch (e) {
                     if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Sync failed: ${e.message}')));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Sync failed: ${e.message}')),
+                      );
                     }
                   }
                 },
@@ -433,9 +486,15 @@ class _LeaveSectionState extends State<_LeaveSection> {
             'are deleted. Items that exist only on this device are lost; your other devices keep theirs.',
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
             FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: scheme.error, foregroundColor: scheme.onError),
+              style: FilledButton.styleFrom(
+                backgroundColor: scheme.error,
+                foregroundColor: scheme.onError,
+              ),
               onPressed: () => Navigator.pop(context, true),
               child: const Text('Leave stash'),
             ),

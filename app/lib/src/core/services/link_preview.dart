@@ -14,7 +14,12 @@ class LinkPreview {
   final Uri? imageUrl;
   final Uri? faviconUrl;
 
-  const LinkPreview({this.title, this.description, this.imageUrl, this.faviconUrl});
+  const LinkPreview({
+    this.title,
+    this.description,
+    this.imageUrl,
+    this.faviconUrl,
+  });
 
   /// Ignores `faviconUrl`, which is always populated with a guess.
   bool get isEmpty => title == null && description == null && imageUrl == null;
@@ -28,11 +33,19 @@ const _userAgent = 'WhatsApp/2.24.20.78 A';
 Future<LinkPreview?> fetchLinkPreview(Uri uri) async {
   try {
     final response = await http
-        .get(uri, headers: {'User-Agent': _userAgent, 'Accept': 'text/html,application/xhtml+xml,*/*'})
+        .get(
+          uri,
+          headers: {
+            'User-Agent': _userAgent,
+            'Accept': 'text/html,application/xhtml+xml,*/*',
+          },
+        )
         .timeout(const Duration(seconds: 6));
     if (response.statusCode < 200 || response.statusCode >= 300) return null;
     // Without Content-Length a huge body isn't caught. Acceptable here.
-    final contentLength = int.tryParse(response.headers['content-length'] ?? '');
+    final contentLength = int.tryParse(
+      response.headers['content-length'] ?? '',
+    );
     if (contentLength != null && contentLength > 3 * 1024 * 1024) return null;
 
     final html = utf8.decode(response.bodyBytes, allowMalformed: true);
@@ -60,9 +73,14 @@ Future<LinkPreview?> fetchLinkPreview(Uri uri) async {
 /// Maps `og:` property/name to content, in any attribute order.
 Map<String, String> _scrapeMetaTags(String html) {
   final result = <String, String>{};
-  for (final tagMatch in RegExp(r'<meta\b([^>]*)>', caseSensitive: false).allMatches(html)) {
+  for (final tagMatch in RegExp(
+    r'<meta\b([^>]*)>',
+    caseSensitive: false,
+  ).allMatches(html)) {
     final attrs = <String, String>{};
-    for (final attrMatch in RegExp(r'([\w:-]+)\s*=\s*"([^"]*)"').allMatches(tagMatch.group(1)!)) {
+    for (final attrMatch in RegExp(
+      r'([\w:-]+)\s*=\s*"([^"]*)"',
+    ).allMatches(tagMatch.group(1)!)) {
       attrs[attrMatch.group(1)!.toLowerCase()] = attrMatch.group(2)!;
     }
     final key = attrs['property'] ?? attrs['name'];
@@ -77,9 +95,14 @@ Map<String, String> _scrapeMetaTags(String html) {
 /// Prefers rel="icon", falls back to guessing `/favicon.ico`.
 Uri? _scrapeFaviconUrl(String html, Uri pageUri) {
   String? bestHref;
-  for (final tagMatch in RegExp(r'<link\b([^>]*)>', caseSensitive: false).allMatches(html)) {
+  for (final tagMatch in RegExp(
+    r'<link\b([^>]*)>',
+    caseSensitive: false,
+  ).allMatches(html)) {
     final attrs = <String, String>{};
-    for (final attrMatch in RegExp(r'([\w:-]+)\s*=\s*"([^"]*)"').allMatches(tagMatch.group(1)!)) {
+    for (final attrMatch in RegExp(
+      r'([\w:-]+)\s*=\s*"([^"]*)"',
+    ).allMatches(tagMatch.group(1)!)) {
       attrs[attrMatch.group(1)!.toLowerCase()] = attrMatch.group(2)!;
     }
     final rel = attrs['rel']?.toLowerCase();
@@ -94,7 +117,10 @@ Uri? _scrapeFaviconUrl(String html, Uri pageUri) {
 }
 
 String? _scrapeTitleTag(String html) {
-  final match = RegExp(r'<title[^>]*>([\s\S]*?)</title>', caseSensitive: false).firstMatch(html);
+  final match = RegExp(
+    r'<title[^>]*>([\s\S]*?)</title>',
+    caseSensitive: false,
+  ).firstMatch(html);
   final title = match?.group(1)?.trim();
   return title == null || title.isEmpty ? null : _unescapeHtml(title);
 }
@@ -137,7 +163,8 @@ class LinkPreviewService extends ChangeNotifier {
   }
 
   /// Doesn't check [enabled]. Callers must.
-  Future<LinkPreview?> preview(Uri uri) => _memory.putIfAbsent(uri.toString(), () => _previewViaDisk(uri));
+  Future<LinkPreview?> preview(Uri uri) =>
+      _memory.putIfAbsent(uri.toString(), () => _previewViaDisk(uri));
 
   Future<LinkPreview?> _previewViaDisk(Uri uri) async {
     final file = _diskFile(uri);
@@ -154,17 +181,27 @@ class LinkPreviewService extends ChangeNotifier {
   Future<({LinkPreview? preview})?> _readDiskCache(File file) async {
     try {
       if (!await file.exists()) return null;
-      final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-      final fetchedAt = DateTime.fromMillisecondsSinceEpoch(json['fetchedAtMs'] as int);
+      final json =
+          jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      final fetchedAt = DateTime.fromMillisecondsSinceEpoch(
+        json['fetchedAtMs'] as int,
+      );
       final ok = json['ok'] as bool;
-      if (DateTime.now().difference(fetchedAt) >= (ok ? _positiveTtl : _negativeTtl)) return null;
+      if (DateTime.now().difference(fetchedAt) >=
+          (ok ? _positiveTtl : _negativeTtl)) {
+        return null;
+      }
       if (!ok) return (preview: null);
       return (
         preview: LinkPreview(
           title: json['title'] as String?,
           description: json['description'] as String?,
-          imageUrl: (json['imageUrl'] as String?) == null ? null : Uri.tryParse(json['imageUrl'] as String),
-          faviconUrl: (json['faviconUrl'] as String?) == null ? null : Uri.tryParse(json['faviconUrl'] as String),
+          imageUrl: (json['imageUrl'] as String?) == null
+              ? null
+              : Uri.tryParse(json['imageUrl'] as String),
+          faviconUrl: (json['faviconUrl'] as String?) == null
+              ? null
+              : Uri.tryParse(json['faviconUrl'] as String),
         ),
       );
     } catch (e) {
@@ -186,7 +223,9 @@ class LinkPreviewService extends ChangeNotifier {
         }),
       );
     } catch (e) {
-      debugPrint('LinkPreviewService: failed to write cache for ${file.path}: $e');
+      debugPrint(
+        'LinkPreviewService: failed to write cache for ${file.path}: $e',
+      );
     }
   }
 

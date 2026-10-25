@@ -20,7 +20,12 @@ Future<BuildContext> _host(WidgetTester tester) async {
 
 void main() {
   testWidgets('confirm returns the text and closes cleanly', (tester) async {
-    final result = showTextPrompt(await _host(tester), title: 'Rename', confirmLabel: 'Save', initial: 'old');
+    final result = showTextPrompt(
+      await _host(tester),
+      title: 'Rename',
+      confirmLabel: 'Save',
+      initial: 'old',
+    );
     await tester.pumpAndSettle();
     expect(find.text('old'), findsOneWidget);
 
@@ -34,7 +39,11 @@ void main() {
   });
 
   testWidgets('cancel returns null', (tester) async {
-    final result = showTextPrompt(await _host(tester), title: 'Rename', confirmLabel: 'Save');
+    final result = showTextPrompt(
+      await _host(tester),
+      title: 'Rename',
+      confirmLabel: 'Save',
+    );
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Cancel'));

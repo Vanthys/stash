@@ -8,7 +8,9 @@ Future<void> _pump(WidgetTester tester, String data, {bool compact = false}) {
   return tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
-        body: SingleChildScrollView(child: NoteMarkdown(data: data, compact: compact)),
+        body: SingleChildScrollView(
+          child: NoteMarkdown(data: data, compact: compact),
+        ),
       ),
     ),
   );
@@ -20,7 +22,10 @@ int _formulas(WidgetTester tester) => find.byType(Math).evaluate().length;
 void main() {
   _largeNoteTests();
   testWidgets('inline and display math render', (tester) async {
-    await _pump(tester, r'Euler: $e^{i\pi} + 1 = 0$, also \(a^2\) and $$\sum_k k$$ inline.');
+    await _pump(
+      tester,
+      r'Euler: $e^{i\pi} + 1 = 0$, also \(a^2\) and $$\sum_k k$$ inline.',
+    );
     expect(_formulas(tester), 3);
   });
 
@@ -39,16 +44,27 @@ void main() {
   testWidgets(r'\$ is a literal dollar', (tester) async {
     await _pump(tester, r'Costs \$5, not \$6.');
     expect(_formulas(tester), 0);
-    expect(find.textContaining(r'Costs $5, not $6.', findRichText: true), findsOneWidget);
+    expect(
+      find.textContaining(r'Costs $5, not $6.', findRichText: true),
+      findsOneWidget,
+    );
   });
 
   testWidgets('math inside code stays code', (tester) async {
-    await _pump(tester, 'Write `\$x\$` like this:\n\n```\n\$\$\na\n\$\$\n```\n');
+    await _pump(
+      tester,
+      'Write `\$x\$` like this:\n\n```\n\$\$\na\n\$\$\n```\n',
+    );
     expect(_formulas(tester), 0);
   });
 
-  testWidgets('display blocks: multi-line and one-line, both delimiters', (tester) async {
-    await _pump(tester, 'Before\n\n\$\$\n\\frac{a}{b}\n\$\$\n\n\\[ x = 1 \\]\n\n\$\$ y = 2 \$\$\n\nAfter');
+  testWidgets('display blocks: multi-line and one-line, both delimiters', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      'Before\n\n\$\$\n\\frac{a}{b}\n\$\$\n\n\\[ x = 1 \\]\n\n\$\$ y = 2 \$\$\n\nAfter',
+    );
     expect(_formulas(tester), 3);
   });
 
@@ -63,30 +79,37 @@ void main() {
     expect(find.text(r'$\frac{a$'), findsOneWidget);
   });
 
-  testWidgets('a long note in the compact card preview lays out without overflow', (tester) async {
-    final long = List.generate(40, (i) => '## Line $i\n\nSome text with \$x_$i\$ and\n\n\$\$\n\\int_0^1 f\n\$\$').join('\n\n');
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Center(
-            child: SizedBox(
-              width: 160,
-              height: 120,
-              child: ClipRect(
-                child: OverflowBox(
-                  alignment: Alignment.topLeft,
-                  maxHeight: double.infinity,
-                  child: NoteMarkdown(data: long, compact: true),
+  testWidgets(
+    'a long note in the compact card preview lays out without overflow',
+    (tester) async {
+      final long = List.generate(
+        40,
+        (i) =>
+            '## Line $i\n\nSome text with \$x_$i\$ and\n\n\$\$\n\\int_0^1 f\n\$\$',
+      ).join('\n\n');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 160,
+                height: 120,
+                child: ClipRect(
+                  child: OverflowBox(
+                    alignment: Alignment.topLeft,
+                    maxHeight: double.infinity,
+                    child: NoteMarkdown(data: long, compact: true),
+                  ),
                 ),
               ),
             ),
           ),
         ),
-      ),
-    );
-    expect(tester.takeException(), isNull);
-    expect(_formulas(tester), greaterThan(0));
-  });
+      );
+      expect(tester.takeException(), isNull);
+      expect(_formulas(tester), greaterThan(0));
+    },
+  );
 }
 
 void _largeNoteTests() {
@@ -113,7 +136,10 @@ void _largeNoteTests() {
   });
 
   testWidgets('viewer sliver builds only the visible blocks', (tester) async {
-    final text = List.generate(300, (i) => 'Paragraph $i with some text.').join('\n\n');
+    final text = List.generate(
+      300,
+      (i) => 'Paragraph $i with some text.',
+    ).join('\n\n');
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -121,10 +147,19 @@ void _largeNoteTests() {
         ),
       ),
     );
-    expect(find.textContaining('Paragraph 0 ', findRichText: true), findsOneWidget);
-    expect(find.textContaining('Paragraph 299 ', findRichText: true), findsNothing);
+    expect(
+      find.textContaining('Paragraph 0 ', findRichText: true),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Paragraph 299 ', findRichText: true),
+      findsNothing,
+    );
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -100000));
     await tester.pump();
-    expect(find.textContaining('Paragraph 299 ', findRichText: true), findsOneWidget);
+    expect(
+      find.textContaining('Paragraph 299 ', findRichText: true),
+      findsOneWidget,
+    );
   });
 }

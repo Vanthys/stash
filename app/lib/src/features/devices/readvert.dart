@@ -22,13 +22,19 @@ class _ResyncAllButtonState extends State<ResyncAllButton> {
     try {
       final count = await service.resyncAll();
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Re-sent $count item${count == 1 ? '' : 's'} to the group')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Re-sent $count item${count == 1 ? '' : 's'} to the group',
+            ),
+          ),
+        );
       }
     } on ApiError catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Resync failed: ${e.message}')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Resync failed: ${e.message}')));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -39,10 +45,16 @@ class _ResyncAllButtonState extends State<ResyncAllButton> {
   Widget build(BuildContext context) {
     return ListTile(
       leading: _busy
-          ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
+          ? const SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
           : const Icon(Icons.campaign_outlined),
       title: const Text('Resync all items'),
-      subtitle: const Text('Re-announce every stored item — useful right after a new device joins'),
+      subtitle: const Text(
+        'Re-announce every stored item — useful right after a new device joins',
+      ),
       onTap: _busy ? null : _run,
     );
   }

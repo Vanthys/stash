@@ -7,19 +7,23 @@ import '../../core/services/stash_service.dart';
 import '../../rust_api.dart';
 
 String kindLabel(ItemKind kind) => switch (kind) {
-      ItemKind.text => 'Notes',
-      ItemKind.link => 'Links',
-      ItemKind.image => 'Images',
-      ItemKind.video => 'Videos',
-      ItemKind.pdf => 'PDFs',
-      ItemKind.file => 'Files',
-    };
+  ItemKind.text => 'Notes',
+  ItemKind.link => 'Links',
+  ItemKind.image => 'Images',
+  ItemKind.video => 'Videos',
+  ItemKind.pdf => 'PDFs',
+  ItemKind.file => 'Files',
+};
 
 class SearchField extends StatefulWidget {
   final FocusNode focusNode;
   final VoidCallback onClose;
 
-  const SearchField({super.key, required this.focusNode, required this.onClose});
+  const SearchField({
+    super.key,
+    required this.focusNode,
+    required this.onClose,
+  });
 
   @override
   State<SearchField> createState() => _SearchFieldState();
@@ -46,21 +50,31 @@ class _SearchFieldState extends State<SearchField> {
 
   /// Syncs external query changes. Typing doesn't trip this because `setQuery` stores the text before notifying.
   void _followQuery() {
-    if (_controller.text != _service.query.text) _controller.text = _service.query.text;
+    if (_controller.text != _service.query.text) {
+      _controller.text = _service.query.text;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final service = context.read<ItemsModel>();
     return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): widget.onClose},
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): widget.onClose,
+      },
       child: TextField(
         controller: _controller,
         focusNode: widget.focusNode,
         autofocus: true,
         textInputAction: TextInputAction.search,
-        decoration: const InputDecoration(hintText: 'Search notes, links and files', border: InputBorder.none),
-        onChanged: (text) => service.setQuery(service.query.copyWith(text: text), debounce: true),
+        decoration: const InputDecoration(
+          hintText: 'Search notes, links and files',
+          border: InputBorder.none,
+        ),
+        onChanged: (text) => service.setQuery(
+          service.query.copyWith(text: text),
+          debounce: true,
+        ),
       ),
     );
   }
@@ -88,16 +102,21 @@ class SearchFilterChips extends StatelessWidget implements PreferredSizeWidget {
               child: FilterChip(
                 label: Text(kindLabel(kind)),
                 selected: query.kinds.contains(kind),
-                onSelected: (on) => service.setQuery(query.copyWith(
-                  kinds: on ? [...query.kinds, kind] : query.kinds.where((k) => k != kind).toList(),
-                )),
+                onSelected: (on) => service.setQuery(
+                  query.copyWith(
+                    kinds: on
+                        ? [...query.kinds, kind]
+                        : query.kinds.where((k) => k != kind).toList(),
+                  ),
+                ),
               ),
             ),
           FilterChip(
             avatar: const Icon(Icons.cloud_upload_outlined, size: 18),
             label: const Text('Not synced'),
             selected: query.unsyncedOnly,
-            onSelected: (on) => service.setQuery(query.copyWith(unsyncedOnly: on)),
+            onSelected: (on) =>
+                service.setQuery(query.copyWith(unsyncedOnly: on)),
           ),
         ],
       ),
@@ -135,13 +154,29 @@ class ViewMenu extends StatelessWidget {
         _ => null,
       },
       itemBuilder: (context) => [
-        PopupMenuItem(enabled: false, height: 32, child: Text('Sort', style: header)),
+        PopupMenuItem(
+          enabled: false,
+          height: 32,
+          child: Text('Sort', style: header),
+        ),
         for (final MapEntry(:key, :value) in _sorts.entries)
-          CheckedPopupMenuItem(value: key, checked: query.sort == key, child: Text(value)),
+          CheckedPopupMenuItem(
+            value: key,
+            checked: query.sort == key,
+            child: Text(value),
+          ),
         const PopupMenuDivider(),
-        PopupMenuItem(enabled: false, height: 32, child: Text('Group', style: header)),
+        PopupMenuItem(
+          enabled: false,
+          height: 32,
+          child: Text('Group', style: header),
+        ),
         for (final MapEntry(:key, :value) in _groups.entries)
-          CheckedPopupMenuItem(value: key, checked: query.groupBy == key, child: Text(value)),
+          CheckedPopupMenuItem(
+            value: key,
+            checked: query.groupBy == key,
+            child: Text(value),
+          ),
       ],
     );
   }

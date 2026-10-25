@@ -125,10 +125,21 @@ class StashService extends ChangeNotifier {
 
   /// A null `relayUrl` means local-only use.
   Future<void> createNewStash({String? relayUrl, String? relayPassphrase}) =>
-      _bootstrapFresh(StashHandle.createNew, relayUrl: relayUrl, relayPassphrase: relayPassphrase);
+      _bootstrapFresh(
+        StashHandle.createNew,
+        relayUrl: relayUrl,
+        relayPassphrase: relayPassphrase,
+      );
 
-  Future<void> startUnpairedStash({String? relayUrl, String? relayPassphrase}) =>
-      _bootstrapFresh(StashHandle.startUnpaired, relayUrl: relayUrl, relayPassphrase: relayPassphrase, joining: true);
+  Future<void> startUnpairedStash({
+    String? relayUrl,
+    String? relayPassphrase,
+  }) => _bootstrapFresh(
+    StashHandle.startUnpaired,
+    relayUrl: relayUrl,
+    relayPassphrase: relayPassphrase,
+    joining: true,
+  );
 
   Future<void> _bootstrapFresh(
     Future<StashHandle> Function({
@@ -157,7 +168,9 @@ class StashService extends ChangeNotifier {
       relayPassphrase: relayPassphrase,
     );
     // Saved only after creation so a failed create leaves nothing to reopen.
-    await _identityStore.save(StoredIdentity(generated.ed25519Seed, generated.x25519Secret));
+    await _identityStore.save(
+      StoredIdentity(generated.ed25519Seed, generated.x25519Secret),
+    );
     await _identityStore.saveRelayUrl(relayUrl);
     await _identityStore.saveRelayPassphrase(relayPassphrase);
     final prefs = await SharedPreferences.getInstance();
@@ -193,7 +206,9 @@ class StashService extends ChangeNotifier {
     // `wipeAll` deletes secrets first, so the next launch starts clean anyway.
     await step('wipe', _identityStore.wipeAll);
     await step('temp files', items.purgeTempFiles);
-    bootstrapError = failure == null ? null : 'Some local files could not be deleted: $failure';
+    bootstrapError = failure == null
+        ? null
+        : 'Some local files could not be deleted: $failure';
     lifecycle = StashLifecycle.needsOnboarding;
     notifyListeners();
   }
@@ -207,7 +222,12 @@ class StashService extends ChangeNotifier {
     final sub = _eventSub;
     _eventSub = null;
     if (sub != null) {
-      unawaited(sub.cancel().then((_) {}, onError: (Object e) => debugPrint('_detach: event cancel failed: $e')));
+      unawaited(
+        sub.cancel().then(
+          (_) {},
+          onError: (Object e) => debugPrint('_detach: event cancel failed: $e'),
+        ),
+      );
     }
     if (handle != null) {
       try {
@@ -236,7 +256,8 @@ class StashService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> refreshAll() => Future.wait([items.refresh(), devices.refresh()]);
+  Future<void> refreshAll() =>
+      Future.wait([items.refresh(), devices.refresh()]);
 
   void _onEvent(StashEvent event) {
     switch (event) {
@@ -244,10 +265,19 @@ class StashService extends ChangeNotifier {
         items.onUpsert(field0);
       case StashEvent_ItemRemoved(:final id):
         items.onRemoved(id);
-      case StashEvent_TransferProgress(:final itemId, :final direction, :final sentBytes, :final totalBytes):
+      case StashEvent_TransferProgress(
+        :final itemId,
+        :final direction,
+        :final sentBytes,
+        :final totalBytes,
+      ):
         items.onProgress(
           itemId,
-          TransferProgressInfo(direction: direction, sentBytes: sentBytes.toInt(), totalBytes: totalBytes.toInt()),
+          TransferProgressInfo(
+            direction: direction,
+            sentBytes: sentBytes.toInt(),
+            totalBytes: totalBytes.toInt(),
+          ),
         );
       case StashEvent_MemberJoined(:final field0):
         devices.onJoined(field0);
@@ -276,10 +306,15 @@ class StashService extends ChangeNotifier {
 
   /// Adopts the group's relay from the response, since devices on different
   /// relays can't sync.
-  Future<void> pairingApplyResponse(Uint8List responseBytes, {String? relayUrl, String? relayPassphrase}) async {
+  Future<void> pairingApplyResponse(
+    Uint8List responseBytes, {
+    String? relayUrl,
+    String? relayPassphrase,
+  }) async {
     await handle.pairingApplyResponse(responseBytes: responseBytes);
     if (relayUrl != null &&
-        (relayUrl != await _identityStore.relayUrl() || relayPassphrase != await _identityStore.relayPassphrase())) {
+        (relayUrl != await _identityStore.relayUrl() ||
+            relayPassphrase != await _identityStore.relayPassphrase())) {
       await _identityStore.saveRelayUrl(relayUrl);
       await _identityStore.saveRelayPassphrase(relayPassphrase);
       await reopen();
@@ -315,7 +350,10 @@ class StashService extends ChangeNotifier {
   Future<String?> relayPassphrase() => _identityStore.relayPassphrase();
 
   /// Reopens the stash so the change applies now.
-  Future<void> setRelay({required String? url, required String? passphrase}) async {
+  Future<void> setRelay({
+    required String? url,
+    required String? passphrase,
+  }) async {
     await _identityStore.saveRelayUrl(url);
     await _identityStore.saveRelayPassphrase(passphrase);
     await reopen();

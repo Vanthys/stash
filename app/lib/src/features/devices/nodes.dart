@@ -31,7 +31,9 @@ class DevicesPage extends StatelessWidget {
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PairingPage())),
+        onPressed: () =>
+            Navigator.of(context)
+                .push(MaterialPageRoute(builder: (_) => const PairingPage())),
         icon: const Icon(Icons.add),
         label: const Text('Invite device'),
       ),
@@ -45,20 +47,30 @@ class _DeviceTile extends StatelessWidget {
   const _DeviceTile({required this.member});
 
   String get _fingerprint {
-    final hex = base64Encode(member.deviceId).replaceAll(RegExp('[^A-Za-z0-9]'), '');
+    final hex = base64Encode(member.deviceId)
+        .replaceAll(RegExp('[^A-Za-z0-9]'), '');
     return hex.substring(0, hex.length < 12 ? hex.length : 12);
   }
 
   @override
   Widget build(BuildContext context) {
     final service = context.watch<DevicesModel>();
-    final nickname = member.isSelf ? null : service.nicknameFor(member.deviceId);
+    final nickname = member.isSelf
+        ? null
+        : service.nicknameFor(member.deviceId);
     final pending = !member.isSelf && service.isPendingMember(member.deviceId);
     final scheme = Theme.of(context).colorScheme;
     return ListTile(
-      leading: Icon(pending ? Icons.hourglass_empty : Icons.devices_other, color: pending ? scheme.tertiary : null),
-      title: Text(member.isSelf ? 'This device' : (nickname ?? 'Device $_fingerprint')),
-      subtitle: Text(pending ? 'Waiting to connect · $_fingerprint' : _fingerprint),
+      leading: Icon(
+        pending ? Icons.hourglass_empty : Icons.devices_other,
+        color: pending ? scheme.tertiary : null,
+      ),
+      title: Text(
+        member.isSelf ? 'This device' : (nickname ?? 'Device $_fingerprint'),
+      ),
+      subtitle: Text(
+        pending ? 'Waiting to connect · $_fingerprint' : _fingerprint,
+      ),
       onTap: member.isSelf ? null : () => _editNickname(context),
       trailing: member.isSelf
           ? null
@@ -97,8 +109,14 @@ class _DeviceTile extends StatelessWidget {
               : 'This device will lose access to the group. The group\'s encryption key rotates immediately.',
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Remove')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove'),
+          ),
         ],
       ),
     );
@@ -107,7 +125,11 @@ class _DeviceTile extends StatelessWidget {
         await service.removeMember(member.deviceId);
       } catch (e) {
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to remove device: ${describeError(e)}')));
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Failed to remove device: ${describeError(e)}'),
+            ),
+          );
         }
       }
     }

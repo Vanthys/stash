@@ -11,4 +11,5 @@ String formatRelative(DateTime time, {DateTime? now}) {
   return DateFormat.yMMMd().format(time);
 }
 
-String formatAbsolute(DateTime time) => DateFormat.yMMMd().add_jm().format(time);
+String formatAbsolute(DateTime time) =>
+    DateFormat.yMMMd().add_jm().format(time);

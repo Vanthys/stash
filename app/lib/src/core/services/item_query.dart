@@ -15,17 +15,17 @@ extension ItemQueryCopy on ItemQuery {
     bool? unsyncedOnly,
     SortOrder? sort,
     GroupBy? groupBy,
-  }) =>
-      ItemQuery(
-        text: text ?? this.text,
-        kinds: kinds ?? this.kinds,
-        createdAfterMs: createdAfterMs,
-        createdBeforeMs: createdBeforeMs,
-        unsyncedOnly: unsyncedOnly ?? this.unsyncedOnly,
-        sort: sort ?? this.sort,
-        groupBy: groupBy ?? this.groupBy,
-      );
+  }) => ItemQuery(
+    text: text ?? this.text,
+    kinds: kinds ?? this.kinds,
+    createdAfterMs: createdAfterMs,
+    createdBeforeMs: createdBeforeMs,
+    unsyncedOnly: unsyncedOnly ?? this.unsyncedOnly,
+    sort: sort ?? this.sort,
+    groupBy: groupBy ?? this.groupBy,
+  );
 
   /// Drops every filter but keeps the view (sort and grouping).
-  ItemQuery cleared() => defaultItemQuery.copyWith(sort: sort, groupBy: groupBy);
+  ItemQuery cleared() =>
+      defaultItemQuery.copyWith(sort: sort, groupBy: groupBy);
 }

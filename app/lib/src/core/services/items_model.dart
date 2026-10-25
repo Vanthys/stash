@@ -46,16 +46,23 @@ class ItemsModel extends ChangeNotifier {
   ItemQuery query = defaultItemQuery;
   List<ItemGroup> results = [];
 
-  bool get isFiltering => query.text.trim().isNotEmpty || query.kinds.isNotEmpty || query.unsyncedOnly;
+  bool get isFiltering =>
+      query.text.trim().isNotEmpty ||
+      query.kinds.isNotEmpty ||
+      query.unsyncedOnly;
 
   Timer? _queryDebounce;
   int _queryGeneration = 0;
 
-  late final AttachmentStore _attachments = AttachmentStore(() => _session.handle, onDownloadFinished: _clearProgress);
+  late final AttachmentStore _attachments = AttachmentStore(
+    () => _session.handle,
+    onDownloadFinished: _clearProgress,
+  );
 
   /// Per item, so a progress tick rebuilds only what shows that item.
   /// Cleared when the transfer finishes; `synced` reports the outcome.
-  final Map<String, ValueNotifier<TransferProgressInfo?>> _transferProgress = {};
+  final Map<String, ValueNotifier<TransferProgressInfo?>> _transferProgress =
+      {};
 
   Future<void> attach() async {
     await _attachments.init();
@@ -126,7 +133,8 @@ class ItemsModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  void onProgress(Uint8List id, TransferProgressInfo progress) => _progressNotifier(idKey(id)).value = progress;
+  void onProgress(Uint8List id, TransferProgressInfo progress) =>
+      _progressNotifier(idKey(id)).value = progress;
 
   // --- Query ---------------------------------------------------------------
 
@@ -196,17 +204,29 @@ class ItemsModel extends ChangeNotifier {
     final handle = _session.handle;
     final ttlMs = ttl == null ? null : BigInt.from(ttl.inMilliseconds);
     if (files.isEmpty) {
-      await handle.itemAdd(text: text, attachments: [], groupId: groupId, ttlMs: ttlMs);
+      await handle.itemAdd(
+        text: text,
+        attachments: [],
+        groupId: groupId,
+        ttlMs: ttlMs,
+      );
       return;
     }
-    final pending = PendingItem(files.length == 1 ? files.single.name : '${files.length} files', _kindOfFiles(files));
+    final pending = PendingItem(
+      files.length == 1 ? files.single.name : '${files.length} files',
+      _kindOfFiles(files),
+    );
     pendingItems.insert(0, pending);
     notifyListeners();
     try {
       final blobIds = <Uint8List>[];
       for (final file in files) {
         final bytes = await file.readBytes();
-        final preview = await computePreview(mimeType: file.mimeType, bytes: bytes, path: file.path);
+        final preview = await computePreview(
+          mimeType: file.mimeType,
+          bytes: bytes,
+          path: file.path,
+        );
         final staged = await handle.attachmentStage(
           name: file.name,
           mimeType: file.mimeType,
@@ -215,9 +235,19 @@ class ItemsModel extends ChangeNotifier {
         );
         blobIds.add(staged.blobId);
       }
-      final view = await handle.itemAdd(text: text, attachments: blobIds, groupId: groupId, ttlMs: ttlMs);
+      final view = await handle.itemAdd(
+        text: text,
+        attachments: blobIds,
+        groupId: groupId,
+        ttlMs: ttlMs,
+      );
       unawaited(
-        handle.itemRetrySync(id: view.id).then((_) {}, onError: (Object e) => debugPrint('addItem: sync failed: $e')),
+        handle
+            .itemRetrySync(id: view.id)
+            .then(
+              (_) {},
+              onError: (Object e) => debugPrint('addItem: sync failed: $e'),
+            ),
       );
       // So the real card replaces the placeholder in one frame, without waiting for the query debounce.
       await _runQuery();
@@ -229,9 +259,15 @@ class ItemsModel extends ChangeNotifier {
 
   /// Each file as an item of its own, all in one new group. Text, if any,
   /// becomes the group's first item, so it titles the group.
-  Future<void> addGroup({String text = '', required List<NewAttachment> files, Duration? ttl}) async {
+  Future<void> addGroup({
+    String text = '',
+    required List<NewAttachment> files,
+    Duration? ttl,
+  }) async {
     final groupId = await newGroupId();
-    if (text.trim().isNotEmpty) await addItem(text: text, groupId: groupId, ttl: ttl);
+    if (text.trim().isNotEmpty) {
+      await addItem(text: text, groupId: groupId, ttl: ttl);
+    }
     for (final file in files) {
       await addItem(files: [file], groupId: groupId, ttl: ttl);
     }
@@ -250,7 +286,11 @@ class ItemsModel extends ChangeNotifier {
     if (groupId == null) return null;
     var count = 0;
     for (final other in items) {
-      if (other.groupId != null && bytesEqual(other.groupId!, groupId) && ++count == 2) return groupId;
+      if (other.groupId != null &&
+          bytesEqual(other.groupId!, groupId) &&
+          ++count == 2) {
+        return groupId;
+      }
     }
     return null;
   }
@@ -265,7 +305,10 @@ class ItemsModel extends ChangeNotifier {
   /// Puts [dragged] in [target]'s group, starting a new one if the target is alone.
   Future<void> groupWith(ItemView dragged, ItemView target) async {
     final existing = groupOf(target);
-    await setItemsGroup(existing == null ? [target.id, dragged.id] : [dragged.id], existing ?? await newGroupId());
+    await setItemsGroup(
+      existing == null ? [target.id, dragged.id] : [dragged.id],
+      existing ?? await newGroupId(),
+    );
   }
 
   Future<void> removeItem(Uint8List id) => removeItems([id]);
@@ -284,9 +327,11 @@ class ItemsModel extends ChangeNotifier {
   }
 
   /// Last write wins, on every device. An empty name falls back to the first item.
-  Future<void> renameGroup(Uint8List groupId, String name) => _session.handle.groupRename(groupId: groupId, name: name);
+  Future<void> renameGroup(Uint8List groupId, String name) =>
+      _session.handle.groupRename(groupId: groupId, name: name);
 
-  Future<void> removeGroup(Uint8List groupId) => removeItems([for (final item in itemsInGroup(groupId)) item.id]);
+  Future<void> removeGroup(Uint8List groupId) =>
+      removeItems([for (final item in itemsInGroup(groupId)) item.id]);
 
   Future<void> retrySyncItem(Uint8List id) async {
     await _session.handle.itemRetrySync(id: id);
@@ -294,8 +339,10 @@ class ItemsModel extends ChangeNotifier {
 
   // --- Attachments ---------------------------------------------------------
 
-  Future<Uint8List?> attachmentBytes(Uint8List itemId, AttachmentView attachment) =>
-      _attachments.bytes(itemId, attachment);
+  Future<Uint8List?> attachmentBytes(
+    Uint8List itemId,
+    AttachmentView attachment,
+  ) => _attachments.bytes(itemId, attachment);
 
   /// For images. A cache miss still decrypts the full attachment. Null if
   /// [cancelled] before generating starts.
@@ -304,29 +351,41 @@ class ItemsModel extends ChangeNotifier {
     AttachmentView attachment, {
     int maxDimension = 400,
     bool Function()? cancelled,
-  }) => _attachments.imageThumbnail(itemId, attachment, maxDimension: maxDimension, cancelled: cancelled);
+  }) => _attachments.imageThumbnail(
+    itemId,
+    attachment,
+    maxDimension: maxDimension,
+    cancelled: cancelled,
+  );
 
   /// For other thumbnail generation, so it shares the image limit.
-  Future<T?> runThumbnailJob<T>(Future<T> Function() job, {bool Function()? cancelled}) =>
-      _attachments.thumbnailJobs.run(job, cancelled: cancelled);
+  Future<T?> runThumbnailJob<T>(
+    Future<T> Function() job, {
+    bool Function()? cancelled,
+  }) => _attachments.thumbnailJobs.run(job, cancelled: cancelled);
 
   /// Doesn't generate a thumbnail on a miss.
-  Future<Uint8List?> cachedThumbnail(AttachmentView attachment) => _attachments.cachedThumbnail(attachment);
+  Future<Uint8List?> cachedThumbnail(AttachmentView attachment) =>
+      _attachments.cachedThumbnail(attachment);
 
   Future<void> cacheThumbnail(AttachmentView attachment, Uint8List bytes) =>
       _attachments.cacheThumbnail(attachment, bytes);
 
   /// For APIs that need a file path. Plaintext on disk: callers must pass the
   /// path to [releaseAttachmentTempFile].
-  Future<String?> attachmentTempFilePath(Uint8List itemId, AttachmentView attachment) =>
-      _attachments.tempFilePath(itemId, attachment);
+  Future<String?> attachmentTempFilePath(
+    Uint8List itemId,
+    AttachmentView attachment,
+  ) => _attachments.tempFilePath(itemId, attachment);
 
-  void releaseAttachmentTempFile(String path) => _attachments.releaseTempFile(path);
+  void releaseAttachmentTempFile(String path) =>
+      _attachments.releaseTempFile(path);
 
   // --- Transfer progress ---------------------------------------------------
 
   /// Null while no transfer is running.
-  ValueListenable<TransferProgressInfo?> transferProgress(Uint8List id) => _progressNotifier(idKey(id));
+  ValueListenable<TransferProgressInfo?> transferProgress(Uint8List id) =>
+      _progressNotifier(idKey(id));
 
   ValueNotifier<TransferProgressInfo?> _progressNotifier(String key) =>
       _transferProgress.putIfAbsent(key, () => ValueNotifier(null));
@@ -343,7 +402,12 @@ class ItemsModel extends ChangeNotifier {
 
 /// A file to add. `path` is only needed for video previews.
 class NewAttachment {
-  NewAttachment({required this.name, required this.mimeType, required this.readBytes, this.path});
+  NewAttachment({
+    required this.name,
+    required this.mimeType,
+    required this.readBytes,
+    this.path,
+  });
 
   final String name;
   final String mimeType;
@@ -363,7 +427,9 @@ class PendingItem {
 ItemKind attachmentKindOf(String mimeType, String name) {
   if (mimeType.startsWith('image/')) return ItemKind.image;
   if (mimeType.startsWith('video/')) return ItemKind.video;
-  if (mimeType == 'application/pdf' || name.toLowerCase().endsWith('.pdf')) return ItemKind.pdf;
+  if (mimeType == 'application/pdf' || name.toLowerCase().endsWith('.pdf')) {
+    return ItemKind.pdf;
+  }
   return ItemKind.file;
 }
 

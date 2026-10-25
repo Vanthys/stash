@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
+import 'package:flutter/widgets.dart'
+    show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../rust_api.dart';
@@ -40,7 +41,9 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
         await _session.handle.syncStart(directListenAddr: null);
         backgroundSyncOn = true;
       } on ApiError catch (e) {
-        AppLog.instance.warning('background sync failed to start: ${e.message}');
+        AppLog.instance.warning(
+          'background sync failed to start: ${e.message}',
+        );
       }
     }
     notifyListeners();
@@ -144,7 +147,9 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await _session.handle.syncStart(directListenAddr: null);
     } on ApiError catch (e) {
-      AppLog.instance.warning('background sync failed to restart: ${e.message}');
+      AppLog.instance.warning(
+        'background sync failed to restart: ${e.message}',
+      );
     }
   }
 

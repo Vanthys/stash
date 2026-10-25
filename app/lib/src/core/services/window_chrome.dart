@@ -2,7 +2,16 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum ResizeEdge { top, bottom, left, right, topLeft, topRight, bottomLeft, bottomRight }
+enum ResizeEdge {
+  top,
+  bottom,
+  left,
+  right,
+  topLeft,
+  topRight,
+  bottomLeft,
+  bottomRight,
+}
 
 enum WindowButton { minimize, maximize, close }
 
@@ -13,17 +22,23 @@ class WindowButtonLayout {
 
   const WindowButtonLayout({this.start = const [], this.end = const []});
 
-  static const windows = WindowButtonLayout(end: [WindowButton.minimize, WindowButton.maximize, WindowButton.close]);
+  static const windows = WindowButtonLayout(
+    end: [WindowButton.minimize, WindowButton.maximize, WindowButton.close],
+  );
 
   /// Parses GTK's `gtk-decoration-layout`, e.g. "icon:minimize,maximize,close".
   /// Entries other than the three buttons (icon, menu, appmenu, spacer) are dropped.
   factory WindowButtonLayout.parseGtk(String layout) {
     List<WindowButton> side(String names) => [
-      for (final name in names.split(',')) ?WindowButton.values.asNameMap()[name.trim()],
+      for (final name in names.split(','))
+        ?WindowButton.values.asNameMap()[name.trim()],
     ];
     final colon = layout.indexOf(':');
     if (colon < 0) return WindowButtonLayout(start: side(layout));
-    return WindowButtonLayout(start: side(layout.substring(0, colon)), end: side(layout.substring(colon + 1)));
+    return WindowButtonLayout(
+      start: side(layout.substring(0, colon)),
+      end: side(layout.substring(colon + 1)),
+    );
   }
 }
 
@@ -35,7 +50,9 @@ class WindowChrome extends ChangeNotifier {
 
   /// Platforms whose runner implements the channel.
   static bool get platformHasChrome =>
-      !kIsWeb && (defaultTargetPlatform == TargetPlatform.windows || defaultTargetPlatform == TargetPlatform.linux);
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.linux);
 
   /// The user setting. Off uses the system title bar.
   bool enabled = true;
@@ -63,7 +80,9 @@ class WindowChrome extends ChangeNotifier {
     try {
       final info = await _channel.invokeMapMethod<String, Object?>('getInfo');
       if (info != null) _applyInfo(info);
-      if (supported) await _channel.invokeMethod<void>('setCustomFrame', enabled);
+      if (supported) {
+        await _channel.invokeMethod<void>('setCustomFrame', enabled);
+      }
     } on MissingPluginException {
       supported = false;
     }
@@ -81,16 +100,19 @@ class WindowChrome extends ChangeNotifier {
 
   Future<void> startDrag() => _channel.invokeMethod<void>('startDrag');
 
-  Future<void> startResize(ResizeEdge edge) => _channel.invokeMethod<void>('startResize', edge.name);
+  Future<void> startResize(ResizeEdge edge) =>
+      _channel.invokeMethod<void>('startResize', edge.name);
 
   Future<void> minimize() => _channel.invokeMethod<void>('minimize');
 
-  Future<void> toggleMaximize() => _channel.invokeMethod<void>('toggleMaximize');
+  Future<void> toggleMaximize() =>
+      _channel.invokeMethod<void>('toggleMaximize');
 
   Future<void> close() => _channel.invokeMethod<void>('close');
 
   /// Opens the system window menu at the pointer.
-  Future<void> showWindowMenu() => _channel.invokeMethod<void>('showWindowMenu');
+  Future<void> showWindowMenu() =>
+      _channel.invokeMethod<void>('showWindowMenu');
 
   Future<void> _onNativeCall(MethodCall call) async {
     final args = (call.arguments as Map?)?.cast<String, Object?>() ?? const {};
@@ -110,11 +132,14 @@ class WindowChrome extends ChangeNotifier {
   void _applyInfo(Map<String, Object?> info) {
     supported = info['supported'] as bool? ?? false;
     resizeEdges = {
-      for (final name in (info['resizeEdges'] as List?)?.cast<String>() ?? const <String>[])
+      for (final name
+          in (info['resizeEdges'] as List?)?.cast<String>() ?? const <String>[])
         ?ResizeEdge.values.asNameMap()[name],
     };
     final layout = info['buttonLayout'] as String?;
-    buttonLayout = layout == null ? WindowButtonLayout.windows : WindowButtonLayout.parseGtk(layout);
+    buttonLayout = layout == null
+        ? WindowButtonLayout.windows
+        : WindowButtonLayout.parseGtk(layout);
     maximized = info['maximized'] as bool? ?? maximized;
     fullscreen = info['fullscreen'] as bool? ?? fullscreen;
   }

@@ -16,7 +16,8 @@ import 'pair_envelope.dart';
 import 'qr_scanner_page.dart';
 
 /// Platforms supported by `mobile_scanner`.
-bool get _cameraScanAvailable => !kIsWeb && (Platform.isAndroid || Platform.isIOS || Platform.isMacOS);
+bool get _cameraScanAvailable =>
+    !kIsWeb && (Platform.isAndroid || Platform.isIOS || Platform.isMacOS);
 
 class PairingPage extends StatefulWidget {
   /// Shown as the root screen while joining; the lifecycle drives navigation, not push/pop.
@@ -29,13 +30,17 @@ class PairingPage extends StatefulWidget {
 }
 
 class _PairingPageState extends State<PairingPage> {
-  Future<void> _cancelJoin(BuildContext context) => context.read<StashService>().cancelJoinAttempt();
+  Future<void> _cancelJoin(BuildContext context) =>
+      context.read<StashService>().cancelJoinAttempt();
 
   @override
   Widget build(BuildContext context) {
     // Joining replaces the group, so a set-up device can only invite.
     if (!widget.joiningFresh) {
-      return Scaffold(appBar: StashAppBar(title: const Text('Invite a device')), body: const _InviteTab());
+      return Scaffold(
+        appBar: StashAppBar(title: const Text('Invite a device')),
+        body: const _InviteTab(),
+      );
     }
     return PopScope(
       canPop: false,
@@ -66,8 +71,12 @@ Future<String> suggestedDeviceName() async {
     String? name;
     if (Platform.isAndroid) {
       final a = await info.androidInfo;
-      final maker = a.manufacturer.isEmpty ? '' : a.manufacturer[0].toUpperCase() + a.manufacturer.substring(1);
-      name = a.model.toLowerCase().startsWith(maker.toLowerCase()) ? a.model : '$maker ${a.model}';
+      final maker = a.manufacturer.isEmpty
+          ? ''
+          : a.manufacturer[0].toUpperCase() + a.manufacturer.substring(1);
+      name = a.model.toLowerCase().startsWith(maker.toLowerCase())
+          ? a.model
+          : '$maker ${a.model}';
     } else if (Platform.isIOS) {
       name = (await info.iosInfo).name;
     } else if (Platform.isMacOS) {
@@ -104,7 +113,9 @@ class _PairingCode extends StatelessWidget {
           onPressed: () async {
             await Clipboard.setData(ClipboardData(text: code));
             if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Copied to clipboard')));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Copied to clipboard')),
+              );
             }
           },
           icon: const Icon(Icons.copy, size: 16),
@@ -134,7 +145,11 @@ class _Notice extends StatelessWidget {
       child: Text(
         text,
         textAlign: TextAlign.center,
-        style: TextStyle(color: isError ? scheme.onErrorContainer : scheme.onSecondaryContainer),
+        style: TextStyle(
+          color: isError
+              ? scheme.onErrorContainer
+              : scheme.onSecondaryContainer,
+        ),
       ),
     );
   }
@@ -182,7 +197,8 @@ class _PasteFieldState extends State<_PasteField> {
   }
 
   Future<void> _scan() async {
-    final text = await Navigator.of(context).push<String>(MaterialPageRoute(builder: (_) => const QrScannerPage()));
+    final text = await Navigator.of(context)
+        .push<String>(MaterialPageRoute(builder: (_) => const QrScannerPage()));
     if (text != null) await _submitText(text);
   }
 
@@ -193,14 +209,19 @@ class _PasteFieldState extends State<_PasteField> {
         controller: _controller,
         minLines: 3,
         maxLines: 6,
-        decoration: InputDecoration(labelText: widget.label, border: const OutlineInputBorder()),
+        decoration: InputDecoration(
+          labelText: widget.label,
+          border: const OutlineInputBorder(),
+        ),
       ),
       const SizedBox(height: 8),
       SizedBox(
         width: double.infinity,
         child: FilledButton(
           onPressed: _busy ? null : () => _submitText(_controller.text),
-          child: _busy ? const CircularProgressIndicator() : const Text('Submit'),
+          child: _busy
+              ? const CircularProgressIndicator()
+              : const Text('Submit'),
         ),
       ),
     ],
@@ -212,11 +233,17 @@ class _PasteFieldState extends State<_PasteField> {
         ? const SizedBox.shrink()
         : Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            child: Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
           );
 
     if (!_cameraScanAvailable) {
-      return Column(mainAxisSize: MainAxisSize.min, children: [_manualField, error]);
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [_manualField, error],
+      );
     }
 
     return Column(
@@ -233,7 +260,11 @@ class _PasteFieldState extends State<_PasteField> {
         const SizedBox(height: 4),
         TextButton(
           onPressed: () => setState(() => _manualExpanded = !_manualExpanded),
-          child: Text(_manualExpanded ? 'Hide manual entry' : 'Enter ${widget.label.toLowerCase()} manually instead'),
+          child: Text(
+            _manualExpanded
+                ? 'Hide manual entry'
+                : 'Enter ${widget.label.toLowerCase()} manually instead',
+          ),
         ),
         if (_manualExpanded) ...[const SizedBox(height: 4), _manualField],
         error,
@@ -277,7 +308,9 @@ class _InviteTabState extends State<_InviteTab> {
   /// No longer pending means the new device announced itself.
   void _checkJoined() {
     final deviceId = _deviceId;
-    if (deviceId == null || _finished || _devices.isPendingMember(deviceId)) return;
+    if (deviceId == null || _finished || _devices.isPendingMember(deviceId)) {
+      return;
+    }
     _finished = true;
     final name = _name.text.trim().isEmpty ? 'New device' : _name.text.trim();
     final messenger = ScaffoldMessenger.of(context);
@@ -321,24 +354,35 @@ class _InviteTabState extends State<_InviteTab> {
   Widget build(BuildContext context) {
     final service = context.read<StashService>();
     final result = _result;
-    final needsCode = _relayMismatch != null || (result != null && !result.relayDelivered);
+    final needsCode =
+        _relayMismatch != null || (result != null && !result.relayDelivered);
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
-          _PasteField(label: 'Code from the new device', onSubmit: (envelope) => _accept(service, envelope)),
+          _PasteField(
+            label: 'Code from the new device',
+            onSubmit: (envelope) => _accept(service, envelope),
+          ),
           if (result != null && _responseCode != null) ...[
             const SizedBox(height: 24),
             TextField(
               controller: _name,
-              decoration: const InputDecoration(labelText: 'Device name', border: OutlineInputBorder()),
-              onChanged: (value) => service.devices.setNickname(_deviceId!, value),
+              decoration: const InputDecoration(
+                labelText: 'Device name',
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (value) =>
+                  service.devices.setNickname(_deviceId!, value),
             ),
             const SizedBox(height: 16),
             if (_relayMismatch != null)
               _Notice(_relayMismatch!, isError: true)
             else if (!result.relayDelivered)
-              _Notice('Couldn\'t send automatically: ${result.relayError ?? 'unknown error'}', isError: true)
+              _Notice(
+                'Couldn\'t send automatically: ${result.relayError ?? 'unknown error'}',
+                isError: true,
+              )
             else
               const _Notice('Sent. The new device will finish on its own.'),
             const SizedBox(height: 8),
@@ -413,7 +457,9 @@ class _JoinTabState extends State<_JoinTab> {
         ).encode();
         _hasRelay = relayUrl != null;
       });
-      if (_hasRelay!) _pollTimer = Timer.periodic(_pollInterval, (_) => _poll());
+      if (_hasRelay!) {
+        _pollTimer = Timer.periodic(_pollInterval, (_) => _poll());
+      }
     } catch (e) {
       if (mounted) setState(() => _loadError = describeError(e));
     }
@@ -438,7 +484,9 @@ class _JoinTabState extends State<_JoinTab> {
       bytes = await service.pairingPollResponse();
       if (mounted && _pollError != null) setState(() => _pollError = null);
     } catch (e) {
-      if (mounted && service.hasHandle) setState(() => _pollError = describeError(e));
+      if (mounted && service.hasHandle) {
+        setState(() => _pollError = describeError(e));
+      }
       return;
     }
     if (bytes == null || !mounted || !service.hasHandle) return;
@@ -450,7 +498,8 @@ class _JoinTabState extends State<_JoinTab> {
       // Polling stays stopped so it doesn't retry the same bad bytes.
       if (mounted) {
         setState(() {
-          _applyError = "Received a response but couldn't apply it: ${describeError(e)}";
+          _applyError =
+              "Received a response but couldn't apply it: ${describeError(e)}";
           _showManualResponse = true;
         });
       }
@@ -471,29 +520,44 @@ class _JoinTabState extends State<_JoinTab> {
     if (_loadError != null) {
       return Padding(
         padding: const EdgeInsets.all(24),
-        child: _Notice("Couldn't prepare a pairing request: $_loadError", isError: true),
+        child: _Notice(
+          "Couldn't prepare a pairing request: $_loadError",
+          isError: true,
+        ),
       );
     }
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
-          if (_requestCode == null) const CircularProgressIndicator() else _PairingCode(code: _requestCode!),
+          if (_requestCode == null)
+            const CircularProgressIndicator()
+          else
+            _PairingCode(code: _requestCode!),
           const SizedBox(height: 16),
           if (_hasRelay == true) ...[
             const Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
                 SizedBox(width: 12),
-                Flexible(child: Text('Waiting for another device to scan this...')),
+                Flexible(
+                  child: Text('Waiting for another device to scan this...'),
+                ),
               ],
             ),
             if (_pollError != null) ...[
               const SizedBox(height: 12),
               _Notice("Can't reach the relay: $_pollError", isError: true),
             ],
-            if (_applyError != null) ...[const SizedBox(height: 12), _Notice(_applyError!, isError: true)],
+            if (_applyError != null) ...[
+              const SizedBox(height: 12),
+              _Notice(_applyError!, isError: true),
+            ],
             ExpansionTile(
               title: const Text('Other ways to join'),
               shape: const Border(),
@@ -502,7 +566,10 @@ class _JoinTabState extends State<_JoinTab> {
               children: [_joinPasteField(service)],
             ),
           ] else if (_hasRelay == false) ...[
-            const Text('Then scan the code the other device shows.', textAlign: TextAlign.center),
+            const Text(
+              'Then scan the code the other device shows.',
+              textAlign: TextAlign.center,
+            ),
             const SizedBox(height: 12),
             _joinPasteField(service),
           ],

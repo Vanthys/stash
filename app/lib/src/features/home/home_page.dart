@@ -40,7 +40,8 @@ class _HomePageState extends State<HomePage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final notice = context.read<StashService>().takeNotice();
       if (notice != null && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(notice)));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(notice)));
       }
     });
   }
@@ -70,7 +71,9 @@ class _HomePageState extends State<HomePage> {
     final items = context.watch<ItemsModel>();
     // Single values, so a sync poll doesn't rebuild the grid.
     final hasRelay = context.select<StashService, bool>((s) => s.hasRelay);
-    final removed = context.select<StashService, bool>((s) => s.removedFromGroup);
+    final removed = context.select<StashService, bool>(
+      (s) => s.removedFromGroup,
+    );
     final syncError = context.select<SyncModel, String?>((s) => s.syncError);
     final syncing = context.select<SyncModel, bool>((s) => s.syncing);
     final hasItems = items.items.isNotEmpty;
@@ -81,13 +84,17 @@ class _HomePageState extends State<HomePage> {
       },
       child: CallbackShortcuts(
         bindings: {
-          const SingleActivator(LogicalKeyboardKey.keyF, control: true): _openSearch,
-          const SingleActivator(LogicalKeyboardKey.keyF, meta: true): _openSearch,
+          const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+              _openSearch,
+          const SingleActivator(LogicalKeyboardKey.keyF, meta: true):
+              _openSearch,
         },
         child: Focus(
           autofocus: true,
           child: Scaffold(
-            appBar: _searching ? _searchAppBar() : _defaultAppBar(context, syncing, hasItems),
+            appBar: _searching
+                ? _searchAppBar()
+                : _defaultAppBar(context, syncing, hasItems),
             body: Column(
               children: [
                 if (removed)
@@ -105,9 +112,11 @@ class _HomePageState extends State<HomePage> {
                     icon: Icons.cloud_off_outlined,
                     text: 'No relay configured — items stay on this device and nothing syncs.',
                     actionLabel: 'Set up relay',
-                    onAction: () =>
-                        Navigator.of(context)
-                            .push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
+                    onAction: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const SettingsPage(focusRelay: true),
+                      ),
+                    ),
                   )
                 else if (syncError != null)
                   _StatusBanner(
@@ -115,9 +124,11 @@ class _HomePageState extends State<HomePage> {
                     text: 'Background sync is failing: $syncError',
                     actionLabel: 'Relay settings',
                     isError: true,
-                    onAction: () =>
-                        Navigator.of(context)
-                            .push(MaterialPageRoute(builder: (_) => const SettingsPage(focusRelay: true))),
+                    onAction: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const SettingsPage(focusRelay: true),
+                      ),
+                    ),
                   ),
                 Expanded(
                   child: RefreshIndicator(
@@ -145,25 +156,38 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  StashAppBar _defaultAppBar(BuildContext context, bool syncing, bool hasItems) {
+  StashAppBar _defaultAppBar(
+    BuildContext context,
+    bool syncing,
+    bool hasItems,
+  ) {
     return StashAppBar(
       title: const Text('Stash'),
       actions: [
         if (hasItems) ...[
-          IconButton(tooltip: 'Search', icon: const Icon(Icons.search), onPressed: _openSearch),
+          IconButton(
+            tooltip: 'Search',
+            icon: const Icon(Icons.search),
+            onPressed: _openSearch,
+          ),
           const ViewMenu(),
         ],
         IconButton(
           tooltip: 'Sync now',
           icon: syncing
-              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
               : const Icon(Icons.sync),
           onPressed: syncing ? null : () => _syncNow(context),
         ),
         IconButton(
           tooltip: 'Settings',
           icon: const Icon(Icons.settings_outlined),
-          onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsPage())),
+          onPressed: () => Navigator.of(context)
+              .push(MaterialPageRoute(builder: (_) => const SettingsPage())),
         ),
       ],
     );
@@ -172,7 +196,11 @@ class _HomePageState extends State<HomePage> {
   StashAppBar _searchAppBar() {
     final service = context.read<ItemsModel>();
     return StashAppBar(
-      leading: IconButton(tooltip: 'Close search', icon: const Icon(Icons.arrow_back), onPressed: _closeSearch),
+      leading: IconButton(
+        tooltip: 'Close search',
+        icon: const Icon(Icons.arrow_back),
+        onPressed: _closeSearch,
+      ),
       title: SearchField(focusNode: _searchFocus, onClose: _closeSearch),
       dragByTitle: false,
       actions: [
@@ -197,10 +225,18 @@ class _HomePageState extends State<HomePage> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Reset this device?'),
-        content: const Text('Deletes all local data. Items stay on the devices still in the stash.'),
+        content: const Text(
+          'Deletes all local data. Items stay on the devices still in the stash.',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Reset')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Reset'),
+          ),
         ],
       ),
     );
@@ -213,7 +249,8 @@ class _HomePageState extends State<HomePage> {
       await service.syncNow();
     } on ApiError catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Sync failed: ${e.message}')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Sync failed: ${e.message}')));
       }
     }
   }
@@ -237,8 +274,12 @@ class _StatusBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final background = isError ? scheme.errorContainer : scheme.secondaryContainer;
-    final foreground = isError ? scheme.onErrorContainer : scheme.onSecondaryContainer;
+    final background = isError
+        ? scheme.errorContainer
+        : scheme.secondaryContainer;
+    final foreground = isError
+        ? scheme.onErrorContainer
+        : scheme.onSecondaryContainer;
     return Material(
       color: background,
       child: Padding(
@@ -274,7 +315,8 @@ class _HomeDropTarget extends StatefulWidget {
 class _HomeDropTargetState extends State<_HomeDropTarget> {
   bool _dragging = false;
 
-  bool get _supportsDrop => !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+  bool get _supportsDrop =>
+      !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
   /// Everything dropped at once becomes one item.
   Future<void> _handleDrop(DropDoneDetails details) async {
@@ -294,7 +336,9 @@ class _HomeDropTargetState extends State<_HomeDropTarget> {
       );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to add the dropped files: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to add the dropped files: $e')),
+        );
       }
     }
   }
@@ -316,20 +360,30 @@ class _HomeDropTargetState extends State<_HomeDropTarget> {
             Positioned.fill(
               child: IgnorePointer(
                 child: ColoredBox(
-                  color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.08),
+                  color: Theme.of(context).colorScheme.primary
+                      .withValues(alpha: 0.08),
                   child: Center(
                     child: DecoratedBox(
                       decoration: BoxDecoration(
                         color: Theme.of(context).colorScheme.surface,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: Theme.of(context).colorScheme.primary, width: 2),
+                        border: Border.all(
+                          color: Theme.of(context).colorScheme.primary,
+                          width: 2,
+                        ),
                       ),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 24,
+                          vertical: 16,
+                        ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.upload_file, color: Theme.of(context).colorScheme.primary),
+                            Icon(
+                              Icons.upload_file,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
                             const SizedBox(width: 12),
                             const Text('Drop to add to stash'),
                           ],
@@ -418,13 +472,19 @@ class _ItemGridState extends State<_ItemGrid> {
   // Keyed by id: cards hold thumbnail state that must not move to another item on reorder.
   Widget _cell(Object entry, int span, GridMetrics metrics) => switch (entry) {
     final ItemView item => _plainItem(item),
-    final PendingItem pending => _PendingItemCard(key: ObjectKey(pending), label: pending.label),
+    final PendingItem pending => _PendingItemCard(
+      key: ObjectKey(pending),
+      label: pending.label,
+    ),
     CollapsedGroup<ItemView>(:final members) => ItemDropTarget(
       key: ValueKey('group:${idKey(members.first.groupId!)}'),
       target: members.first,
       child: FadeIn(
         enabled: _justCollapsed.contains(idKey(members.first.groupId!)),
-        child: GroupCard(members: members, onExpand: () => _toggle(members.first.groupId!)),
+        child: GroupCard(
+          members: members,
+          onExpand: () => _toggle(members.first.groupId!),
+        ),
       ),
     ),
     ExpandedGroup<ItemView>(:final members) => GroupPanelDropTarget(
@@ -448,12 +508,18 @@ class _ItemGridState extends State<_ItemGrid> {
   Widget build(BuildContext context) {
     if (widget.stashEmpty) {
       return const _EmptyState(
-        child: Text('Nothing here yet. Tap + to add a note, link, or files.', textAlign: TextAlign.center),
+        child: Text(
+          'Nothing here yet. Tap + to add a note, link, or files.',
+          textAlign: TextAlign.center,
+        ),
       );
     }
     final model = context.watch<ItemsModel>();
     final sections = arrangeSections(
-      [for (final group in widget.groups) (group.key, group.label, group.items)],
+      [
+        for (final group in widget.groups)
+          (group.key, group.label, group.items),
+      ],
       groupOf: (item) => switch (model.groupOf(item)) {
         final groupId? => idKey(groupId),
         null => null,
@@ -470,7 +536,10 @@ class _ItemGridState extends State<_ItemGrid> {
           children: [
             const Text('No matching items.', textAlign: TextAlign.center),
             const SizedBox(height: 8),
-            TextButton(onPressed: () => service.setQuery(service.query.cleared()), child: const Text('Clear filters')),
+            TextButton(
+              onPressed: () => service.setQuery(service.query.cleared()),
+              child: const Text('Clear filters'),
+            ),
           ],
         ),
       );
@@ -486,7 +555,10 @@ class _ItemGridState extends State<_ItemGrid> {
               key: ValueKey('header:${group.key}'),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                child: Text('${group.label} · ${group.itemCount}', style: headerStyle),
+                child: Text(
+                  '${group.label} · ${group.itemCount}',
+                  style: headerStyle,
+                ),
               ),
             ),
           SliverPadding(
@@ -506,7 +578,8 @@ class _ItemGridState extends State<_ItemGrid> {
                 );
                 return SliverList.separated(
                   itemCount: rows.length,
-                  separatorBuilder: (context, _) => const SizedBox(height: GridMetrics.gap),
+                  separatorBuilder: (context, _) =>
+                      const SizedBox(height: GridMetrics.gap),
                   itemBuilder: (context, index) => GridRowView(
                     cells: rows[index],
                     metrics: metrics,
@@ -527,7 +600,11 @@ class _ItemGridState extends State<_ItemGrid> {
 /// Puts each pending item where its item will land, following the grouping
 /// and sort done in core/search/src/index.rs. Hidden during a text search,
 /// since its match can't be predicted.
-List<GridSection> _placePending(List<GridSection> grid, List<PendingItem> pending, ItemQuery query) {
+List<GridSection> _placePending(
+  List<GridSection> grid,
+  List<PendingItem> pending,
+  ItemQuery query,
+) {
   if (query.text.trim().isNotEmpty) return grid;
   final oldestFirst = query.sort == SortOrder.createdAsc;
   // Oldest first, so the newest one ends up at the far end.
@@ -544,7 +621,9 @@ List<GridSection> _placePending(List<GridSection> grid, List<PendingItem> pendin
       // Kind groups have a fixed order. Today comes first, or last when oldest first.
       final index = switch (query.groupBy) {
         GroupBy.kind => grid.indexWhere(
-          (g) => ItemKind.values.indexWhere((k) => 'kind:${k.name}' == g.key) > item.kind.index,
+          (g) =>
+              ItemKind.values.indexWhere((k) => 'kind:${k.name}' == g.key) >
+              item.kind.index,
         ),
         _ => oldestFirst ? -1 : 0,
       };
@@ -572,9 +651,17 @@ class _PendingItemCard extends StatelessWidget {
             const Icon(Icons.attach_file, size: 28),
             const SizedBox(height: 8),
             Expanded(
-              child: Text(label, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+              child: Text(
+                label,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13),
+              ),
             ),
-            ClipRRect(borderRadius: BorderRadius.circular(2), child: const LinearProgressIndicator(minHeight: 3)),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: const LinearProgressIndicator(minHeight: 3),
+            ),
             const SizedBox(height: 4),
             Text('Preparing…', style: Theme.of(context).textTheme.bodySmall),
           ],

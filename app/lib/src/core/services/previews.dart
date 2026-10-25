@@ -12,7 +12,11 @@ const _maxSide = 100;
 /// A ThumbHash for an image or video file, stored with the attachment so
 /// peers can show a blurred preview before the file arrives. Null for other
 /// files or when decoding fails. Videos need a `path`.
-Future<Uint8List?> computePreview({required String mimeType, required Uint8List bytes, String? path}) async {
+Future<Uint8List?> computePreview({
+  required String mimeType,
+  required Uint8List bytes,
+  String? path,
+}) async {
   try {
     if (mimeType.startsWith('image/')) return await _hashEncoded(bytes);
     if (mimeType.startsWith('video/') && path != null && !kIsWeb) {
@@ -42,8 +46,14 @@ Future<Uint8List> _hashEncoded(Uint8List bytes) async {
   final frame = await codec.getNextFrame();
   try {
     final image = frame.image;
-    final rgba = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
-    return await thumbhashEncode(rgba: rgba!.buffer.asUint8List(), width: image.width, height: image.height);
+    final rgba = await image.toByteData(
+      format: ui.ImageByteFormat.rawStraightRgba,
+    );
+    return await thumbhashEncode(
+      rgba: rgba!.buffer.asUint8List(),
+      width: image.width,
+      height: image.height,
+    );
   } finally {
     frame.image.dispose();
     codec.dispose();
@@ -55,5 +65,7 @@ Future<Uint8List> _hashEncoded(Uint8List bytes) async {
 final Map<String, Future<Uint8List>> _rendered = {};
 
 /// The ThumbHash as an image for `Image.memory`. Cached, since cards rebuild often.
-Future<Uint8List> renderPreview(Uint8List hash) =>
-    _rendered.putIfAbsent(String.fromCharCodes(hash), () => thumbhashToImage(hash: hash));
+Future<Uint8List> renderPreview(Uint8List hash) => _rendered.putIfAbsent(
+  String.fromCharCodes(hash),
+  () => thumbhashToImage(hash: hash),
+);
