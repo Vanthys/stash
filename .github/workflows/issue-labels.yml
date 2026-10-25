@@ -1,0 +1,46 @@
+# Tracks issues through dev: a PR merged into dev labels the issues it closes
+# "on dev"; merging dev into main closes every "on dev" issue. GitHub's own
+# closing keywords only act on main, and only on the first issue of a list.
+name: Issue labels
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [dev, main]
+
+permissions:
+  issues: write
+
+jobs:
+  on-dev:
+    if: github.event.pull_request.merged && github.base_ref == 'dev'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Label closed issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          # "Closes #6, #42" counts for both issues.
+          issues=$(printf '%s' "$BODY" \
+            | grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]+#[0-9]+([[:space:]]*,[[:space:]]*#[0-9]+)*' \
+            | grep -oE '[0-9]+' | sort -u || true)
+          for issue in $issues; do
+            gh issue edit "$issue" --add-label "on dev"
+          done
+
+  released:
+    if: github.event.pull_request.merged && github.base_ref == 'main' && github.head_ref == 'dev'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close issues on dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          for issue in $(gh issue list --label "on dev" --state open --limit 200 --json number --jq '.[].number'); do
+            gh issue close "$issue" --comment "In main with #$PR."
+            gh issue edit "$issue" --remove-label "on dev"
+          done
