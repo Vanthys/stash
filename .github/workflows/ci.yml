@@ -1,9 +1,9 @@
-# Advisory checks for PRs into main. Nothing is required to merge.
+# Advisory checks for PRs into dev and main. Nothing is required to merge.
 name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [dev, main]
   workflow_dispatch:
 
 concurrency:
