@@ -121,11 +121,16 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: StashAppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        title: Row(
           children: [
-            Text(_attachment.name, overflow: TextOverflow.ellipsis),
-            Text(formatBytes(_attachment.sizeBytes.toInt()), style: Theme.of(context).textTheme.bodySmall),
+            Flexible(child: Text(_attachment.name, overflow: TextOverflow.ellipsis)),
+            const SizedBox(width: 8),
+            Text(
+              formatBytes(_attachment.sizeBytes.toInt()),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
           ],
         ),
         actions: [
