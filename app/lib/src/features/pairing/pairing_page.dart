@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../rust_api.dart' show PairAcceptResult;
 import '../../core/utils/describe_error.dart';
@@ -34,7 +35,7 @@ class _PairingPageState extends State<PairingPage> {
   Widget build(BuildContext context) {
     // Joining replaces the group, so a set-up device can only invite.
     if (!widget.joiningFresh) {
-      return Scaffold(appBar: AppBar(title: const Text('Invite a device')), body: const _InviteTab());
+      return Scaffold(appBar: StashAppBar(title: const Text('Invite a device')), body: const _InviteTab());
     }
     return PopScope(
       canPop: false,
@@ -42,7 +43,7 @@ class _PairingPageState extends State<PairingPage> {
         if (!didPop) _cancelJoin(context);
       },
       child: Scaffold(
-        appBar: AppBar(
+        appBar: StashAppBar(
           title: const Text('Join a stash'),
           leading: IconButton(
             icon: const Icon(Icons.arrow_back),

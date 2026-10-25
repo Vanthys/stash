@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:mime/mime.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/widgets/title_bar.dart';
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/item_ids.dart';
@@ -144,8 +145,8 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  AppBar _defaultAppBar(BuildContext context, bool syncing, bool hasItems) {
-    return AppBar(
+  StashAppBar _defaultAppBar(BuildContext context, bool syncing, bool hasItems) {
+    return StashAppBar(
       title: const Text('Stash'),
       actions: [
         if (hasItems) ...[
@@ -168,11 +169,12 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  AppBar _searchAppBar() {
+  StashAppBar _searchAppBar() {
     final service = context.read<ItemsModel>();
-    return AppBar(
+    return StashAppBar(
       leading: IconButton(tooltip: 'Close search', icon: const Icon(Icons.arrow_back), onPressed: _closeSearch),
       title: SearchField(focusNode: _searchFocus, onClose: _closeSearch),
+      dragByTitle: false,
       actions: [
         if (service.query.text.isNotEmpty)
           IconButton(

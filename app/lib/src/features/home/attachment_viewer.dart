@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/format_bytes.dart';
@@ -119,7 +120,7 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
+      appBar: StashAppBar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

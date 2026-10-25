@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/widgets/title_bar.dart';
 import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
@@ -119,7 +120,7 @@ class _RelayPageState extends State<RelayPage> {
     final scheme = Theme.of(context).colorScheme;
     final url = _url;
     return Scaffold(
-      appBar: AppBar(
+      appBar: StashAppBar(
         title: const Text('Relay'),
         actions: [
           if (_loaded)
@@ -281,7 +282,7 @@ class _RelayEditPageState extends State<RelayEditPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
+      appBar: StashAppBar(
         title: const Text('Edit relay'),
         actions: [
           TextButton(

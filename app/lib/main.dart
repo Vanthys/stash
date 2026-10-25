@@ -12,8 +12,10 @@ import 'src/core/services/share_intent_service.dart';
 import 'src/core/services/stash_providers.dart';
 import 'src/core/services/stash_service.dart';
 import 'src/core/services/theme_settings.dart';
+import 'src/core/services/window_chrome.dart';
 import 'src/core/theme.dart';
 import 'src/core/utils/looks_like_url.dart';
+import 'src/core/widgets/title_bar.dart';
 import 'src/features/home/home_page.dart';
 import 'src/features/onboarding/onboarding_page.dart';
 import 'src/features/pairing/pairing_page.dart';
@@ -23,11 +25,15 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   AppLog.install();
   await RustLib.init();
-  runApp(const StashApp());
+  final windowChrome = WindowChrome();
+  await windowChrome.load();
+  runApp(StashApp(windowChrome: windowChrome));
 }
 
 class StashApp extends StatelessWidget {
-  const StashApp({super.key});
+  final WindowChrome windowChrome;
+
+  const StashApp({super.key, required this.windowChrome});
 
   @override
   Widget build(BuildContext context) {
@@ -36,6 +42,7 @@ class StashApp extends StatelessWidget {
         ...stashProviders(() => StashService()..bootstrap()),
         ChangeNotifierProvider(create: (_) => ThemeSettings()..load()),
         ChangeNotifierProvider(create: (_) => LinkPreviewService()..load()),
+        ChangeNotifierProvider.value(value: windowChrome),
       ],
       child: Builder(
         builder: (context) {
@@ -46,6 +53,7 @@ class StashApp extends StatelessWidget {
               final system = themeSettings.useSystemColors;
               return MaterialApp(
                 title: 'Stash',
+                debugShowCheckedModeBanner: false,
                 theme: stashTheme(
                   Brightness.light,
                   themeSettings.accent.seed,
@@ -58,6 +66,7 @@ class StashApp extends StatelessWidget {
                   systemScheme: system ? darkDynamic : null,
                 ),
                 themeMode: themeSettings.effectiveThemeMode,
+                builder: (context, child) => WindowFrame(child: child!),
                 home: const _Root(),
               );
             },
@@ -113,7 +122,10 @@ class _RootState extends State<_Root> {
             if (pending != null && pending.isNotEmpty) {
               return _PendingShareScreen(files: pending);
             }
-            return const Scaffold(body: Center(child: CircularProgressIndicator()));
+            return Scaffold(
+              appBar: StashAppBar.windowOnly(context),
+              body: const Center(child: CircularProgressIndicator()),
+            );
           },
         );
       case StashLifecycle.needsOnboarding:
@@ -135,6 +147,7 @@ class _PendingShareScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      appBar: StashAppBar.windowOnly(context),
       body: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../rust_api.dart';
@@ -19,7 +20,7 @@ class DevicesPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final service = context.watch<DevicesModel>();
     return Scaffold(
-      appBar: embedded ? null : AppBar(title: const Text('Devices')),
+      appBar: embedded ? null : StashAppBar(title: const Text('Devices')),
       backgroundColor: embedded ? Colors.transparent : null,
       body: ListView(
         children: [

@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/looks_like_url.dart';
+import '../../core/widgets/title_bar.dart';
 
 class OnboardingPage extends StatefulWidget {
   const OnboardingPage({super.key});
@@ -57,6 +58,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
     final relayPassphrase = normalizeRelayPassphrase(_relayPassphraseController.text);
 
     return Scaffold(
+      appBar: StashAppBar.windowOnly(context),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 420),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/widgets/title_bar.dart';
 import '../../core/services/app_log.dart';
 import '../../core/services/link_preview.dart';
 import '../../core/services/relay_health.dart';
@@ -190,12 +191,12 @@ class _SettingsPageState extends State<SettingsPage> {
         ];
         if (!wide) {
           return Scaffold(
-            appBar: AppBar(title: const Text('Settings')),
+            appBar: StashAppBar(title: const Text('Settings')),
             body: ListView(padding: const EdgeInsets.symmetric(vertical: 8), children: list),
           );
         }
         return Scaffold(
-          appBar: AppBar(title: const Text('Settings')),
+          appBar: StashAppBar(title: const Text('Settings')),
           body: Row(
             children: [
               SizedBox(
@@ -230,7 +231,7 @@ class _SubPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(title)),
+      appBar: StashAppBar(title: Text(title)),
       body: SingleChildScrollView(child: child),
     );
   }

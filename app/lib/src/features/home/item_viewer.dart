@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
@@ -159,7 +160,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
         },
       },
       child: Scaffold(
-        appBar: AppBar(
+        appBar: StashAppBar(
           leading: IconButton(tooltip: 'Cancel', icon: const Icon(Icons.close), onPressed: _saving ? null : _cancelEditing),
           title: Text(item.attachments.isEmpty ? 'Edit note' : 'Edit text'),
           actions: [
@@ -200,7 +201,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   Widget _viewerScaffold(BuildContext context, ItemsModel service, ItemView item, bool removed) {
     final totalBytes = item.attachments.fold(BigInt.zero, (sum, a) => sum + a.sizeBytes);
     return Scaffold(
-      appBar: AppBar(
+      appBar: StashAppBar(
         title: Text(_title(item), overflow: TextOverflow.ellipsis),
         actions: [
           if (!removed)
