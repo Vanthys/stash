@@ -9,6 +9,7 @@ import 'package:pdfrx/pdfrx.dart';
 
 import '../../rust_api.dart';
 import '../utils/byte_lru.dart';
+import '../utils/safe_file_name.dart';
 import '../utils/task_queue.dart';
 
 /// Whether this attachment gets a thumbnail at all.
@@ -243,9 +244,8 @@ class AttachmentStore {
   /// file already holds them.
   Future<String?> tempFilePath(String itemId, AttachmentView attachment) async {
     final dir = await getTemporaryDirectory();
-    final name = attachment.name.isNotEmpty ? attachment.name : 'attachment';
     final file = File(
-      '${dir.path}/$_tempFilePrefix${attachment.blobId.replaceAll('/', '_')}_$name',
+      '${dir.path}/$_tempFilePrefix${safeFileName(attachment.blobId)}_${safeFileName(attachment.name)}',
     );
     // Held before writing, so a concurrent release can't delete it mid-write.
     _tempFileHolders.update(file.path, (n) => n + 1, ifAbsent: () => 1);
