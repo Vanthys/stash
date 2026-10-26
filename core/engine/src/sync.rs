@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use stash_schema::version::{self, Received, VersionError};
-use stash_schema::{DeviceId, LogEntry, MailboxToken, WireEnvelope};
+use stash_schema::{ControlEnvelope, DeviceId, LogEntry, MailboxToken, WireEnvelope};
 use stash_transport::{DirectConnection, DirectError, MailboxClient, TransportError};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -129,6 +129,15 @@ pub async fn push_sealed(client: &MailboxClient, sealed: Vec<(MailboxToken, Wire
     Ok(())
 }
 
+/// Pushes control envelopes, see `push_sealed`.
+pub async fn push_control(client: &MailboxClient, sealed: Vec<ControlEnvelope>) -> Result<(), SyncError> {
+    for envelope in sealed {
+        let bytes = version::encode(&envelope);
+        client.push(&envelope.control_token, bytes).await?;
+    }
+    Ok(())
+}
+
 /// Sends via `broadcast` and also leaves a copy on each member's control
 /// token, so members offline for the rotation still find it later.
 pub async fn broadcast_epoch_rotate(
@@ -138,33 +147,25 @@ pub async fn broadcast_epoch_rotate(
 ) -> Result<(), SyncError> {
     let entry = LogEntry::EpochRotate(rotate.clone());
     broadcast(engine, client, &entry).await?;
-
-    for envelope in engine.seal_for_control_all_members(&entry)? {
-        let bytes = version::encode(&envelope);
-        client.push(&envelope.control_token, bytes).await?;
-    }
-    Ok(())
+    push_control(client, engine.seal_for_control_all_members(&entry)?).await
 }
 
 /// Tells a removed device about its removal, on its control token: the
 /// regular broadcasts skip it, since it's no longer a member. Applying the
-/// leave persists the removal on that device.
-pub async fn notify_removed(
+/// leave persists the removal on that device. Push it with `push_control`.
+pub fn seal_removal_notice(
     engine: &Engine,
-    client: &MailboxClient,
     removed: DeviceId,
     leave: &stash_schema::MembershipOp,
     rotate: &stash_schema::EpochRotate,
-) -> Result<(), SyncError> {
-    for entry in [
+) -> Result<Vec<ControlEnvelope>, EngineError> {
+    [
         LogEntry::Membership(leave.clone()),
         LogEntry::EpochRotate(rotate.clone()),
-    ] {
-        let envelope = engine.seal_for_control(removed, &entry)?;
-        let bytes = version::encode(&envelope);
-        client.push(&envelope.control_token, bytes).await?;
-    }
-    Ok(())
+    ]
+    .iter()
+    .map(|entry| engine.seal_for_control(removed, entry))
+    .collect()
 }
 
 /// Recovery path for a stale or epoch-less device. Needs no current epoch.

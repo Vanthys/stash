@@ -20,7 +20,7 @@ use stash_transport::{DirectError, MailboxClient, TransportError};
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 
 use stash_engine::background::BackgroundSync;
-use stash_engine::sync::SyncError;
+use stash_engine::sync::{self, SyncError};
 use stash_engine::{AttachmentError, EditError, Engine, EngineError, OpenError};
 
 pub use pairing::PairAccepted;
@@ -34,6 +34,9 @@ pub use stash_search::{
     GroupBy, GroupKey, ItemKind, Query, SortOrder, classify_attachment, classify_file, shared_kind,
 };
 pub use stash_storage::StorageKey;
+
+/// One envelope per member, sealed under the engine lock for `Session::push`.
+type Sealed = Vec<(stash_schema::MailboxToken, stash_schema::WireEnvelope)>;
 
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -293,10 +296,8 @@ impl Session {
         *self.connection.write().unwrap() = Connection { relay, client };
         // Blobs went to the old relay.
         self.uploaded.lock().unwrap().clear();
-        let running = self.background.lock().await.take();
-        if let Some((background, listen_addr)) = running {
-            // Frees the LAN listener's address before binding it again.
-            drop(background);
+        let running = self.background.lock().await.as_ref().map(|(_, addr)| addr.clone());
+        if let Some(listen_addr) = running {
             self.start_sync(listen_addr).await?;
         }
         Ok(())
@@ -313,6 +314,19 @@ impl Session {
 
     fn emit(&self, event: SessionEvent) {
         let _ = self.events.send(event);
+    }
+
+    /// Whether `sealed` reached every member. Failures are logged, not returned.
+    /// Takes no engine, so callers release the lock before the network calls.
+    async fn push(&self, sealed: Result<Sealed, EngineError>, what: &str) -> bool {
+        let pushed = match sealed {
+            Ok(sealed) => sync::push_sealed(&self.relay(), sealed).await,
+            Err(e) => Err(e.into()),
+        };
+        if let Err(e) = &pushed {
+            log::warn!("failed to broadcast {what}: {e}");
+        }
+        pushed.is_ok()
     }
 
     fn set_synced(&self, item_id: ItemId, synced: bool) {

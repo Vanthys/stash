@@ -27,34 +27,37 @@ impl Session {
     }
 
     /// The plaintext, fetched from the relay if this device doesn't have it
-    /// yet. `Ok(None)` if the item or attachment is gone.
+    /// yet. `Ok(None)` if the item or attachment is gone. The engine stays
+    /// free during the download.
     pub async fn attachment(&self, item_id: ItemId, blob_id: BlobId) -> Result<Option<Vec<u8>>, SessionError> {
-        let engine = self.engine.lock().await;
-        let Some(attachment) = engine.attachment(&item_id, &blob_id).cloned() else {
-            return Ok(None);
-        };
-        match engine.attachment_plaintext(&attachment) {
-            Ok(plaintext) => Ok(Some(plaintext)),
-            Err(AttachmentError::BlobMissing) => {
+        let attachment = {
+            let engine = self.engine.lock().await;
+            let Some(attachment) = engine.attachment(&item_id, &blob_id).cloned() else {
+                return Ok(None);
+            };
+            match engine.attachment_plaintext(&attachment) {
+                Ok(plaintext) => return Ok(Some(plaintext)),
                 // Metadata synced but the blob didn't. Fetch it from the relay on demand.
-                let events = self.events.clone();
-                let ciphertext = self
-                    .relay()
-                    .get_blob_with_progress(&blob_id, move |sent_bytes, total_bytes| {
-                        let _ = events.send(SessionEvent::TransferProgress {
-                            item_id,
-                            direction: TransferDirection::Download,
-                            sent_bytes,
-                            total_bytes,
-                        });
-                    })
-                    .await?
-                    .ok_or(SessionError::BlobUnavailable)?;
-                engine.store_attachment_ciphertext(&ciphertext)?;
-                Ok(Some(engine.attachment_plaintext(&attachment)?))
+                Err(AttachmentError::BlobMissing) => attachment,
+                Err(e) => return Err(e.into()),
             }
-            Err(e) => Err(e.into()),
-        }
+        };
+        let events = self.events.clone();
+        let ciphertext = self
+            .relay()
+            .get_blob_with_progress(&blob_id, move |sent_bytes, total_bytes| {
+                let _ = events.send(SessionEvent::TransferProgress {
+                    item_id,
+                    direction: TransferDirection::Download,
+                    sent_bytes,
+                    total_bytes,
+                });
+            })
+            .await?
+            .ok_or(SessionError::BlobUnavailable)?;
+        let engine = self.engine.lock().await;
+        engine.store_attachment_ciphertext(&ciphertext)?;
+        Ok(Some(engine.attachment_plaintext(&attachment)?))
     }
 
     /// The encrypted local thumbnail cache, keyed by attachment blob id.

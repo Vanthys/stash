@@ -13,6 +13,9 @@ impl Session {
     /// Starts background sync, replacing any running loop. `direct_listen_addr`
     /// also accepts LAN peers.
     pub async fn start_sync(&self, direct_listen_addr: Option<String>) -> Result<(), SessionError> {
+        let mut running = self.background.lock().await;
+        // Frees the LAN listener's address before binding it again.
+        *running = None;
         let listener = match &direct_listen_addr {
             Some(addr) => Some(DirectListener::bind(addr.as_str()).await?),
             None => None,
@@ -41,7 +44,7 @@ impl Session {
             }
         });
 
-        *self.background.lock().await = Some((background, direct_listen_addr));
+        *running = Some((background, direct_listen_addr));
         Ok(())
     }
 

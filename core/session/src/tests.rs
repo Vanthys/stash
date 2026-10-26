@@ -308,6 +308,40 @@ async fn a_synced_peer_can_fetch_an_attachment_it_never_uploaded() {
 }
 
 #[tokio::test]
+async fn a_slow_attachment_download_does_not_hold_up_other_calls() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+    let added = add_file(&a, "photo.png", "image/png", b"real bytes").await;
+    a.sync_item(id(&added)).await.unwrap();
+    b.sync_now().await.unwrap();
+
+    // A relay that accepts connections and never answers.
+    let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stalled_url = format!("http://{}", stalled.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((conn, _)) = stalled.accept().await {
+            held.push(conn);
+        }
+    });
+    b.set_relay(Some(relay(&stalled_url, None))).await.unwrap();
+
+    let download = {
+        let b = Arc::clone(&b);
+        let blob_id = added.item.attachments[0].blob_id;
+        tokio::spawn(async move { b.attachment(id(&added), blob_id).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!download.is_finished(), "the stalled relay should hold the download");
+
+    let items = tokio::time::timeout(Duration::from_secs(1), b.items()).await;
+    assert_eq!(items.expect("items() waited on the download").len(), 1);
+    download.abort();
+}
+
+#[tokio::test]
 async fn uploading_a_large_attachment_emits_progress_reaching_full_size() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;
     let (session, _dir) = new_session(&relay_url).await;
@@ -351,14 +385,11 @@ async fn uploading_a_large_attachment_emits_progress_reaching_full_size() {
     assert_eq!(progress.last().unwrap().0, ciphertext_len);
 }
 
-/// Nothing listens on the relay address until after the first upload fails.
+/// Starts on a relay nobody listens on, so the first upload fails.
 #[tokio::test]
 async fn resync_all_recovers_an_item_whose_blob_upload_initially_failed() {
-    let temp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = temp_listener.local_addr().unwrap();
-    drop(temp_listener); // freed, but nothing is listening on it yet
-
-    let (session, _dir) = new_session(&format!("http://{addr}")).await;
+    // Port 1 is privileged and unused, so connecting is refused.
+    let (session, _dir) = new_session("http://127.0.0.1:1").await;
     let added = add_file(&session, "photo.png", "image/png", b"bytes").await;
     let attempt = session.sync_item(id(&added)).await.unwrap();
     assert!(
@@ -366,12 +397,8 @@ async fn resync_all_recovers_an_item_whose_blob_upload_initially_failed() {
         "nothing was listening yet, the upload should have failed"
     );
 
-    let relay_dir = tempfile::tempdir().unwrap();
-    let router = stash_server::build_router(stash_server::AppState::open(relay_dir.path()).unwrap());
-    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, router).await.unwrap();
-    });
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    session.set_relay(Some(relay(&relay_url, None))).await.unwrap();
 
     session.resync_all().await.unwrap();
     let items = session.items().await;

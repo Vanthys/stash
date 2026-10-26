@@ -81,11 +81,17 @@ impl Session {
         let ItemOp::Add(item) = &op else {
             unreachable!("add_item always produces ItemOp::Add")
         };
-        let item = item.clone();
-        let synced = item.attachments.is_empty() && self.broadcast(&engine, op, "new item").await;
-        self.set_synced(item.item_id, synced);
-        let snapshot = ItemSnapshot::new(&engine, &item, synced);
+        let mut snapshot = ItemSnapshot::new(&engine, item, false);
+        let sealed = item
+            .attachments
+            .is_empty()
+            .then(|| engine.seal_for_all_members(&LogEntry::Item(op)));
         drop(engine);
+
+        if let Some(sealed) = sealed {
+            snapshot.synced = self.push(sealed, "new item").await;
+        }
+        self.set_synced(snapshot.item.item_id, snapshot.synced);
         self.emit(SessionEvent::ItemUpsert(snapshot.clone()));
         Ok(snapshot)
     }
@@ -101,11 +107,12 @@ impl Session {
         let ItemOp::Add(item) = &op else {
             unreachable!("edit_item always produces ItemOp::Add")
         };
-        let item = item.clone();
-        let synced = self.broadcast(&engine, op, "item edit").await;
-        self.set_synced(item.item_id, synced);
-        let snapshot = ItemSnapshot::new(&engine, &item, synced);
+        let mut snapshot = ItemSnapshot::new(&engine, item, false);
+        let sealed = engine.seal_for_all_members(&LogEntry::Item(op));
         drop(engine);
+
+        snapshot.synced = self.push(sealed, "item edit").await;
+        self.set_synced(item_id, snapshot.synced);
         self.emit(SessionEvent::ItemUpsert(snapshot.clone()));
         Ok(Some(snapshot))
     }
@@ -122,7 +129,7 @@ impl Session {
     pub async fn rename_group(&self, group_id: GroupId, name: &str) {
         let mut engine = self.engine.lock().await;
         let op = engine.name_group(now_ms(), group_id, name.trim());
-        self.broadcast(&engine, op, "group name").await;
+        let sealed = engine.seal_for_all_members(&LogEntry::Item(op));
         // Members show the name, so each changed.
         let snapshots: Vec<ItemSnapshot> = engine
             .active_items()
@@ -130,9 +137,11 @@ impl Session {
             .map(|item| self.snapshot(&engine, item))
             .collect();
         drop(engine);
+        // The name is already stored here, so the app needn't wait for the broadcast.
         for snapshot in snapshots {
             self.emit(SessionEvent::ItemUpsert(snapshot));
         }
+        self.push(sealed, "group name").await;
     }
 
     /// A group left with a single item dissolves.
@@ -176,24 +185,11 @@ impl Session {
         // Re-read: the item may have been edited or removed during the upload.
         let engine = self.engine.lock().await;
         let item = engine.item(&item_id)?.clone();
-        let sealed = if uploaded {
-            engine
-                .seal_for_all_members(&LogEntry::Item(ItemOp::Add(item)))
-                .map_err(|e| log::warn!("failed to seal item: {e}"))
-                .ok()
-        } else {
-            None
-        };
+        let sealed = uploaded.then(|| engine.seal_for_all_members(&LogEntry::Item(ItemOp::Add(item))));
         drop(engine);
 
         let synced = match sealed {
-            Some(sealed) => match sync::push_sealed(&self.relay(), sealed).await {
-                Ok(()) => true,
-                Err(e) => {
-                    log::warn!("failed to broadcast item: {e}");
-                    false
-                }
-            },
+            Some(sealed) => self.push(sealed, "item").await,
             None => false,
         };
         let engine = self.engine.lock().await;
@@ -274,37 +270,42 @@ impl Session {
         true
     }
 
-    /// Whether `op` reached every member. Failures are logged; the item reads as unsynced.
-    async fn broadcast(&self, engine: &Engine, op: ItemOp, what: &str) -> bool {
-        match sync::broadcast(engine, &self.relay(), &LogEntry::Item(op)).await {
-            Ok(()) => true,
-            Err(e) => {
-                log::warn!("failed to broadcast {what}: {e}");
-                false
-            }
-        }
-    }
-
-    /// Broadcasts local item ops in order, then tells the app about each.
+    /// Seals local item ops, then broadcasts them in order with the engine
+    /// released, telling the app about each.
     async fn publish_item_ops(&self, engine: MutexGuard<'_, Engine>, ops: Vec<ItemOp>) {
-        let mut events = Vec::new();
+        let mut sealed_ops = Vec::new();
         for op in ops {
-            let synced = self.broadcast(&engine, op.clone(), "item change").await;
-            match op {
-                ItemOp::Add(item) => {
-                    self.set_synced(item.item_id, synced);
-                    events.push(SessionEvent::ItemUpsert(ItemSnapshot::new(&engine, &item, synced)));
-                }
+            let sealed = engine.seal_for_all_members(&LogEntry::Item(op.clone()));
+            let change = match op {
+                ItemOp::Add(item) => Change::Upsert(ItemSnapshot::new(&engine, &item, false)),
                 ItemOp::Remove { item_id, .. } => {
                     self.pending_sync.lock().unwrap().remove(&item_id);
-                    events.push(SessionEvent::ItemRemoved(item_id));
+                    Change::Removed(item_id)
                 }
-                ItemOp::NameGroup { .. } => {}
-            }
+                ItemOp::NameGroup { .. } => Change::None,
+            };
+            sealed_ops.push((sealed, change));
         }
         drop(engine);
-        for event in events {
-            self.emit(event);
+
+        for (sealed, change) in sealed_ops {
+            let synced = self.push(sealed, "item change").await;
+            match change {
+                Change::Upsert(mut snapshot) => {
+                    snapshot.synced = synced;
+                    self.set_synced(snapshot.item.item_id, synced);
+                    self.emit(SessionEvent::ItemUpsert(snapshot));
+                }
+                Change::Removed(item_id) => self.emit(SessionEvent::ItemRemoved(item_id)),
+                Change::None => {}
+            }
         }
     }
+}
+
+/// What a published item op changed, for the event sent after its broadcast.
+enum Change {
+    Upsert(ItemSnapshot),
+    Removed(ItemId),
+    None,
 }
