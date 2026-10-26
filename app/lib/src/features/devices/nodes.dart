@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -47,8 +45,7 @@ class _DeviceTile extends StatelessWidget {
   const _DeviceTile({required this.member});
 
   String get _fingerprint {
-    final hex = base64Encode(member.deviceId)
-        .replaceAll(RegExp('[^A-Za-z0-9]'), '');
+    final hex = member.deviceId.replaceAll(RegExp('[^A-Za-z0-9]'), '');
     return hex.substring(0, hex.length < 12 ? hex.length : 12);
   }
 

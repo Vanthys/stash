@@ -18,7 +18,7 @@ impl StashHandle {
     }
 
     /// Removes `device_id` and rotates the epoch.
-    pub async fn member_remove(&self, device_id: Vec<u8>) -> Result<(), ApiError> {
+    pub async fn member_remove(&self, device_id: String) -> Result<(), ApiError> {
         Ok(self.session.remove_member(to_device_id(device_id)?).await?)
     }
 }

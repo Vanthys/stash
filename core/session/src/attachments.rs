@@ -39,7 +39,7 @@ impl Session {
                 // Metadata synced but the blob didn't. Fetch it from the relay on demand.
                 let events = self.events.clone();
                 let ciphertext = self
-                    .mailbox_client
+                    .relay()
                     .get_blob_with_progress(&blob_id, move |sent_bytes, total_bytes| {
                         let _ = events.send(SessionEvent::TransferProgress {
                             item_id,

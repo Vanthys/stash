@@ -1,0 +1,64 @@
+//! Whole user actions for the app, some of which leave work running in the
+//! background. The steps they combine stay public, so tests can drive each.
+
+use std::sync::Arc;
+
+use stash_schema::{BlobId, GroupId};
+
+use super::{ItemSnapshot, PairAccepted, Relay, Session, SessionError};
+
+impl Session {
+    /// `add_item`, then uploads and broadcasts an item with attachments in the
+    /// background. Returns once the item is stored; how the upload went
+    /// arrives as its next `ItemUpsert`.
+    pub async fn add_item_and_sync(
+        self: &Arc<Self>,
+        text: String,
+        attachments: &[BlobId],
+        group_id: Option<GroupId>,
+        ttl_ms: Option<u64>,
+    ) -> Result<ItemSnapshot, SessionError> {
+        let snapshot = self.add_item(text, attachments, group_id, ttl_ms).await?;
+        // Long text becomes an attachment too, so check the stored item.
+        if !snapshot.item.attachments.is_empty() {
+            let session = Arc::clone(self);
+            let item_id = snapshot.item.item_id;
+            tokio::spawn(async move { session.sync_item(item_id).await });
+        }
+        Ok(snapshot)
+    }
+
+    /// `accept_pairing`, then re-sends every item in the background: the
+    /// relay keeps only a short buffer, so the new device would miss older ones.
+    pub async fn accept_pairing_and_resync(
+        self: &Arc<Self>,
+        request_bytes: &[u8],
+    ) -> Result<PairAccepted, SessionError> {
+        let accepted = self.accept_pairing(request_bytes).await?;
+        if self.has_relay() {
+            let session = Arc::clone(self);
+            tokio::spawn(async move {
+                if let Err(e) = session.resync_all().await {
+                    eprintln!("stash-session: resync for a new device failed: {e}");
+                }
+            });
+        }
+        Ok(accepted)
+    }
+
+    /// The new device's side, start to finish: joins the group in the
+    /// response, moves to the group's `relay` if one is given, since devices
+    /// on different relays can't sync, and then tells the group.
+    pub async fn join(&self, response_bytes: &[u8], relay: Option<Relay>) -> Result<(), SessionError> {
+        self.apply_pair_response(response_bytes).await?;
+        if relay.is_some() {
+            self.set_relay(relay).await?;
+        }
+        // The join still completes: the inviter already counts this device,
+        // and its first message will introduce it to the others.
+        if let Err(e) = self.announce_join().await {
+            eprintln!("stash-session: failed to announce the join: {e}");
+        }
+        Ok(())
+    }
+}

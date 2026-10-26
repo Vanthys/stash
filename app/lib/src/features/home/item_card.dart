@@ -7,7 +7,6 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/services/stash_service.dart';
-import '../../core/utils/item_ids.dart';
 import '../../core/utils/relative_time.dart';
 import '../../rust_api.dart';
 import 'attachment_thumbnail.dart';
@@ -293,15 +292,11 @@ class ItemCard extends StatelessWidget {
                 Expanded(
                   child: Tooltip(
                     message: formatAbsolute(
-                      DateTime.fromMillisecondsSinceEpoch(
-                        item.createdAtMs.toInt(),
-                      ),
+                      DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
                     ),
                     child: Text(
                       formatRelative(
-                        DateTime.fromMillisecondsSinceEpoch(
-                          item.createdAtMs.toInt(),
-                        ),
+                        DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
                       ),
                       style: Theme.of(context).textTheme.bodySmall,
                       overflow: TextOverflow.ellipsis,
@@ -318,7 +313,7 @@ class ItemCard extends StatelessWidget {
   }
 }
 
-Future<void> confirmRemoveItem(BuildContext context, Uint8List id) async {
+Future<void> confirmRemoveItem(BuildContext context, String id) async {
   final service = context.read<ItemsModel>();
   final confirmed = await showDialog<bool>(
     context: context,
@@ -341,7 +336,7 @@ Future<void> confirmRemoveItem(BuildContext context, Uint8List id) async {
 
 /// Up to four attachments in a grid, the last one marked with how many more there are.
 class _AttachmentMosaic extends StatelessWidget {
-  final Uint8List itemId;
+  final String itemId;
   final List<AttachmentView> attachments;
 
   const _AttachmentMosaic({required this.itemId, required this.attachments});
@@ -355,7 +350,7 @@ class _AttachmentMosaic extends StatelessWidget {
     Widget tile(int index) {
       final thumbnail = AttachmentThumbnail(
         // By content: each event brings a new list instance.
-        key: ValueKey(idKey(shown[index].blobId)),
+        key: ValueKey(shown[index].blobId),
         itemId: itemId,
         attachment: shown[index],
       );

@@ -437,7 +437,7 @@ class _SyncSection extends StatelessWidget {
                   'Last: ${path == SyncPathView.direct ? 'direct' : 'relay'} · '
                   '${summary?.applied ?? 0} applied, ${summary?.rejected ?? 0} rejected · '
                   '${formatRelative(lastSync)}'
-                  '${(summary?.incompatible.toInt() ?? 0) > 0 ? '\n${summary!.incompatible} from a device on another version, update the apps to match' : ''}',
+                  '${(summary?.incompatible ?? 0) > 0 ? '\n${summary!.incompatible} from a device on another version, update the apps to match' : ''}',
                 ),
           trailing: service.syncing
               ? const CircularProgressIndicator()

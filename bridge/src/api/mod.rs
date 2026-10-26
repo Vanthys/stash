@@ -13,9 +13,15 @@ pub mod types;
 pub use types::*;
 
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::frb_generated::StreamSink;
-use stash_session::{BlobId, DeviceId, DeviceIdentity, GroupId, ItemId, Session, SessionConfig, SessionError, Start};
+use stash_session::{
+    BlobId, DeviceId, DeviceIdentity, GroupId, ItemId, Relay, Session, SessionConfig, SessionError, Start,
+};
 
 #[derive(Debug, Clone)]
 pub struct ApiError {
@@ -47,28 +53,39 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn to_item_id(bytes: Vec<u8>) -> Result<ItemId, ApiError> {
-    bytes
-        .try_into()
-        .map_err(|v: Vec<u8>| err(format!("item id must be 16 bytes, got {}", v.len())))
+/// Ids cross to Dart as standard base64, so they compare and key maps as
+/// plain strings, and match what the app already stores.
+fn id_string(id: &[u8]) -> String {
+    BASE64.encode(id)
 }
 
-fn to_blob_id(bytes: Vec<u8>) -> Result<BlobId, ApiError> {
+fn parse_id<const N: usize>(what: &str, id: &str) -> Result<[u8; N], ApiError> {
+    let bytes = BASE64
+        .decode(id)
+        .map_err(|_| err(format!("{what} id is not base64: {id:?}")))?;
     bytes
         .try_into()
-        .map_err(|v: Vec<u8>| err(format!("blob id must be 32 bytes, got {}", v.len())))
+        .map_err(|v: Vec<u8>| err(format!("{what} id must be {N} bytes, got {}", v.len())))
 }
 
-fn to_group_id(bytes: Vec<u8>) -> Result<GroupId, ApiError> {
-    bytes
-        .try_into()
-        .map_err(|v: Vec<u8>| err(format!("group id must be 16 bytes, got {}", v.len())))
+fn to_item_id(id: String) -> Result<ItemId, ApiError> {
+    parse_id("item", &id)
 }
 
-fn to_device_id(bytes: Vec<u8>) -> Result<DeviceId, ApiError> {
-    bytes
-        .try_into()
-        .map_err(|v: Vec<u8>| err(format!("device id must be 32 bytes, got {}", v.len())))
+fn to_blob_id(id: String) -> Result<BlobId, ApiError> {
+    parse_id("blob", &id)
+}
+
+fn to_group_id(id: String) -> Result<GroupId, ApiError> {
+    parse_id("group", &id)
+}
+
+fn to_device_id(id: String) -> Result<DeviceId, ApiError> {
+    parse_id("device", &id)
+}
+
+fn to_relay(url: Option<String>, passphrase: Option<String>) -> Option<Relay> {
+    url.map(|url| Relay { url, passphrase })
 }
 
 /// A device's private keys. The caller must persist them and pass them back on every launch.
@@ -94,13 +111,13 @@ pub fn protocol_version() -> u32 {
 }
 
 /// A fresh id for `StashHandle::item_add`'s `group_id`.
-pub fn new_group_id() -> Vec<u8> {
-    stash_session::new_item_id().to_vec()
+pub fn new_group_id() -> String {
+    id_string(&stash_session::new_item_id())
 }
 
 /// Owns all state. Dart only sees snapshots and the `StashEvent` stream.
 pub struct StashHandle {
-    session: Session,
+    session: Arc<Session>,
 }
 
 impl StashHandle {
@@ -119,11 +136,10 @@ impl StashHandle {
             storage_key: storage_key
                 .try_into()
                 .map_err(|_| err("storage key must be 32 bytes"))?,
-            relay_url,
-            relay_passphrase,
+            relay: to_relay(relay_url, relay_passphrase),
         };
         Ok(Self {
-            session: Session::open(config, start).await?,
+            session: Arc::new(Session::open(config, start).await?),
         })
     }
 

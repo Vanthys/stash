@@ -29,7 +29,7 @@ bool hasThumbnail(AttachmentView attachment) => switch (attachment.kind) {
 /// right away and fades to the real thumbnail once it's ready. Attachments
 /// without a thumbnail show their icon and name.
 class AttachmentThumbnail extends StatefulWidget {
-  final Uint8List itemId;
+  final String itemId;
   final AttachmentView attachment;
 
   const AttachmentThumbnail({

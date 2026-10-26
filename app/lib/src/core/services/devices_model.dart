@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../rust_api.dart';
-import '../utils/item_ids.dart';
 import 'app_log.dart';
 import 'identity_store.dart';
 import 'pending_members.dart';
@@ -53,23 +52,21 @@ class DevicesModel extends ChangeNotifier {
   }
 
   void onJoined(DeviceView device) {
-    AppLog.instance.info(
-      'member joined: ${idKey(Uint8List.fromList(device.deviceId)).substring(0, 8)}',
-    );
-    if (!members.any((m) => bytesEqual(m.deviceId, device.deviceId))) {
+    AppLog.instance.info('member joined: ${device.deviceId.substring(0, 8)}');
+    if (!members.any((m) => m.deviceId == device.deviceId)) {
       members.add(device);
     }
     notifyListeners();
   }
 
-  void onLeft(Uint8List deviceId) {
-    AppLog.instance.info('member left: ${idKey(deviceId).substring(0, 8)}');
-    members.removeWhere((m) => bytesEqual(m.deviceId, deviceId));
+  void onLeft(String deviceId) {
+    AppLog.instance.info('member left: ${deviceId.substring(0, 8)}');
+    members.removeWhere((m) => m.deviceId == deviceId);
     notifyListeners();
   }
 
   /// Accepted devices not heard from yet.
-  bool isPendingMember(Uint8List deviceId) => _pending.contains(deviceId);
+  bool isPendingMember(String deviceId) => _pending.contains(deviceId);
 
   /// Also re-announces every item: the relay keeps only a short buffer, so
   /// the new device would miss older ones.
@@ -78,28 +75,24 @@ class DevicesModel extends ChangeNotifier {
       requestBytes: requestBytes,
     );
     if (result.deviceId.isNotEmpty) {
-      await _pending.add(Uint8List.fromList(result.deviceId));
+      await _pending.add(result.deviceId);
       _watchPending();
     }
     await refresh();
-    if (_session.hasRelay) {
-      unawaited(_session.sync.resyncAll().then((_) {}, onError: (_) {}));
-    }
     return result;
   }
 
-  Future<void> removeMember(Uint8List deviceId) =>
+  Future<void> removeMember(String deviceId) =>
       _session.handle.memberRemove(deviceId: deviceId);
 
-  String? nicknameFor(Uint8List deviceId) => _nicknames[idKey(deviceId)];
+  String? nicknameFor(String deviceId) => _nicknames[deviceId];
 
-  Future<void> setNickname(Uint8List deviceId, String? nickname) async {
+  Future<void> setNickname(String deviceId, String? nickname) async {
     await _identityStore.saveDeviceNickname(deviceId, nickname);
-    final key = idKey(deviceId);
     if (nickname == null || nickname.trim().isEmpty) {
-      _nicknames.remove(key);
+      _nicknames.remove(deviceId);
     } else {
-      _nicknames[key] = nickname.trim();
+      _nicknames[deviceId] = nickname.trim();
     }
     notifyListeners();
   }

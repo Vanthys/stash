@@ -10,6 +10,12 @@ impl StashHandle {
         self.session.stop_sync().await;
     }
 
+    /// Switches relays without reopening. `None` means no relay. A running
+    /// background sync restarts on the new one.
+    pub async fn set_relay(&self, relay_url: Option<String>, relay_passphrase: Option<String>) -> Result<(), ApiError> {
+        Ok(self.session.set_relay(to_relay(relay_url, relay_passphrase)).await?)
+    }
+
     pub async fn sync_now(&self) -> Result<SyncSummaryView, ApiError> {
         Ok(self.session.sync_now().await?.into())
     }

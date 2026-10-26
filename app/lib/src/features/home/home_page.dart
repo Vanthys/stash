@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
@@ -12,7 +11,6 @@ import 'package:provider/provider.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
-import '../../core/utils/item_ids.dart';
 import '../../rust_api.dart';
 import '../compose/compose.dart';
 import '../settings/settings_page.dart';
@@ -425,7 +423,7 @@ class _ItemGridState extends State<_ItemGrid> {
 
   /// A plain item's card: dragged, or dropped onto to make a group.
   Widget _plainItem(ItemView item) => ItemDropTarget(
-    key: ValueKey(base64Encode(item.id)),
+    key: ValueKey(item.id),
     target: item,
     child: DraggableItem(
       item: item,
@@ -436,7 +434,7 @@ class _ItemGridState extends State<_ItemGrid> {
   /// A card inside a group's panel: dragged only. The panel takes the drops,
   /// so nothing looks like it would make a group within the group.
   Widget _memberItem(ItemView item) => DraggableItem(
-    key: ValueKey(base64Encode(item.id)),
+    key: ValueKey(item.id),
     item: item,
     child: ItemCard(item: item),
   );
@@ -447,14 +445,13 @@ class _ItemGridState extends State<_ItemGrid> {
   /// Groups whose card should fade in, having just collapsed.
   final Set<String> _justCollapsed = {};
 
-  void _toggle(Uint8List groupId) {
-    final key = idKey(groupId);
+  void _toggle(String groupId) {
     setState(() {
-      if (!_expanded.contains(key)) {
-        _expanded.add(key);
-      } else if (!_collapsing.add(key)) {
+      if (!_expanded.contains(groupId)) {
+        _expanded.add(groupId);
+      } else if (!_collapsing.add(groupId)) {
         // Tapped again while collapsing: grow back.
-        _collapsing.remove(key);
+        _collapsing.remove(groupId);
       }
     });
   }
@@ -477,10 +474,10 @@ class _ItemGridState extends State<_ItemGrid> {
       label: pending.label,
     ),
     CollapsedGroup<ItemView>(:final members) => ItemDropTarget(
-      key: ValueKey('group:${idKey(members.first.groupId!)}'),
+      key: ValueKey('group:${members.first.groupId!}'),
       target: members.first,
       child: FadeIn(
-        enabled: _justCollapsed.contains(idKey(members.first.groupId!)),
+        enabled: _justCollapsed.contains(members.first.groupId!),
         child: GroupCard(
           members: members,
           onExpand: () => _toggle(members.first.groupId!),
@@ -488,7 +485,7 @@ class _ItemGridState extends State<_ItemGrid> {
       ),
     ),
     ExpandedGroup<ItemView>(:final members) => GroupPanelDropTarget(
-      key: ValueKey('expanded:${idKey(members.first.groupId!)}'),
+      key: ValueKey('expanded:${members.first.groupId!}'),
       member: members.first,
       builder: (drop) => ExpandedGroupPanel(
         members: members,
@@ -497,8 +494,8 @@ class _ItemGridState extends State<_ItemGrid> {
         itemBuilder: _memberItem,
         drop: drop,
         onCollapse: () => _toggle(members.first.groupId!),
-        collapsing: _collapsing.contains(idKey(members.first.groupId!)),
-        onCollapsed: () => _collapsed(idKey(members.first.groupId!)),
+        collapsing: _collapsing.contains(members.first.groupId!),
+        onCollapsed: () => _collapsed(members.first.groupId!),
       ),
     ),
     _ => throw StateError('unexpected grid entry'),
@@ -520,11 +517,8 @@ class _ItemGridState extends State<_ItemGrid> {
         for (final group in widget.groups)
           (group.key, group.label, group.items),
       ],
-      groupOf: (item) => switch (model.groupOf(item)) {
-        final groupId? => idKey(groupId),
-        null => null,
-      },
-      membersOf: (key) => model.itemsInGroup(base64Decode(key)),
+      groupOf: model.groupOf,
+      membersOf: model.itemsInGroup,
       expanded: _expanded,
     );
     final grid = _placePending(sections, widget.pending, widget.query);

@@ -269,10 +269,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     ItemView item,
     bool removed,
   ) {
-    final totalBytes = item.attachments.fold(
-      BigInt.zero,
-      (sum, a) => sum + a.sizeBytes,
-    );
+    final totalBytes = item.attachments.fold(0, (sum, a) => sum + a.sizeBytes);
     return Scaffold(
       appBar: StashAppBar(
         title: Text(_title(item), overflow: TextOverflow.ellipsis),
@@ -316,15 +313,11 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
                 const SizedBox(width: 8),
                 Tooltip(
                   message: formatAbsolute(
-                    DateTime.fromMillisecondsSinceEpoch(
-                      item.createdAtMs.toInt(),
-                    ),
+                    DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
                   ),
                   child: Text(
                     formatRelative(
-                      DateTime.fromMillisecondsSinceEpoch(
-                        item.createdAtMs.toInt(),
-                      ),
+                      DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
                     ),
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
@@ -332,7 +325,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
                 if (item.attachments.isNotEmpty) ...[
                   const SizedBox(width: 8),
                   Text(
-                    '· ${formatBytes(totalBytes.toInt())}',
+                    '· ${formatBytes(totalBytes)}',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
@@ -421,7 +414,7 @@ class _AttachmentTile extends StatelessWidget {
             : Icon(kindIcon(attachment.kind)),
       ),
       title: Text(attachment.name, overflow: TextOverflow.ellipsis),
-      subtitle: Text(formatBytes(attachment.sizeBytes.toInt())),
+      subtitle: Text(formatBytes(attachment.sizeBytes)),
       trailing: IconButton(
         tooltip: 'Save',
         icon: Icon(saveIcon),

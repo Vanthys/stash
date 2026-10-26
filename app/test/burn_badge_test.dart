@@ -7,7 +7,7 @@ void main() {
     final at = DateTime(2030, 1, 2, 15, 30).millisecondsSinceEpoch;
     await tester.pumpWidget(
       MaterialApp(
-        home: Scaffold(body: BurnBadge(expiresAtMs: BigInt.from(at))),
+        home: Scaffold(body: BurnBadge(expiresAtMs: at)),
       ),
     );
     expect(find.byIcon(Icons.local_fire_department_outlined), findsOneWidget);

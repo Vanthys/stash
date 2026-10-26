@@ -1,20 +1,21 @@
+use super::id_string;
 use flutter_rust_bridge::frb;
 use stash_session::{Attachment, DeviceId, ItemSnapshot, SessionEvent, SyncSummary};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemView {
-    pub id: Vec<u8>,
+    pub id: String,
     pub text: String,
     pub attachments: Vec<AttachmentView>,
     /// Items with the same group id are shown and handled together.
-    pub group_id: Option<Vec<u8>>,
+    pub group_id: Option<String>,
     /// The group's name, if it has one.
     pub group_name: Option<String>,
     /// Wall-clock part of the HLC. For display only, not ordering.
-    pub created_at_ms: u64,
-    pub modified_at_ms: u64,
+    pub created_at_ms: i64,
+    pub modified_at_ms: i64,
     /// Wall-clock ms at which every device drops the item. `None` for a normal item.
-    pub expires_at_ms: Option<u64>,
+    pub expires_at_ms: Option<i64>,
     /// Whether this device's last add/edit was broadcast. Not a delivery receipt.
     /// Session-local: every item reads as synced after a restart.
     pub synced: bool,
@@ -27,14 +28,14 @@ impl From<ItemSnapshot> for ItemView {
         let (created_ms, _, _) = stash_session::hlc::unpack(item.created_at);
         let (modified_ms, _, _) = stash_session::hlc::unpack(item.modified_at);
         Self {
-            id: item.item_id.to_vec(),
+            id: id_string(&item.item_id),
             text: item.text,
             attachments: item.attachments.iter().map(AttachmentView::from).collect(),
-            group_id: item.group_id.map(|id| id.to_vec()),
+            group_id: item.group_id.map(|id| id_string(&id)),
             group_name: snapshot.group_name,
-            created_at_ms: created_ms,
-            modified_at_ms: modified_ms,
-            expires_at_ms: item.expires_at,
+            created_at_ms: created_ms as i64,
+            modified_at_ms: modified_ms as i64,
+            expires_at_ms: item.expires_at.map(|ms| ms as i64),
             synced: snapshot.synced,
             kind: snapshot.kind,
         }
@@ -44,11 +45,11 @@ impl From<ItemSnapshot> for ItemView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AttachmentView {
     /// Identifies the attachment within its item, and keys its thumbnail.
-    pub blob_id: Vec<u8>,
+    pub blob_id: String,
     pub name: String,
     pub mime_type: String,
     /// Plaintext size.
-    pub size_bytes: u64,
+    pub size_bytes: i64,
     pub kind: ItemKind,
     /// ThumbHash, see `thumbhash_to_image`.
     pub preview: Option<Vec<u8>>,
@@ -57,10 +58,10 @@ pub struct AttachmentView {
 impl From<&Attachment> for AttachmentView {
     fn from(attachment: &Attachment) -> Self {
         Self {
-            blob_id: attachment.blob_id.to_vec(),
+            blob_id: id_string(&attachment.blob_id),
             name: attachment.name.clone(),
             mime_type: attachment.mime_type.clone(),
-            size_bytes: attachment.size_bytes,
+            size_bytes: attachment.size_bytes as i64,
             kind: stash_session::classify_attachment(attachment),
             preview: attachment.preview.clone(),
         }
@@ -103,9 +104,9 @@ pub struct ItemQuery {
     /// Empty = every kind.
     pub kinds: Vec<ItemKind>,
     /// Inclusive, wall-clock ms.
-    pub created_after_ms: Option<u64>,
+    pub created_after_ms: Option<i64>,
     /// Exclusive, wall-clock ms.
-    pub created_before_ms: Option<u64>,
+    pub created_before_ms: Option<i64>,
     pub unsynced_only: bool,
     pub sort: SortOrder,
     pub group_by: GroupBy,
@@ -123,14 +124,14 @@ pub struct ItemGroup {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceView {
-    pub device_id: Vec<u8>,
+    pub device_id: String,
     pub is_self: bool,
 }
 
 impl DeviceView {
     pub(super) fn new(device_id: DeviceId, me: DeviceId) -> Self {
         Self {
-            device_id: device_id.to_vec(),
+            device_id: id_string(&device_id),
             is_self: device_id == me,
         }
     }
@@ -144,18 +145,18 @@ pub enum SyncPathView {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SyncSummaryView {
-    pub applied: usize,
-    pub rejected: usize,
+    pub applied: u32,
+    pub rejected: u32,
     /// From devices on another protocol version, so unreadable. They need the same app version.
-    pub incompatible: usize,
+    pub incompatible: u32,
 }
 
 impl From<SyncSummary> for SyncSummaryView {
     fn from(s: SyncSummary) -> Self {
         Self {
-            applied: s.applied,
-            rejected: s.rejected,
-            incompatible: s.incompatible,
+            applied: s.applied as u32,
+            rejected: s.rejected as u32,
+            incompatible: s.incompatible as u32,
         }
     }
 }
@@ -171,14 +172,14 @@ pub enum StashEvent {
     /// Added or changed, here or by a peer.
     ItemUpsert(ItemView),
     ItemRemoved {
-        id: Vec<u8>,
+        id: String,
     },
     MemberJoined(DeviceView),
     MemberLeft {
-        device_id: Vec<u8>,
+        device_id: String,
     },
     EpochChanged {
-        epoch: u64,
+        epoch: i64,
     },
     SyncCompleted {
         path: SyncPathView,
@@ -186,10 +187,10 @@ pub enum StashEvent {
     },
     /// `total_bytes` is 0 when unknown.
     TransferProgress {
-        item_id: Vec<u8>,
+        item_id: String,
         direction: TransferDirection,
-        sent_bytes: u64,
-        total_bytes: u64,
+        sent_bytes: i64,
+        total_bytes: i64,
     },
     /// A background poll failed.
     SyncError {
@@ -203,12 +204,12 @@ impl StashEvent {
     pub(super) fn from_session(event: SessionEvent, me: DeviceId) -> Self {
         match event {
             SessionEvent::ItemUpsert(snapshot) => Self::ItemUpsert(snapshot.into()),
-            SessionEvent::ItemRemoved(id) => Self::ItemRemoved { id: id.to_vec() },
+            SessionEvent::ItemRemoved(id) => Self::ItemRemoved { id: id_string(&id) },
             SessionEvent::MemberJoined(device_id) => Self::MemberJoined(DeviceView::new(device_id, me)),
             SessionEvent::MemberLeft(device_id) => Self::MemberLeft {
-                device_id: device_id.to_vec(),
+                device_id: id_string(&device_id),
             },
-            SessionEvent::EpochChanged(epoch) => Self::EpochChanged { epoch },
+            SessionEvent::EpochChanged(epoch) => Self::EpochChanged { epoch: epoch as i64 },
             SessionEvent::SyncCompleted { path, summary } => Self::SyncCompleted {
                 path: match path {
                     stash_session::SyncPath::Direct => SyncPathView::Direct,
@@ -222,13 +223,13 @@ impl StashEvent {
                 sent_bytes,
                 total_bytes,
             } => Self::TransferProgress {
-                item_id: item_id.to_vec(),
+                item_id: id_string(&item_id),
                 direction: match direction {
                     stash_session::TransferDirection::Upload => TransferDirection::Upload,
                     stash_session::TransferDirection::Download => TransferDirection::Download,
                 },
-                sent_bytes,
-                total_bytes,
+                sent_bytes: sent_bytes as i64,
+                total_bytes: total_bytes as i64,
             },
             SessionEvent::SyncError(message) => Self::SyncError { message },
             SessionEvent::RemovedFromGroup => Self::RemovedFromGroup,
@@ -238,7 +239,8 @@ impl StashEvent {
 
 #[derive(Debug, Clone)]
 pub struct PairAcceptResult {
-    pub device_id: Vec<u8>,
+    /// Empty if the request wasn't a join.
+    pub device_id: String,
     /// For the manual QR/paste fallback.
     pub response_bytes: Vec<u8>,
     pub relay_delivered: bool,

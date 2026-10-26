@@ -7,7 +7,6 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../rust_api.dart';
 import '../utils/byte_lru.dart';
-import '../utils/item_ids.dart';
 import '../utils/task_queue.dart';
 
 /// Decrypted attachments, their thumbnails, and the temp files for APIs that
@@ -54,7 +53,7 @@ class AttachmentStore {
   /// For a removed item's attachments.
   void forget(Iterable<AttachmentView> attachments) {
     for (final attachment in attachments) {
-      final key = idKey(attachment.blobId);
+      final key = attachment.blobId;
       _attachments.remove(key);
       _thumbnails.remove(key);
       unawaited(
@@ -65,8 +64,8 @@ class AttachmentStore {
     }
   }
 
-  Future<Uint8List?> bytes(Uint8List itemId, AttachmentView attachment) async {
-    final key = idKey(attachment.blobId);
+  Future<Uint8List?> bytes(String itemId, AttachmentView attachment) async {
+    final key = attachment.blobId;
     final cached = _attachments[key];
     if (cached != null) return cached;
     final bytes = await _fetch(itemId, attachment);
@@ -75,14 +74,14 @@ class AttachmentStore {
   }
 
   /// Not cached.
-  Future<Uint8List?> _fetch(Uint8List itemId, AttachmentView attachment) async {
+  Future<Uint8List?> _fetch(String itemId, AttachmentView attachment) async {
     try {
       return await _handle().itemGetAttachment(
         id: itemId,
         blobId: attachment.blobId,
       );
     } finally {
-      onDownloadFinished(idKey(itemId));
+      onDownloadFinished(itemId);
     }
   }
 
@@ -93,7 +92,7 @@ class AttachmentStore {
   /// For images. A cache miss still decrypts the full attachment, in
   /// [thumbnailJobs]. Null, without generating, if [cancelled] by then.
   Future<Uint8List?> imageThumbnail(
-    Uint8List itemId,
+    String itemId,
     AttachmentView attachment, {
     int maxDimension = 400,
     bool Function()? cancelled,
@@ -102,8 +101,7 @@ class AttachmentStore {
     if (cached != null) return cached;
     return thumbnailJobs.run<Uint8List?>(() async {
       final full =
-          _attachments[idKey(attachment.blobId)] ??
-          await _fetch(itemId, attachment);
+          _attachments[attachment.blobId] ?? await _fetch(itemId, attachment);
       if (full == null) return null;
       final thumb = await _downscale(full, maxDimension);
       await cacheThumbnail(attachment, thumb);
@@ -113,7 +111,7 @@ class AttachmentStore {
 
   /// Doesn't generate a thumbnail on a miss.
   Future<Uint8List?> cachedThumbnail(AttachmentView attachment) async {
-    final key = idKey(attachment.blobId);
+    final key = attachment.blobId;
     final mem = _thumbnails[key];
     if (mem != null) return mem;
     try {
@@ -131,7 +129,7 @@ class AttachmentStore {
     AttachmentView attachment,
     Uint8List bytes,
   ) async {
-    _thumbnails[idKey(attachment.blobId)] = bytes;
+    _thumbnails[attachment.blobId] = bytes;
     try {
       await _handle().thumbnailPut(blobId: attachment.blobId, thumbnail: bytes);
     } catch (e) {
@@ -169,25 +167,20 @@ class AttachmentStore {
   /// Named after the original file. Plaintext on disk: callers must pass the
   /// path to [releaseTempFile]. The bytes aren't kept in memory, since the
   /// file already holds them.
-  Future<String?> tempFilePath(
-    Uint8List itemId,
-    AttachmentView attachment,
-  ) async {
+  Future<String?> tempFilePath(String itemId, AttachmentView attachment) async {
     final dir = await getTemporaryDirectory();
     final name = attachment.name.isNotEmpty ? attachment.name : 'attachment';
     final file = File(
-      '${dir.path}/$_tempFilePrefix${idKey(attachment.blobId).replaceAll('/', '_')}_$name',
+      '${dir.path}/$_tempFilePrefix${attachment.blobId.replaceAll('/', '_')}_$name',
     );
     // Held before writing, so a concurrent release can't delete it mid-write.
     _tempFileHolders.update(file.path, (n) => n + 1, ifAbsent: () => 1);
     try {
-      if (await file.exists() &&
-          await file.length() == attachment.sizeBytes.toInt()) {
+      if (await file.exists() && await file.length() == attachment.sizeBytes) {
         return file.path;
       }
       final bytes =
-          _attachments[idKey(attachment.blobId)] ??
-          await _fetch(itemId, attachment);
+          _attachments[attachment.blobId] ?? await _fetch(itemId, attachment);
       if (bytes == null) {
         releaseTempFile(file.path);
         return null;

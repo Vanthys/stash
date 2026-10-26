@@ -20,7 +20,7 @@ impl StashHandle {
 
     /// Fetches the blob from the relay if this device doesn't have it yet.
     /// `Ok(None)` if the item or attachment is gone.
-    pub async fn item_get_attachment(&self, id: Vec<u8>, blob_id: Vec<u8>) -> Result<Option<Vec<u8>>, ApiError> {
+    pub async fn item_get_attachment(&self, id: String, blob_id: String) -> Result<Option<Vec<u8>>, ApiError> {
         Ok(self.session.attachment(to_item_id(id)?, to_blob_id(blob_id)?).await?)
     }
 }

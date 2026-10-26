@@ -20,14 +20,14 @@ impl Session {
         let mut engine = self.engine.lock().await;
         let (leave, rotate) = engine.remove_device(device_id)?;
 
-        if let Err(e) = sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Membership(leave.clone())).await {
-            eprintln!("stash-engine: failed to broadcast member removal: {e}");
+        if let Err(e) = sync::broadcast(&engine, &self.relay(), &LogEntry::Membership(leave.clone())).await {
+            eprintln!("stash-session: failed to broadcast member removal: {e}");
         }
-        if let Err(e) = sync::broadcast_epoch_rotate(&engine, &self.mailbox_client, &rotate).await {
-            eprintln!("stash-engine: failed to broadcast epoch rotation: {e}");
+        if let Err(e) = sync::broadcast_epoch_rotate(&engine, &self.relay(), &rotate).await {
+            eprintln!("stash-session: failed to broadcast epoch rotation: {e}");
         }
-        if let Err(e) = sync::notify_removed(&engine, &self.mailbox_client, device_id, &leave, &rotate).await {
-            eprintln!("stash-engine: failed to tell the removed device: {e}");
+        if let Err(e) = sync::notify_removed(&engine, &self.relay(), device_id, &leave, &rotate).await {
+            eprintln!("stash-session: failed to tell the removed device: {e}");
         }
         drop(engine);
         self.emit(SessionEvent::MemberLeft(device_id));

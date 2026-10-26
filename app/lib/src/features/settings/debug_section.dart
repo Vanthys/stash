@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -51,10 +50,7 @@ class _DebugBodyState extends State<DebugBody> {
         'Platform',
         '${Platform.operatingSystem} ${Platform.operatingSystemVersion}',
       ),
-      (
-        'Device ID',
-        id == null ? '—' : base64Url.encode(id).replaceAll('=', ''),
-      ),
+      ('Device ID', id ?? '—'),
       ('Stash state', service.lifecycle.name),
       ('Relay', _relayUrl ?? (service.hasRelay ? 'configured' : 'none')),
       ('Background sync', service.sync.backgroundSyncOn ? 'on' : 'off'),

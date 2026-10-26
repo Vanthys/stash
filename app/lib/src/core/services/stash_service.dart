@@ -56,7 +56,7 @@ class StashService extends ChangeNotifier {
   /// False while detached. Timers that can outlive their screen must check this before using [handle].
   bool get hasHandle => _handle != null;
 
-  Uint8List? ownDeviceId;
+  String? ownDeviceId;
   bool hasRelay = false;
 
   /// Another device removed this one. Nothing syncs until local data is reset.
@@ -112,15 +112,6 @@ class StashService extends ChangeNotifier {
       relayUrl: await _identityStore.relayUrl(),
       relayPassphrase: await _identityStore.relayPassphrase(),
     );
-  }
-
-  /// Needed for relay changes: the relay client is fixed at construction.
-  Future<void> reopen() async {
-    final identity = await _identityStore.read();
-    if (identity == null || _handle == null) return;
-    final wasJoining = lifecycle == StashLifecycle.joining;
-    await _detach();
-    await _attach(await _openExisting(identity), joining: wasJoining);
   }
 
   /// A null `relayUrl` means local-only use.
@@ -256,9 +247,6 @@ class StashService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> refreshAll() =>
-      Future.wait([items.refresh(), devices.refresh()]);
-
   void _onEvent(StashEvent event) {
     switch (event) {
       case StashEvent_ItemUpsert(:final field0):
@@ -275,8 +263,8 @@ class StashService extends ChangeNotifier {
           itemId,
           TransferProgressInfo(
             direction: direction,
-            sentBytes: sentBytes.toInt(),
-            totalBytes: totalBytes.toInt(),
+            sentBytes: sentBytes,
+            totalBytes: totalBytes,
           ),
         );
       case StashEvent_MemberJoined(:final field0):
@@ -304,27 +292,20 @@ class StashService extends ChangeNotifier {
   /// Null means nothing has arrived yet. Callers poll.
   Future<Uint8List?> pairingPollResponse() => handle.pairingPollResponse();
 
-  /// Adopts the group's relay from the response, since devices on different
-  /// relays can't sync.
+  /// Joins the group and moves to its relay from the response, if given,
+  /// since devices on different relays can't sync.
   Future<void> pairingApplyResponse(
     Uint8List responseBytes, {
     String? relayUrl,
     String? relayPassphrase,
   }) async {
-    await handle.pairingApplyResponse(responseBytes: responseBytes);
-    if (relayUrl != null &&
-        (relayUrl != await _identityStore.relayUrl() ||
-            relayPassphrase != await _identityStore.relayPassphrase())) {
-      await _identityStore.saveRelayUrl(relayUrl);
-      await _identityStore.saveRelayPassphrase(relayPassphrase);
-      await reopen();
-    } else {
-      await refreshAll();
-    }
-    // After any relay switch above, so it goes out on the group's relay.
-    try {
-      await handle.pairingAnnounce();
-    } catch (_) {}
+    await handle.pairingJoin(
+      responseBytes: responseBytes,
+      relayUrl: relayUrl,
+      relayPassphrase: relayPassphrase,
+    );
+    if (relayUrl != null) await _saveRelay(relayUrl, relayPassphrase);
+    await devices.refresh();
     if (lifecycle == StashLifecycle.joining) await _completeJoin();
   }
 
@@ -349,14 +330,20 @@ class StashService extends ChangeNotifier {
 
   Future<String?> relayPassphrase() => _identityStore.relayPassphrase();
 
-  /// Reopens the stash so the change applies now.
+  /// Applies right away, without reopening the stash.
   Future<void> setRelay({
     required String? url,
     required String? passphrase,
   }) async {
+    await handle.setRelay(relayUrl: url, relayPassphrase: passphrase);
+    await _saveRelay(url, passphrase);
+  }
+
+  Future<void> _saveRelay(String? url, String? passphrase) async {
     await _identityStore.saveRelayUrl(url);
     await _identityStore.saveRelayPassphrase(passphrase);
-    await reopen();
+    hasRelay = url != null;
+    notifyListeners();
   }
 
   @override

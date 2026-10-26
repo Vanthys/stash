@@ -13,16 +13,11 @@ impl Session {
     /// Starts background sync, replacing any running loop. `direct_listen_addr`
     /// also accepts LAN peers.
     pub async fn start_sync(&self, direct_listen_addr: Option<String>) -> Result<(), SessionError> {
-        let listener = match direct_listen_addr {
-            Some(addr) => Some(DirectListener::bind(addr).await?),
+        let listener = match &direct_listen_addr {
+            Some(addr) => Some(DirectListener::bind(addr.as_str()).await?),
             None => None,
         };
-        let background = BackgroundSync::spawn(
-            Arc::clone(&self.engine),
-            self.mailbox_client.clone(),
-            listener,
-            POLL_INTERVAL,
-        );
+        let background = BackgroundSync::spawn(Arc::clone(&self.engine), self.relay(), listener, POLL_INTERVAL);
 
         let mut ticks = background.subscribe();
         let events = self.events.clone();
@@ -46,7 +41,7 @@ impl Session {
             }
         });
 
-        *self.background.lock().await = Some(background);
+        *self.background.lock().await = Some((background, direct_listen_addr));
         Ok(())
     }
 
@@ -57,8 +52,8 @@ impl Session {
     /// Pulls the mailbox and the control channel once.
     pub async fn sync_now(&self) -> Result<SyncSummary, SessionError> {
         let now = now_ms();
-        let mailbox = sync::pull_and_apply_shared(&self.engine, &self.mailbox_client, now).await?;
-        let control = sync::pull_and_apply_control_shared(&self.engine, &self.mailbox_client, now).await?;
+        let mailbox = sync::pull_and_apply_shared(&self.engine, &self.relay(), now).await?;
+        let control = sync::pull_and_apply_control_shared(&self.engine, &self.relay(), now).await?;
         self.report_inbound().await;
         Ok(SyncSummary {
             applied: mailbox.applied + control.applied,

@@ -142,14 +142,14 @@ class IdentityStore {
   // Local-only labels, not secret.
   static const _nicknamePrefix = 'stash.device_nickname.';
 
-  Future<String?> deviceNickname(Uint8List deviceId) async {
+  Future<String?> deviceNickname(String deviceId) async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString('$_nicknamePrefix${base64Encode(deviceId)}');
+    return prefs.getString('$_nicknamePrefix$deviceId');
   }
 
-  Future<void> saveDeviceNickname(Uint8List deviceId, String? nickname) async {
+  Future<void> saveDeviceNickname(String deviceId, String? nickname) async {
     final prefs = await SharedPreferences.getInstance();
-    final key = '$_nicknamePrefix${base64Encode(deviceId)}';
+    final key = '$_nicknamePrefix$deviceId';
     if (nickname == null || nickname.trim().isEmpty) {
       await prefs.remove(key);
     } else {

@@ -282,7 +282,7 @@ class _InviteTab extends StatefulWidget {
 
 class _InviteTabState extends State<_InviteTab> {
   final _name = TextEditingController();
-  Uint8List? _deviceId;
+  String? _deviceId;
   String? _responseCode;
   PairAcceptResult? _result;
   bool _finished = false;
@@ -329,7 +329,7 @@ class _InviteTabState extends State<_InviteTab> {
           : 'The new device is using a different relay (${request.relayUrl}).';
       mismatch += ' Scan the code below on it.';
     }
-    final deviceId = Uint8List.fromList(result.deviceId);
+    final deviceId = result.deviceId;
     final suggested = (request.deviceName ?? '').trim();
     final name = suggested.isEmpty ? 'Unknown device' : suggested;
     await service.devices.setNickname(deviceId, name);
