@@ -30,16 +30,30 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # Lightweight Dart SDK (~1.5s) so flutter_rust_bridge_codegen can run standalone.
-      - uses: dart-lang/setup-dart@v1
+      # Setup Flutter to run just codegen for the Rust FFI glue.
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.6
+          channel: stable
+          cache: false
+
+      - name: cache pub dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            app/.dart_tool/build
+          key: pub-${{ runner.os }}-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
 
       - uses: taiki-e/install-action@v2
         with:
-          tool: flutter_rust_bridge_codegen@2.13.0
+          tool: just,flutter_rust_bridge_codegen@2.13.0
 
-      # bridge needs frb_generated.rs; this generates it standalone in ~3s without Flutter.
-      - name: generate Rust FFI glue
-        run: flutter_rust_bridge_codegen generate --no-deps-check --no-dart-format --no-build-runner
+      # bridge needs frb_generated.rs; just codegen produces both Rust and Dart glue.
+      - name: codegen
+        run: just codegen
 
       # App shares the workspace version. The relay has its own in server/Cargo.toml.
       - name: app version matches workspace
