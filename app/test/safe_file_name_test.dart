@@ -17,7 +17,14 @@ void main() {
     expect(safeFileName('a\u0000b'), 'a_b');
   });
 
-  test('falls back when empty', () {
+  test('drops trailing dots and spaces, and surrounding whitespace', () {
+    expect(safeFileName('report. . '), 'report');
+    expect(safeFileName('  notes.txt'), 'notes.txt');
+  });
+
+  test('falls back when nothing is left', () {
     expect(safeFileName(''), 'attachment');
+    expect(safeFileName('   '), 'attachment');
+    expect(safeFileName('.'), 'attachment');
   });
 }

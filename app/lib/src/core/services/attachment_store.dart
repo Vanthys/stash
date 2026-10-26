@@ -39,8 +39,11 @@ class AttachmentStore {
 
   static const _tempFilePrefix = 'stash_attachment_';
 
-  /// Decrypted temp files by path, with how many callers hold each.
+  /// Decrypted temp files by file name, with how many callers hold each.
+  /// Not by path: the separators in a path vary on Windows.
   final Map<String, int> _tempFileHolders = {};
+
+  static String _fileName(String path) => File(path).uri.pathSegments.last;
 
   /// Removes the plaintext thumbnail cache older versions kept.
   Future<void> init() async {
@@ -244,11 +247,11 @@ class AttachmentStore {
   /// file already holds them.
   Future<String?> tempFilePath(String itemId, AttachmentView attachment) async {
     final dir = await getTemporaryDirectory();
-    final file = File(
-      '${dir.path}/$_tempFilePrefix${safeFileName(attachment.blobId)}_${safeFileName(attachment.name)}',
-    );
+    final name =
+        '$_tempFilePrefix${safeFileName(attachment.blobId)}_${safeFileName(attachment.name)}';
+    final file = File('${dir.path}${Platform.pathSeparator}$name');
     // Held before writing, so a concurrent release can't delete it mid-write.
-    _tempFileHolders.update(file.path, (n) => n + 1, ifAbsent: () => 1);
+    _tempFileHolders.update(name, (n) => n + 1, ifAbsent: () => 1);
     try {
       if (await file.exists() && await file.length() == attachment.sizeBytes) {
         return file.path;
@@ -270,12 +273,13 @@ class AttachmentStore {
   /// Deletes the file once nothing holds it. Sync, so a new holder can't see
   /// it half-deleted. Leftovers (e.g. still open on Windows) go at next start.
   void releaseTempFile(String path) {
-    final holders = (_tempFileHolders[path] ?? 1) - 1;
+    final name = _fileName(path);
+    final holders = (_tempFileHolders[name] ?? 1) - 1;
     if (holders > 0) {
-      _tempFileHolders[path] = holders;
+      _tempFileHolders[name] = holders;
       return;
     }
-    _tempFileHolders.remove(path);
+    _tempFileHolders.remove(name);
     try {
       File(path).deleteSync();
     } catch (_) {
@@ -287,10 +291,10 @@ class AttachmentStore {
     try {
       final dir = await getTemporaryDirectory();
       await for (final entity in dir.list()) {
-        final name = entity.uri.pathSegments.last;
+        final name = _fileName(entity.path);
         if (entity is File &&
             name.startsWith(_tempFilePrefix) &&
-            !_tempFileHolders.containsKey(entity.path)) {
+            !_tempFileHolders.containsKey(name)) {
           await entity.delete();
         }
       }
