@@ -1,15 +1,7 @@
-use stash_schema::{ControlEnvelope, DeviceId, LogEntry};
+use stash_schema::{DeviceId, LogEntry};
 
-use super::{Session, SessionError, SessionEvent};
-use stash_engine::{EngineError, sync};
-
-/// `sync::push_control` for envelopes that may have failed to seal.
-async fn push_control(
-    client: &stash_transport::MailboxClient,
-    sealed: Result<Vec<ControlEnvelope>, EngineError>,
-) -> Result<(), sync::SyncError> {
-    sync::push_control(client, sealed?).await
-}
+use super::{Outbound, Session, SessionError, SessionEvent};
+use stash_engine::sync;
 
 impl Session {
     /// Including this device.
@@ -37,15 +29,14 @@ impl Session {
 
         self.emit(SessionEvent::MemberLeft(device_id));
         self.emit(SessionEvent::EpochChanged(rotate.epoch));
-        self.push(sealed_leave, "member removal").await;
-        if self.push(sealed_rotate, "epoch rotation").await
-            && let Err(e) = push_control(&self.relay(), control_rotate).await
-        {
-            log::warn!("failed to leave the epoch rotation on the control channel: {e}");
-        }
-        if let Err(e) = push_control(&self.relay(), notice).await {
-            log::warn!("failed to tell the removed device: {e}");
-        }
+        self.send_membership(sealed_leave.map(Outbound::Mailbox), "member removal")
+            .await;
+        self.send_membership(sealed_rotate.map(Outbound::Mailbox), "epoch rotation")
+            .await;
+        self.send_membership(control_rotate.map(Outbound::Control), "epoch rotation copy")
+            .await;
+        self.send_membership(notice.map(Outbound::Control), "removal notice")
+            .await;
         Ok(())
     }
 }

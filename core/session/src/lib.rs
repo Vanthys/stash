@@ -38,6 +38,22 @@ pub use stash_storage::StorageKey;
 /// One envelope per member, sealed under the engine lock for `Session::push`.
 type Sealed = Vec<(stash_schema::MailboxToken, stash_schema::WireEnvelope)>;
 
+/// A sealed membership message, for `Session::send_membership`.
+#[derive(Clone)]
+enum Outbound {
+    Mailbox(Sealed),
+    Control(Vec<stash_schema::ControlEnvelope>),
+}
+
+impl Outbound {
+    async fn send(self, client: &MailboxClient) -> Result<(), SyncError> {
+        match self {
+            Outbound::Mailbox(sealed) => sync::push_sealed(client, sealed).await,
+            Outbound::Control(sealed) => sync::push_control(client, sealed).await,
+        }
+    }
+}
+
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -262,6 +278,8 @@ pub struct Session {
     staged: StdMutex<HashMap<BlobId, Attachment>>,
     /// Blobs uploaded this session, so a retry skips them. `resync_all` clears it.
     uploaded: StdMutex<HashSet<BlobId>>,
+    /// Membership messages the relay didn't take, oldest first. Session-local.
+    unsent: StdMutex<Vec<(Outbound, String)>>,
     /// Set once `SessionEvent::RemovedFromGroup` was sent.
     removal_reported: StdMutex<bool>,
     thumbnails: ThumbnailStore,
@@ -291,6 +309,7 @@ impl Session {
             syncing: StdMutex::default(),
             staged: StdMutex::default(),
             uploaded: StdMutex::default(),
+            unsent: StdMutex::default(),
             removal_reported: StdMutex::default(),
             thumbnails,
         })
@@ -346,6 +365,35 @@ impl Session {
             log::warn!("failed to broadcast {what}: {e}");
         }
         pushed.is_ok()
+    }
+
+    /// Like `push`, but a message the relay didn't take is kept and sent again
+    /// with the unsynced items: unlike an item, nothing else would resend it.
+    async fn send_membership(&self, sealed: Result<Outbound, EngineError>, what: &str) {
+        let outbound = match sealed {
+            Ok(outbound) => outbound,
+            Err(e) => return log::warn!("failed to seal {what}: {e}"),
+        };
+        if let Err(e) = outbound.clone().send(&self.relay()).await {
+            log::warn!("failed to send {what}, will retry: {e}");
+            self.unsent.lock().unwrap().push((outbound, what.to_string()));
+        }
+    }
+
+    /// Sends the kept membership messages again, in order, until one fails.
+    async fn resend_membership(&self) {
+        let unsent = std::mem::take(&mut *self.unsent.lock().unwrap());
+        let mut pending = unsent.into_iter();
+        while let Some((outbound, what)) = pending.next() {
+            if let Err(e) = outbound.clone().send(&self.relay()).await {
+                log::warn!("failed to resend {what}: {e}");
+                let mut unsent = self.unsent.lock().unwrap();
+                // Ahead of any that failed meanwhile, to keep the order.
+                let newer = std::mem::take(&mut *unsent);
+                unsent.extend(std::iter::once((outbound, what)).chain(pending).chain(newer));
+                return;
+            }
+        }
     }
 
     fn set_synced(&self, item_id: ItemId, synced: bool) {

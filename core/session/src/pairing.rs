@@ -1,7 +1,7 @@
 use stash_schema::version::{self, Received};
 use stash_schema::{DeviceId, LogEntry, MembershipOp, PairResponse};
 
-use super::{Session, SessionError, SessionEvent};
+use super::{Outbound, Session, SessionError, SessionEvent};
 use stash_engine::sync;
 
 /// The existing device's side of a pairing.
@@ -41,7 +41,8 @@ impl Session {
             let sealed = engine.seal_for_all_members(&LogEntry::Membership(request.clone()));
             (response, sealed)
         };
-        self.push(sealed, "new member join").await;
+        self.send_membership(sealed.map(Outbound::Mailbox), "new member join")
+            .await;
 
         let mut device_id = None;
         let mut relay_error = None;

@@ -108,10 +108,16 @@ impl Session {
             unreachable!("edit_item always produces ItemOp::Add")
         };
         let mut snapshot = ItemSnapshot::new(&engine, item, false);
-        let sealed = engine.seal_for_all_members(&LogEntry::Item(op));
+        // Its blobs may not be on the relay yet. The upload in progress, or
+        // the retry of the failed one, broadcasts the edit with them.
+        let awaits_upload = !item.attachments.is_empty()
+            && (!self.is_synced(&item_id) || self.syncing.lock().unwrap().contains(&item_id));
+        let sealed = (!awaits_upload).then(|| engine.seal_for_all_members(&LogEntry::Item(op)));
         drop(engine);
 
-        snapshot.synced = self.push(sealed, "item edit").await;
+        if let Some(sealed) = sealed {
+            snapshot.synced = self.push(sealed, "item edit").await;
+        }
         self.set_synced(item_id, snapshot.synced);
         self.emit(SessionEvent::ItemUpsert(snapshot.clone()));
         Ok(Some(snapshot))
@@ -185,16 +191,20 @@ impl Session {
         // Re-read: the item may have been edited or removed during the upload.
         let engine = self.engine.lock().await;
         let item = engine.item(&item_id)?.clone();
+        let sent_version = item.modified_at;
         let sealed = uploaded.then(|| engine.seal_for_all_members(&LogEntry::Item(ItemOp::Add(item))));
         drop(engine);
 
-        let synced = match sealed {
+        let pushed = match sealed {
             Some(sealed) => self.push(sealed, "item").await,
             None => false,
         };
         let engine = self.engine.lock().await;
         // A remove during the push already cleared the item and told the UI.
-        let snapshot = ItemSnapshot::new(&engine, engine.item(&item_id)?, synced);
+        let item = engine.item(&item_id)?;
+        // An edit during the push wasn't sent, so the retry sends it.
+        let synced = pushed && item.modified_at == sent_version;
+        let snapshot = ItemSnapshot::new(&engine, item, synced);
         self.set_synced(item_id, synced);
         drop(engine);
         // Also ends the item's TransferProgress.
