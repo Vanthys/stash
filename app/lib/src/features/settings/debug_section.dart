@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -20,7 +19,6 @@ class DebugBody extends StatefulWidget {
 class _DebugBodyState extends State<DebugBody> {
   String? _version;
   String? _dataDir;
-  String? _relayUrl;
 
   @override
   void initState() {
@@ -33,9 +31,6 @@ class _DebugBodyState extends State<DebugBody> {
     }, onError: (_) {});
     service.dataDirPath().then((dir) {
       if (mounted) setState(() => _dataDir = dir);
-    }, onError: (_) {});
-    service.relayUrl().then((url) {
-      if (mounted) setState(() => _relayUrl = url);
     }, onError: (_) {});
   }
 
@@ -51,12 +46,9 @@ class _DebugBodyState extends State<DebugBody> {
         'Platform',
         '${Platform.operatingSystem} ${Platform.operatingSystemVersion}',
       ),
-      (
-        'Device ID',
-        id == null ? '—' : base64Url.encode(id).replaceAll('=', ''),
-      ),
+      ('Device ID', id ?? '—'),
       ('Stash state', service.lifecycle.name),
-      ('Relay', _relayUrl ?? (service.hasRelay ? 'configured' : 'none')),
+      ('Relay', service.relayUrl ?? 'none'),
       ('Background sync', service.sync.backgroundSyncOn ? 'on' : 'off'),
       ('Last sync', lastSync == null ? 'never' : lastSync.toIso8601String()),
       ('Sync error', service.sync.syncError ?? 'none'),

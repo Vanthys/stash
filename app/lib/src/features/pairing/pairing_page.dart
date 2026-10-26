@@ -10,7 +10,6 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
-import '../../rust_api.dart' show PairAcceptResult;
 import '../../core/utils/describe_error.dart';
 import 'pair_envelope.dart';
 import 'qr_scanner_page.dart';
@@ -282,7 +281,7 @@ class _InviteTab extends StatefulWidget {
 
 class _InviteTabState extends State<_InviteTab> {
   final _name = TextEditingController();
-  Uint8List? _deviceId;
+  String? _deviceId;
   String? _responseCode;
   PairAcceptResult? _result;
   bool _finished = false;
@@ -320,7 +319,7 @@ class _InviteTabState extends State<_InviteTab> {
 
   Future<void> _accept(StashService service, PairEnvelope request) async {
     final result = await service.devices.pairingAccept(request.bytes);
-    final ownUrl = await service.relayUrl();
+    final ownUrl = service.relayUrl;
     final ownPassphrase = await service.relayPassphrase();
     String? mismatch;
     if (request.carriesRelayInfo && request.relayUrl != ownUrl) {
@@ -329,7 +328,7 @@ class _InviteTabState extends State<_InviteTab> {
           : 'The new device is using a different relay (${request.relayUrl}).';
       mismatch += ' Scan the code below on it.';
     }
-    final deviceId = Uint8List.fromList(result.deviceId);
+    final deviceId = result.deviceId;
     final suggested = (request.deviceName ?? '').trim();
     final name = suggested.isEmpty ? 'Unknown device' : suggested;
     await service.devices.setNickname(deviceId, name);
@@ -445,7 +444,7 @@ class _JoinTabState extends State<_JoinTab> {
     final service = context.read<StashService>();
     try {
       final bytes = await service.pairingRequestBytes();
-      final relayUrl = await service.relayUrl();
+      final relayUrl = service.relayUrl;
       final deviceName = await suggestedDeviceName();
       if (!mounted) return;
       setState(() {

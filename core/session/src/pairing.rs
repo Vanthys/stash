@@ -37,8 +37,8 @@ impl Session {
         let request: MembershipOp = unwrap_pairing(version::decode(request_bytes))?;
         let mut engine = self.engine.lock().await;
         let response = engine.accept_pair_request(&request)?;
-        if let Err(e) = sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Membership(request.clone())).await {
-            eprintln!("stash-engine: failed to broadcast new member join: {e}");
+        if let Err(e) = sync::broadcast(&engine, &self.relay(), &LogEntry::Membership(request.clone())).await {
+            log::warn!("failed to broadcast new member join: {e}");
         }
         drop(engine);
 
@@ -46,8 +46,8 @@ impl Session {
         let mut relay_error = None;
         if let MembershipOp::Join { device, .. } = &request {
             device_id = Some(device.device_id);
-            if let Err(e) = sync::deliver_pair_response(&self.mailbox_client, &device.device_id, &response).await {
-                eprintln!("stash-engine: failed to deliver pair response via relay (manual QR/paste still works): {e}");
+            if let Err(e) = sync::deliver_pair_response(&self.relay(), &device.device_id, &response).await {
+                log::warn!("failed to deliver pair response via relay (manual QR/paste still works): {e}");
                 relay_error = Some(e.to_string());
             }
             self.emit(SessionEvent::MemberJoined(device.device_id));
@@ -68,7 +68,7 @@ impl Session {
     /// Checks the relay for a pair response. `Ok(None)` means nothing yet; keep polling.
     pub async fn poll_pair_response(&self) -> Result<Option<Vec<u8>>, SessionError> {
         let own_id = self.engine.lock().await.device_id();
-        let response = sync::poll_pair_response(&self.mailbox_client, &own_id).await?;
+        let response = sync::poll_pair_response(&self.relay(), &own_id).await?;
         Ok(response.map(|r| version::encode(&r)))
     }
 
@@ -77,7 +77,7 @@ impl Session {
     pub async fn announce_join(&self) -> Result<(), SessionError> {
         let engine = self.engine.lock().await;
         let join = LogEntry::Membership(engine.own_join_op());
-        Ok(sync::broadcast(&engine, &self.mailbox_client, &join).await?)
+        Ok(sync::broadcast(&engine, &self.relay(), &join).await?)
     }
 
     /// Whether `device_id` has sent anything valid since the process started.

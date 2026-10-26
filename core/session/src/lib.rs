@@ -3,6 +3,7 @@
 //! user action (store, broadcast, upload), and every change is reported on
 //! one `SessionEvent` stream, whether it was made here or by a peer.
 
+mod actions;
 mod attachments;
 mod items;
 mod members;
@@ -11,7 +12,7 @@ mod syncing;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 
 use stash_schema::version::VersionError;
 use stash_storage::{StorageError, ThumbnailStore};
@@ -29,7 +30,9 @@ pub use stash_crdt::{hlc, new_item_id};
 pub use stash_crypto::DeviceIdentity;
 pub use stash_engine::sync::SyncSummary;
 pub use stash_schema::{Attachment, BlobId, DeviceId, GroupId, ItemId, PROTOCOL_VERSION, StashItem};
-pub use stash_search::{GroupBy, GroupKey, ItemKind, Query, SortOrder, classify_attachment};
+pub use stash_search::{
+    GroupBy, GroupKey, ItemKind, Query, SortOrder, classify_attachment, classify_file, shared_kind,
+};
 pub use stash_storage::StorageKey;
 
 pub(crate) fn now_ms() -> u64 {
@@ -56,9 +59,38 @@ pub struct SessionConfig {
     /// Encrypts local data at rest. A wrong key fails `Start::Existing`.
     pub storage_key: StorageKey,
     /// `None` means no relay.
-    pub relay_url: Option<String>,
+    pub relay: Option<Relay>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Relay {
+    pub url: String,
     /// Only for a private relay. Empty means none. A wrong one shows up as sync errors.
-    pub relay_passphrase: Option<String>,
+    pub passphrase: Option<String>,
+}
+
+impl Relay {
+    /// The KDF behind a passphrase is slow, so this runs it on the blocking pool.
+    async fn connect(relay: Option<&Relay>) -> MailboxClient {
+        let Some(relay) = relay else {
+            return MailboxClient::disabled();
+        };
+        // An empty passphrase means no auth, not a token derived from "".
+        let auth_token = match relay.passphrase.clone().filter(|p| !p.is_empty()) {
+            Some(p) => Some(
+                tokio::task::spawn_blocking(move || stash_crypto::derive_relay_token(p.as_bytes()))
+                    .await
+                    .expect("relay token derivation never panics"),
+            ),
+            None => None,
+        };
+        MailboxClient::with_auth(relay.url.clone(), auth_token)
+    }
+}
+
+struct Connection {
+    relay: Option<Relay>,
+    client: MailboxClient,
 }
 
 /// An item as the app shows it.
@@ -196,9 +228,11 @@ type PendingSync = Arc<StdMutex<HashSet<ItemId>>>;
 
 pub struct Session {
     engine: Arc<AsyncMutex<Engine>>,
-    mailbox_client: MailboxClient,
+    /// Swapped by `set_relay`.
+    connection: RwLock<Connection>,
     events: broadcast::Sender<SessionEvent>,
-    background: AsyncMutex<Option<BackgroundSync>>,
+    /// With the address it listens on for LAN peers, if any.
+    background: AsyncMutex<Option<(BackgroundSync, Option<String>)>>,
     pending_sync: PendingSync,
     /// Items with a `sync_item` run in progress.
     syncing: StdMutex<HashSet<ItemId>>,
@@ -217,8 +251,7 @@ impl Session {
             identity,
             data_dir,
             storage_key,
-            relay_url,
-            relay_passphrase,
+            relay,
         } = config;
         let engine = match start {
             Start::Genesis => Engine::new_genesis_with_storage(identity, &data_dir, storage_key)?,
@@ -226,24 +259,11 @@ impl Session {
             Start::Existing => Engine::open(identity, &data_dir, storage_key)?,
         };
         let thumbnails = ThumbnailStore::open(data_dir.join("thumbnails"), storage_key)?;
-        // An empty passphrase means no auth, not a token derived from "".
-        // The KDF is slow, so run it on the blocking pool.
-        let auth_token = match relay_passphrase.filter(|p| !p.is_empty()) {
-            Some(p) => Some(
-                tokio::task::spawn_blocking(move || stash_crypto::derive_relay_token(p.as_bytes()))
-                    .await
-                    .expect("relay token derivation never panics"),
-            ),
-            None => None,
-        };
-        let mailbox_client = match relay_url {
-            Some(url) => MailboxClient::with_auth(url, auth_token),
-            None => MailboxClient::disabled(),
-        };
+        let client = Relay::connect(relay.as_ref()).await;
         let (events, _) = broadcast::channel(256);
         Ok(Self {
             engine: Arc::new(AsyncMutex::new(engine)),
-            mailbox_client,
+            connection: RwLock::new(Connection { relay, client }),
             events,
             background: AsyncMutex::new(None),
             pending_sync: Arc::default(),
@@ -253,6 +273,33 @@ impl Session {
             removal_reported: Arc::default(),
             thumbnails,
         })
+    }
+
+    /// For one call or task. `set_relay` may replace it at any time.
+    fn relay(&self) -> MailboxClient {
+        self.connection.read().unwrap().client.clone()
+    }
+
+    pub fn has_relay(&self) -> bool {
+        self.connection.read().unwrap().relay.is_some()
+    }
+
+    /// Switches relays without reopening. A running background sync restarts on the new one.
+    pub async fn set_relay(&self, relay: Option<Relay>) -> Result<(), SessionError> {
+        if self.connection.read().unwrap().relay == relay {
+            return Ok(());
+        }
+        let client = Relay::connect(relay.as_ref()).await;
+        *self.connection.write().unwrap() = Connection { relay, client };
+        // Blobs went to the old relay.
+        self.uploaded.lock().unwrap().clear();
+        let running = self.background.lock().await.take();
+        if let Some((background, listen_addr)) = running {
+            // Frees the LAN listener's address before binding it again.
+            drop(background);
+            self.start_sync(listen_addr).await?;
+        }
+        Ok(())
     }
 
     /// Events sent before subscribing are missed.

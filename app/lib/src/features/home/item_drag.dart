@@ -3,8 +3,6 @@ import 'package:provider/provider.dart';
 
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
-import '../../core/utils/item_ids.dart';
-import '../../rust_api.dart';
 
 /// Long-press an item to drag it onto a group or another item.
 class DraggableItem extends StatelessWidget {
@@ -39,7 +37,7 @@ class DraggableItem extends StatelessWidget {
 /// Whether [a] and [b] are in the same group, by [ItemsModel.groupOf].
 bool sameGroup(ItemsModel model, ItemView a, ItemView b) {
   final (ga, gb) = (model.groupOf(a), model.groupOf(b));
-  return ga != null && gb != null && bytesEqual(ga, gb);
+  return ga != null && gb != null && ga == gb;
 }
 
 /// A plain item or a collapsed group. Highlights while an item hovers over
@@ -57,7 +55,7 @@ class ItemDropTarget extends StatelessWidget {
     final model = context.read<ItemsModel>();
     return DragTarget<ItemView>(
       onWillAcceptWithDetails: (details) =>
-          !bytesEqual(details.data.id, target.id) &&
+          details.data.id != target.id &&
           !sameGroup(model, details.data, target),
       onAcceptWithDetails: (details) => model.groupWith(details.data, target),
       builder: (context, candidates, _) => AnimatedScale(

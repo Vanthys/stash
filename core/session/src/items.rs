@@ -149,7 +149,7 @@ impl Session {
         for item in &purged {
             for attachment in &item.attachments {
                 if let Err(e) = self.thumbnails.delete(&attachment.blob_id) {
-                    eprintln!("stash-engine: failed to delete expired thumbnail: {e}");
+                    log::warn!("failed to delete expired thumbnail: {e}");
                 }
             }
             self.pending_sync.lock().unwrap().remove(&item.item_id);
@@ -179,7 +179,7 @@ impl Session {
         let sealed = if uploaded {
             engine
                 .seal_for_all_members(&LogEntry::Item(ItemOp::Add(item)))
-                .map_err(|e| eprintln!("stash-engine: failed to seal item: {e}"))
+                .map_err(|e| log::warn!("failed to seal item: {e}"))
                 .ok()
         } else {
             None
@@ -187,10 +187,10 @@ impl Session {
         drop(engine);
 
         let synced = match sealed {
-            Some(sealed) => match sync::push_sealed(&self.mailbox_client, sealed).await {
+            Some(sealed) => match sync::push_sealed(&self.relay(), sealed).await {
                 Ok(()) => true,
                 Err(e) => {
-                    eprintln!("stash-engine: failed to broadcast item: {e}");
+                    log::warn!("failed to broadcast item: {e}");
                     false
                 }
             },
@@ -220,8 +220,8 @@ impl Session {
             }
             (item_ids, sealed_names)
         };
-        if let Err(e) = sync::push_sealed(&self.mailbox_client, sealed_names).await {
-            eprintln!("stash-engine: failed to resend group names: {e}");
+        if let Err(e) = sync::push_sealed(&self.relay(), sealed_names).await {
+            log::warn!("failed to resend group names: {e}");
         }
         let count = item_ids.len();
         for item_id in item_ids {
@@ -246,7 +246,7 @@ impl Session {
                 // Received from a peer and never fetched. Its sender uploads it.
                 Ok(None) => continue,
                 Err(e) => {
-                    eprintln!("stash-engine: failed to read attachment ciphertext for upload: {e}");
+                    log::warn!("failed to read attachment ciphertext for upload: {e}");
                     return false;
                 }
             };
@@ -254,7 +254,7 @@ impl Session {
             let events = self.events.clone();
             let offset = done;
             let result = self
-                .mailbox_client
+                .relay()
                 .put_blob_with_progress(ciphertext, move |sent_bytes, _| {
                     let _ = events.send(SessionEvent::TransferProgress {
                         item_id,
@@ -265,7 +265,7 @@ impl Session {
                 })
                 .await;
             if let Err(e) = result {
-                eprintln!("stash-engine: failed to upload attachment blob: {e}");
+                log::warn!("failed to upload attachment blob: {e}");
                 return false;
             }
             self.uploaded.lock().unwrap().insert(attachment.blob_id);
@@ -276,10 +276,10 @@ impl Session {
 
     /// Whether `op` reached every member. Failures are logged; the item reads as unsynced.
     async fn broadcast(&self, engine: &Engine, op: ItemOp, what: &str) -> bool {
-        match sync::broadcast(engine, &self.mailbox_client, &LogEntry::Item(op)).await {
+        match sync::broadcast(engine, &self.relay(), &LogEntry::Item(op)).await {
             Ok(()) => true,
             Err(e) => {
-                eprintln!("stash-engine: failed to broadcast {what}: {e}");
+                log::warn!("failed to broadcast {what}: {e}");
                 false
             }
         }

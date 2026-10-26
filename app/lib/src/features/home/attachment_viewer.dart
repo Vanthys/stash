@@ -14,7 +14,6 @@ import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/format_bytes.dart';
-import '../../rust_api.dart';
 
 /// Mobile has no user-visible filesystem to save into; the share sheet is the save action there.
 bool get _useShareSheet => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
@@ -25,7 +24,7 @@ IconData get saveIcon => _useShareSheet ? Icons.ios_share : Icons.save_alt;
 /// Saves an attachment: the share sheet on mobile, a save dialog elsewhere.
 Future<void> saveAttachment(
   BuildContext context,
-  Uint8List itemId,
+  String itemId,
   AttachmentView attachment,
 ) async {
   final model = context.read<ItemsModel>();
@@ -77,7 +76,7 @@ Future<void> saveAttachment(
 
 /// One attachment, full screen.
 class AttachmentViewerPage extends StatefulWidget {
-  final Uint8List itemId;
+  final String itemId;
   final AttachmentView attachment;
 
   const AttachmentViewerPage({
@@ -152,7 +151,7 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
             ),
             const SizedBox(width: 8),
             Text(
-              formatBytes(_attachment.sizeBytes.toInt()),
+              formatBytes(_attachment.sizeBytes),
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),

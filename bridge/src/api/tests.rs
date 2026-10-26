@@ -70,15 +70,30 @@ async fn an_item_with_a_file_converts_to_a_view_and_back() {
 async fn malformed_ids_are_errors_not_panics() {
     let dir = tempfile::tempdir().unwrap();
     let handle = new_handle(&dir).await;
-    assert!(handle.item_edit(vec![1, 2, 3], "x".into()).await.is_err());
+    // Not base64, and base64 of the wrong length.
+    assert!(handle.item_edit("not base64!".into(), "x".into()).await.is_err());
     assert!(
         handle
-            .item_add(String::new(), vec![vec![0; 5]], None, None)
+            .item_add(String::new(), vec![id_string(&[0; 5])], None, None)
             .await
             .is_err()
     );
-    assert!(handle.member_remove(Vec::new()).await.is_err());
-    assert!(!handle.member_heard_from(vec![0; 3]).await);
+    assert!(handle.member_remove(String::new()).await.is_err());
+    assert!(!handle.member_heard_from("AAAA".into()).await);
+}
+
+/// The app keys stored nicknames and pending devices by these strings.
+#[tokio::test]
+async fn ids_are_standard_padded_base64() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = new_handle(&dir).await;
+    let device_id = handle.own_device_id().await;
+    assert_eq!(device_id.len(), 44);
+    assert!(device_id.ends_with('='));
+    assert_eq!(
+        to_device_id(device_id.clone()).map(|id| id_string(&id)).unwrap(),
+        device_id
+    );
 }
 
 #[tokio::test]
@@ -90,4 +105,26 @@ async fn thumbhash_roundtrips_into_a_decodable_image() {
     let image = thumbhash_to_image(hash).await.unwrap();
     assert_eq!(&image[..4], b"RIFF");
     assert!(thumbhash_encode(vec![0; 4 * 200 * 200], 200, 200).await.is_err());
+}
+
+#[test]
+fn files_kind_is_the_shared_kind_or_file() {
+    let file = |name: &str, mime_type: &str| FileMeta {
+        name: name.into(),
+        mime_type: mime_type.into(),
+    };
+    assert_eq!(files_kind(Vec::new()), ItemKind::Text);
+    assert_eq!(
+        files_kind(vec![file("a.jpg", "image/jpeg"), file("b.png", "image/png")]),
+        ItemKind::Image
+    );
+    // The name decides when the MIME type is generic.
+    assert_eq!(
+        files_kind(vec![file("scan.PDF", "application/octet-stream")]),
+        ItemKind::Pdf
+    );
+    assert_eq!(
+        files_kind(vec![file("a.jpg", "image/jpeg"), file("b.mp4", "video/mp4")]),
+        ItemKind::File
+    );
 }

@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -7,7 +5,6 @@ import '../../core/widgets/text_prompt_dialog.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
-import '../../rust_api.dart';
 import '../pairing/pairing_page.dart';
 import 'readvert.dart';
 
@@ -47,8 +44,7 @@ class _DeviceTile extends StatelessWidget {
   const _DeviceTile({required this.member});
 
   String get _fingerprint {
-    final hex = base64Encode(member.deviceId)
-        .replaceAll(RegExp('[^A-Za-z0-9]'), '');
+    final hex = member.deviceId.replaceAll(RegExp('[^A-Za-z0-9]'), '');
     return hex.substring(0, hex.length < 12 ? hex.length : 12);
   }
 

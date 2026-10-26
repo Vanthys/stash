@@ -1,9 +1,6 @@
-import 'dart:typed_data';
-
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../rust_api.dart';
-import '../utils/item_ids.dart';
 
 /// Accepted devices not heard from yet, as base64 ids. A join that never
 /// completes would otherwise look like a working one.
@@ -15,25 +12,24 @@ class PendingMembers {
 
   bool get isEmpty => _ids?.isEmpty ?? true;
 
-  bool contains(Uint8List deviceId) => _ids?.contains(idKey(deviceId)) ?? false;
+  bool contains(String deviceId) => _ids?.contains(deviceId) ?? false;
 
-  Future<void> add(Uint8List deviceId) async {
-    (await _load()).add(idKey(deviceId));
+  Future<void> add(String deviceId) async {
+    (await _load()).add(deviceId);
     await _save();
   }
 
   /// Drops devices that are gone or have been heard from.
   Future<void> reconcile(
     List<DeviceView> members,
-    Future<bool> Function(Uint8List deviceId) heardFrom,
+    Future<bool> Function(String deviceId) heardFrom,
   ) async {
     final pending = await _load();
     if (pending.isEmpty) return;
     final before = pending.length;
-    final present = {for (final m in members) idKey(m.deviceId): m.deviceId};
-    for (final key in pending.toList()) {
-      final id = present[key];
-      if (id == null || await heardFrom(id)) pending.remove(key);
+    final present = {for (final m in members) m.deviceId};
+    for (final id in pending.toList()) {
+      if (!present.contains(id) || await heardFrom(id)) pending.remove(id);
     }
     if (pending.length != before) await _save();
   }

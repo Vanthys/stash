@@ -7,7 +7,6 @@ import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
-import '../../rust_api.dart';
 import 'attachment_thumbnail.dart';
 import 'attachment_viewer.dart';
 import 'burn_badge.dart';
@@ -269,10 +268,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     ItemView item,
     bool removed,
   ) {
-    final totalBytes = item.attachments.fold(
-      BigInt.zero,
-      (sum, a) => sum + a.sizeBytes,
-    );
+    final totalBytes = item.attachments.fold(0, (sum, a) => sum + a.sizeBytes);
     return Scaffold(
       appBar: StashAppBar(
         title: Text(_title(item), overflow: TextOverflow.ellipsis),
@@ -316,15 +312,11 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
                 const SizedBox(width: 8),
                 Tooltip(
                   message: formatAbsolute(
-                    DateTime.fromMillisecondsSinceEpoch(
-                      item.createdAtMs.toInt(),
-                    ),
+                    DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
                   ),
                   child: Text(
                     formatRelative(
-                      DateTime.fromMillisecondsSinceEpoch(
-                        item.createdAtMs.toInt(),
-                      ),
+                      DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
                     ),
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
@@ -332,7 +324,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
                 if (item.attachments.isNotEmpty) ...[
                   const SizedBox(width: 8),
                   Text(
-                    '· ${formatBytes(totalBytes.toInt())}',
+                    '· ${formatBytes(totalBytes)}',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
@@ -393,8 +385,8 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
             onTap: _openLink,
             child: Text(
               item.text,
-              style: const TextStyle(
-                color: Colors.blue,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.primary,
                 decoration: TextDecoration.underline,
               ),
             ),
@@ -421,7 +413,7 @@ class _AttachmentTile extends StatelessWidget {
             : Icon(kindIcon(attachment.kind)),
       ),
       title: Text(attachment.name, overflow: TextOverflow.ellipsis),
-      subtitle: Text(formatBytes(attachment.sizeBytes.toInt())),
+      subtitle: Text(formatBytes(attachment.sizeBytes)),
       trailing: IconButton(
         tooltip: 'Save',
         icon: Icon(saveIcon),

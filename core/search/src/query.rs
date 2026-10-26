@@ -89,6 +89,15 @@ pub enum GroupKey {
 }
 
 impl GroupKey {
+    /// The group an item of `kind` added now falls in.
+    pub fn for_new_item(kind: ItemKind, group_by: GroupBy) -> Self {
+        match group_by {
+            GroupBy::None => GroupKey::All,
+            GroupBy::Kind => GroupKey::Kind(kind),
+            GroupBy::Date => GroupKey::Date(DateBucket::Today),
+        }
+    }
+
     /// Stable id for UI keys and persisted collapse state.
     pub fn id(&self) -> &'static str {
         match self {
@@ -176,6 +185,14 @@ mod tests {
         // 2026-10-03 is 7 days back but still October.
         assert_eq!(DateBucket::of(NOW - 7 * DAY, NOW, 0), DateBucket::ThisMonth);
         assert_eq!(DateBucket::of(NOW - 10 * DAY, NOW, 0), DateBucket::Older);
+    }
+
+    #[test]
+    fn a_new_item_falls_in_its_kind_or_today() {
+        let group = |group_by| GroupKey::for_new_item(ItemKind::Pdf, group_by).id();
+        assert_eq!(group(GroupBy::None), "all");
+        assert_eq!(group(GroupBy::Kind), "kind:pdf");
+        assert_eq!(group(GroupBy::Date), "date:today");
     }
 
     #[test]

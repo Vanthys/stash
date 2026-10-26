@@ -4,7 +4,7 @@ import '../../core/utils/relative_time.dart';
 
 /// Marks an item that expires. Sits on top of cards, so it has its own backdrop
 class BurnBadge extends StatelessWidget {
-  final BigInt expiresAtMs;
+  final int expiresAtMs;
 
   const BurnBadge({super.key, required this.expiresAtMs});
 

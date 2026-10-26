@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
-import '../../rust_api.dart';
 
 class ResyncAllButton extends StatefulWidget {
   const ResyncAllButton({super.key});

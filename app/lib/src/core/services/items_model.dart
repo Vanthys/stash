@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../rust_api.dart';
-import '../utils/item_ids.dart';
+import '../../rust_api.dart' as rust show newItemSection;
 import '../utils/looks_like_url.dart';
 import 'attachment_store.dart';
 import 'previews.dart';
@@ -25,18 +25,18 @@ class ItemsModel extends ChangeNotifier {
   final List<PendingItem> pendingItems = [];
 
   /// Null if the item is no longer in the list.
-  ItemView? itemById(Uint8List id) {
+  ItemView? itemById(String id) {
     for (final item in items) {
-      if (bytesEqual(item.id, id)) return item;
+      if (item.id == id) return item;
     }
     return null;
   }
 
   /// Oldest first, which is the order a group is shown in.
-  List<ItemView> itemsInGroup(Uint8List groupId) {
+  List<ItemView> itemsInGroup(String groupId) {
     final members = [
       for (final item in items)
-        if (item.groupId != null && bytesEqual(item.groupId!, groupId)) item,
+        if (item.groupId == groupId) item,
     ];
     members.sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
     return members;
@@ -112,29 +112,29 @@ class ItemsModel extends ChangeNotifier {
   }
 
   void onUpsert(ItemView item) {
-    final idx = items.indexWhere((i) => bytesEqual(i.id, item.id));
+    final idx = items.indexWhere((i) => i.id == item.id);
     if (idx >= 0) {
       items[idx] = item;
     } else {
       items.insert(0, item);
     }
     // A finished upload always ends in an ItemUpsert.
-    _clearProgress(idKey(item.id));
+    _clearProgress(item.id);
     _scheduleQuery();
     notifyListeners();
   }
 
-  void onRemoved(Uint8List id) {
+  void onRemoved(String id) {
     final removed = itemById(id);
-    items.removeWhere((i) => bytesEqual(i.id, id));
+    items.removeWhere((i) => i.id == id);
     if (removed != null) _attachments.forget(removed.attachments);
-    _clearProgress(idKey(id));
+    _clearProgress(id);
     _scheduleQuery();
     notifyListeners();
   }
 
-  void onProgress(Uint8List id, TransferProgressInfo progress) =>
-      _progressNotifier(idKey(id)).value = progress;
+  void onProgress(String id, TransferProgressInfo progress) =>
+      _progressNotifier(id).value = progress;
 
   // --- Query ---------------------------------------------------------------
 
@@ -185,6 +185,13 @@ class ItemsModel extends ChangeNotifier {
     results = groups;
   }
 
+  /// The section key and label an item of [kind] added now shows under, in
+  /// the current grouping.
+  (String, String) newItemSection(ItemKind kind) {
+    final section = rust.newItemSection(kind: kind, groupBy: query.groupBy);
+    return (section.key, section.label);
+  }
+
   // --- Changes -------------------------------------------------------------
 
   /// Text plus any number of files, as one item. Returns once everything is
@@ -195,14 +202,14 @@ class ItemsModel extends ChangeNotifier {
   Future<void> addItem({
     String text = '',
     List<NewAttachment> files = const [],
-    Uint8List? groupId,
+    String? groupId,
     Duration? ttl,
   }) async {
     // Some apps share URLs with stray whitespace; a link is stored bare.
     if (looksLikeUrl(text)) text = text.trim();
     if (text.trim().isEmpty && files.isEmpty) return;
     final handle = _session.handle;
-    final ttlMs = ttl == null ? null : BigInt.from(ttl.inMilliseconds);
+    final ttlMs = ttl?.inMilliseconds;
     if (files.isEmpty) {
       await handle.itemAdd(
         text: text,
@@ -214,12 +221,16 @@ class ItemsModel extends ChangeNotifier {
     }
     final pending = PendingItem(
       files.length == 1 ? files.single.name : '${files.length} files',
-      _kindOfFiles(files),
+      filesKind(
+        files: [
+          for (final f in files) FileMeta(name: f.name, mimeType: f.mimeType),
+        ],
+      ),
     );
     pendingItems.insert(0, pending);
     notifyListeners();
     try {
-      final blobIds = <Uint8List>[];
+      final blobIds = <String>[];
       for (final file in files) {
         final bytes = await file.readBytes();
         final preview = await computePreview(
@@ -235,20 +246,13 @@ class ItemsModel extends ChangeNotifier {
         );
         blobIds.add(staged.blobId);
       }
-      final view = await handle.itemAdd(
+      await handle.itemAdd(
         text: text,
         attachments: blobIds,
         groupId: groupId,
         ttlMs: ttlMs,
       );
-      unawaited(
-        handle
-            .itemRetrySync(id: view.id)
-            .then(
-              (_) {},
-              onError: (Object e) => debugPrint('addItem: sync failed: $e'),
-            ),
-      );
+      // Rust uploads it in the background; the outcome arrives as an ItemUpsert.
       // So the real card replaces the placeholder in one frame, without waiting for the query debounce.
       await _runQuery();
     } finally {
@@ -274,21 +278,19 @@ class ItemsModel extends ChangeNotifier {
   }
 
   /// Last write wins. Attachments stay. False if the item is gone.
-  Future<bool> editText(Uint8List id, String text) async {
+  Future<bool> editText(String id, String text) async {
     final view = await _session.handle.itemEdit(id: id, text: text);
     return view != null;
   }
 
   /// The item's group, if it has others in it. A group id left on a lone
   /// item, as from before groups of one dissolved, counts as none.
-  Uint8List? groupOf(ItemView item) {
+  String? groupOf(ItemView item) {
     final groupId = item.groupId;
     if (groupId == null) return null;
     var count = 0;
     for (final other in items) {
-      if (other.groupId != null &&
-          bytesEqual(other.groupId!, groupId) &&
-          ++count == 2) {
+      if (other.groupId == groupId && ++count == 2) {
         return groupId;
       }
     }
@@ -297,9 +299,9 @@ class ItemsModel extends ChangeNotifier {
 
   /// Last write wins, on every device. Null takes the items out of their
   /// groups. A group left with a single item dissolves.
-  Future<void> setItemsGroup(List<Uint8List> ids, Uint8List? groupId) async {
+  Future<void> setItemsGroup(List<String> ids, String? groupId) async {
     await _session.handle.itemsSetGroup(ids: ids, groupId: groupId);
-    await _refreshNow();
+    await _queryNow();
   }
 
   /// Puts [dragged] in [target]'s group, starting a new one if the target is alone.
@@ -311,70 +313,52 @@ class ItemsModel extends ChangeNotifier {
     );
   }
 
-  Future<void> removeItem(Uint8List id) => removeItems([id]);
+  Future<void> removeItem(String id) => removeItems([id]);
 
   /// A group left with a single item dissolves.
-  Future<void> removeItems(List<Uint8List> ids) async {
+  Future<void> removeItems(List<String> ids) async {
     await _session.handle.itemsRemove(ids: ids);
-    await _refreshNow();
+    await _queryNow();
   }
 
   /// So the grid shows a local change in one step, without waiting for the
-  /// item events and the query debounce.
-  Future<void> _refreshNow() async {
+  /// query debounce. The items themselves update from their events.
+  Future<void> _queryNow() async {
     _queryDebounce?.cancel();
-    await refresh();
+    await _runQuery();
+    notifyListeners();
   }
 
   /// Last write wins, on every device. An empty name falls back to the first item.
-  Future<void> renameGroup(Uint8List groupId, String name) =>
+  Future<void> renameGroup(String groupId, String name) =>
       _session.handle.groupRename(groupId: groupId, name: name);
 
-  Future<void> removeGroup(Uint8List groupId) =>
+  Future<void> removeGroup(String groupId) =>
       removeItems([for (final item in itemsInGroup(groupId)) item.id]);
 
-  Future<void> retrySyncItem(Uint8List id) async {
+  Future<void> retrySyncItem(String id) async {
     await _session.handle.itemRetrySync(id: id);
   }
 
   // --- Attachments ---------------------------------------------------------
 
   Future<Uint8List?> attachmentBytes(
-    Uint8List itemId,
+    String itemId,
     AttachmentView attachment,
   ) => _attachments.bytes(itemId, attachment);
 
-  /// For images. A cache miss still decrypts the full attachment. Null if
-  /// [cancelled] before generating starts.
-  Future<Uint8List?> imageThumbnail(
-    Uint8List itemId,
+  /// Null if it has none or can't make one, and, without generating, if
+  /// [cancelled] by its turn. A cache miss decrypts the whole attachment.
+  Future<Uint8List?> thumbnail(
+    String itemId,
     AttachmentView attachment, {
-    int maxDimension = 400,
     bool Function()? cancelled,
-  }) => _attachments.imageThumbnail(
-    itemId,
-    attachment,
-    maxDimension: maxDimension,
-    cancelled: cancelled,
-  );
-
-  /// For other thumbnail generation, so it shares the image limit.
-  Future<T?> runThumbnailJob<T>(
-    Future<T> Function() job, {
-    bool Function()? cancelled,
-  }) => _attachments.thumbnailJobs.run(job, cancelled: cancelled);
-
-  /// Doesn't generate a thumbnail on a miss.
-  Future<Uint8List?> cachedThumbnail(AttachmentView attachment) =>
-      _attachments.cachedThumbnail(attachment);
-
-  Future<void> cacheThumbnail(AttachmentView attachment, Uint8List bytes) =>
-      _attachments.cacheThumbnail(attachment, bytes);
+  }) => _attachments.thumbnail(itemId, attachment, cancelled: cancelled);
 
   /// For APIs that need a file path. Plaintext on disk: callers must pass the
   /// path to [releaseAttachmentTempFile].
   Future<String?> attachmentTempFilePath(
-    Uint8List itemId,
+    String itemId,
     AttachmentView attachment,
   ) => _attachments.tempFilePath(itemId, attachment);
 
@@ -384,8 +368,8 @@ class ItemsModel extends ChangeNotifier {
   // --- Transfer progress ---------------------------------------------------
 
   /// Null while no transfer is running.
-  ValueListenable<TransferProgressInfo?> transferProgress(Uint8List id) =>
-      _progressNotifier(idKey(id));
+  ValueListenable<TransferProgressInfo?> transferProgress(String id) =>
+      _progressNotifier(id);
 
   ValueNotifier<TransferProgressInfo?> _progressNotifier(String key) =>
       _transferProgress.putIfAbsent(key, () => ValueNotifier(null));
@@ -421,20 +405,4 @@ class PendingItem {
 
   final String label;
   final ItemKind kind;
-}
-
-/// Mirrors `classify_attachment` in core/search/src/kind.rs.
-ItemKind attachmentKindOf(String mimeType, String name) {
-  if (mimeType.startsWith('image/')) return ItemKind.image;
-  if (mimeType.startsWith('video/')) return ItemKind.video;
-  if (mimeType == 'application/pdf' || name.toLowerCase().endsWith('.pdf')) {
-    return ItemKind.pdf;
-  }
-  return ItemKind.file;
-}
-
-/// Mirrors `classify` in core/search/src/kind.rs for an item with files.
-ItemKind _kindOfFiles(List<NewAttachment> files) {
-  final kinds = files.map((f) => attachmentKindOf(f.mimeType, f.name)).toSet();
-  return kinds.length == 1 ? kinds.single : ItemKind.file;
 }

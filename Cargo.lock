@@ -1895,7 +1895,9 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 name = "stash-bridge"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "flutter_rust_bridge",
+ "log",
  "stash-session",
  "tempfile",
  "thumbhash",
@@ -1931,6 +1933,7 @@ name = "stash-engine"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "log",
  "stash-crdt",
  "stash-crypto",
  "stash-schema",
@@ -1980,6 +1983,7 @@ name = "stash-session"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "log",
  "stash-crdt",
  "stash-crypto",
  "stash-engine",

@@ -1,3 +1,5 @@
+import '../../core/services/stash_service.dart';
+
 /// A section of grid entries: items, pending items, and groups.
 class GridSection {
   GridSection(this.key, this.label, this.entries);
@@ -77,4 +79,35 @@ List<Object> _entries<T extends Object>(
     }
   }
   return entries;
+}
+
+/// Shows [pending] items in the sections they'll land in once stored, so a
+/// large file has a card from the start. [sectionOf] gives a kind's section
+/// key and label. Left out while searching text, which they can't match yet.
+List<GridSection> placePending(
+  List<GridSection> grid,
+  List<PendingItem> pending,
+  ItemQuery query, {
+  required (String key, String label) Function(ItemKind kind) sectionOf,
+}) {
+  if (query.text.trim().isNotEmpty) return grid;
+  final oldestFirst = query.sort == SortOrder.createdAsc;
+  int kindRank(String key) =>
+      ItemKind.values.indexWhere((kind) => sectionOf(kind).$1 == key);
+  // Oldest first, so the newest one ends up at the far end.
+  for (final item in pending.reversed) {
+    if (query.kinds.isNotEmpty && !query.kinds.contains(item.kind)) continue;
+    final (key, label) = sectionOf(item.kind);
+    var section = grid.where((s) => s.key == key).firstOrNull;
+    if (section == null) {
+      section = GridSection(key, label, []);
+      // Kind sections have a fixed order. Today comes first, or last when oldest first.
+      final index = query.groupBy == GroupBy.kind
+          ? grid.indexWhere((s) => kindRank(s.key) > item.kind.index)
+          : (oldestFirst ? -1 : 0);
+      grid.insert(index < 0 ? grid.length : index, section);
+    }
+    oldestFirst ? section.entries.add(item) : section.entries.insert(0, item);
+  }
+  return grid;
 }

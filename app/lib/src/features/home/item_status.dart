@@ -2,7 +2,6 @@
 import 'package:flutter/material.dart';
 
 import '../../core/services/stash_service.dart';
-import '../../rust_api.dart';
 
 class ItemStatusChip extends StatelessWidget {
   final ItemView item;
