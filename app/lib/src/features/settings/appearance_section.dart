@@ -2,6 +2,7 @@ import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/services/app_icon.dart';
 import '../../core/services/theme_settings.dart';
 import '../../core/services/window_chrome.dart';
 
@@ -88,6 +89,7 @@ class AppearanceBody extends StatelessWidget {
                 ],
               ),
             ),
+            if (AppIcon.supported) const _IconPicker(),
             if (WindowChrome.platformHasChrome) ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
@@ -99,6 +101,118 @@ class AppearanceBody extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+/// The launcher, taskbar or dock icon: follows the accent, or a fixed one.
+class _IconPicker extends StatelessWidget {
+  const _IconPicker();
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = context.watch<ThemeSettings>();
+    final theme = Theme.of(context);
+    final note = AppIcon.delayNote;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
+          child: Text('App icon', style: theme.textTheme.labelLarge),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _IconTile(
+                tooltip: settings.useSystemColors
+                    ? 'Match accent (neutral for system colors)'
+                    : 'Match accent',
+                icon: settings.useSystemColors
+                    ? AccentColor.neutral
+                    : settings.accent,
+                badge: Icons.palette_outlined,
+                selected: settings.icon == null,
+                onTap: () => settings.setIcon(null),
+              ),
+              for (final accent in AccentColor.values)
+                _IconTile(
+                  tooltip: accent.label,
+                  icon: accent,
+                  selected: settings.icon == accent,
+                  onTap: () => settings.setIcon(accent),
+                ),
+            ],
+          ),
+        ),
+        if (note != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(
+              note,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _IconTile extends StatelessWidget {
+  final String tooltip;
+  final AccentColor icon;
+  final IconData? badge;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _IconTile({
+    required this.tooltip,
+    required this.icon,
+    this.badge,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+      side: selected
+          ? BorderSide(color: scheme.onSurface, width: 2)
+          : BorderSide(color: scheme.outlineVariant),
+    );
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        shape: shape,
+        color: selected ? scheme.secondaryContainer : Colors.transparent,
+        child: InkWell(
+          customBorder: shape,
+          onTap: onTap,
+          child: SizedBox(
+            width: 52,
+            height: 52,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Image.asset(icon.iconAsset, width: 36, height: 36),
+                if (badge != null)
+                  Positioned(
+                    right: 3,
+                    bottom: 3,
+                    child: Icon(badge, size: 14, color: scheme.onSurface),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

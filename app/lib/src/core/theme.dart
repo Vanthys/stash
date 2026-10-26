@@ -2,16 +2,22 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 /// `amoled` makes the dark background pure black, with containers slightly
-/// lifted so they stay distinguishable. `systemScheme` overrides `seedColor`.
+/// lifted so they stay distinguishable. `systemScheme` overrides `seedColor`
+/// and `variant`.
 ThemeData stashTheme(
   Brightness brightness,
   Color seedColor, {
+  DynamicSchemeVariant variant = DynamicSchemeVariant.tonalSpot,
   bool amoled = false,
   ColorScheme? systemScheme,
 }) {
   var scheme =
       systemScheme ??
-      ColorScheme.fromSeed(seedColor: seedColor, brightness: brightness);
+      ColorScheme.fromSeed(
+        seedColor: seedColor,
+        brightness: brightness,
+        dynamicSchemeVariant: variant,
+      );
   if (amoled && brightness == Brightness.dark) {
     scheme = scheme.copyWith(
       surface: Colors.black,

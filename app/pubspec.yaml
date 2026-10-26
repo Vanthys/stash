@@ -64,6 +64,10 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    # Generated app icon per accent: the icon picker shows them, and the
+    # Linux and macOS runners load them to switch icons.
+    - assets/icon/app/
 
 # Vendored without its android platform, which breaks on AGP 9. See third_party/README.md.
 dependency_overrides:

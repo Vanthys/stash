@@ -1,10 +1,11 @@
 /// Generates the app icon for every platform: `just gen-icons`.
 ///
 /// The icon is three squircle layers stacked on the isometric grid, in one
-/// hue. It is built here from code, so there is no source drawing: change the
-/// constants below and re-run. Every shape is convex and filled with one colour
-/// or a two-stop linear gradient, which keeps it within what Android vector
-/// drawables can show, and lets [_rasterize] draw it without an SVG renderer.
+/// hue per accent colour. It is built here from code, so there is no source
+/// drawing: change the constants below and re-run. Every shape is a polygon
+/// filled with one colour or a two-stop linear gradient, which keeps it within
+/// what Android vector drawables can show, and lets [_rasterize] draw it
+/// without an SVG renderer.
 library;
 
 import 'dart:io';
@@ -15,20 +16,49 @@ import 'package:image/image.dart' as img;
 
 // --- Design ----------------------------------------------------------------
 
-const _hue = 110.0;
-const _saturation = 32.0;
+/// One colouring of the icon, named after the accent colour it goes with
+/// (`AccentColor` in lib/src/core/services/theme_settings.dart).
+class _Variant {
+  const _Variant(this.name, this.hue, this.saturation);
+  final String name;
+  final double hue, saturation;
+}
+
+/// The forest green the icon was designed in, and the default.
+const _forest = _Variant('green', 110, 32);
+
+/// Hues follow each accent's seed colour.
+const _variants = [
+  _forest,
+  _Variant('neutral', 110, 0),
+  _Variant('teal', 174, 32),
+  _Variant('blue', 207, 32),
+  _Variant('indigo', 231, 32),
+  _Variant('purple', 262, 32),
+  _Variant('pink', 340, 32),
+  _Variant('red', 4, 32),
+  _Variant('orange', 14, 32),
+];
 
 /// Lightness of each layer, bottom to top. Faces run from +8 to -4 of it, edges sit at -16.
 const _lights = [34.0, 46.0, 58.0];
 
 /// Behind the icon where a platform needs an opaque square: Android's
-/// adaptive background, iOS, and web maskable icons. A dark forest gradient,
-/// top to bottom, leaning slightly to the right.
-final _backgroundFrom = _hsl(_hue, 25, 20), _backgroundTo = _hsl(_hue, 27, 10);
+/// adaptive background, iOS, and web maskable icons. A dark gradient of the
+/// variant's hue, top to bottom, leaning slightly to the right.
+(int, int) _background(_Variant v) {
+  final s = v.saturation / _forest.saturation;
+  return (_hsl(v.hue, 25 * s, 20), _hsl(v.hue, 27 * s, 10));
+}
+
 const _backgroundAngle = 160.0;
 
-/// Line width of the monochrome icon, in the same units as the stack (154 wide).
-const _outlineWidth = 7.0;
+/// Opacity of each layer of the monochrome icon, bottom to top.
+const _monochromeOpacity = [0.45, 0.72, 1.0];
+
+/// Space between the layers of the monochrome icon, in the same units as the
+/// stack (154 wide). Smaller icons get wider gaps, so they stay open at 16px.
+double _gapFor(int size) => size <= 20 ? 14 : (size <= 32 ? 10 : 6);
 
 /// Layer thickness. Smaller icons get thinner layers and so wider gaps,
 /// which keeps the layers apart at 16px.
@@ -55,33 +85,25 @@ class _Gradient extends _Paint {
   final int from, to;
 }
 
-/// A line in the one colour the platform picks, for the monochrome icon.
-class _Line extends _Paint {
-  _Line(this.width);
-  final double width;
+/// A fill in the one colour the platform picks, for the monochrome icon.
+class _Ink extends _Paint {
+  _Ink(this.opacity);
+  final double opacity;
 }
 
-/// A convex polygon and how to fill it, or a line through [points].
+/// A polygon and how to fill it.
 class _Shape {
-  _Shape(this.points, this.paint, {this.closed = true});
+  _Shape(this.points, this.paint);
   final List<_Point> points;
   final _Paint paint;
-  final bool closed;
 
-  /// [f] must scale evenly in both directions, as every fit here does.
   _Shape map(_Point Function(_Point) f) =>
       _Shape(points.map(f).toList(), switch (paint) {
         _Gradient(:final start, :final end, :final from, :final to) =>
           _Gradient(f(start), f(end), from, to),
-        _Line(:final width) => _Line(
-          _distance(f(const _Point(0, 0)), f(_Point(width, 0))),
-        ),
-        final solid => solid,
-      }, closed: closed);
+        final other => other,
+      });
 }
-
-double _distance(_Point a, _Point b) =>
-    sqrt(pow(a.x - b.x, 2) + pow(a.y - b.y, 2));
 
 /// A squircle (|x|^5 + |y|^5 = 1) from -1 to 1.
 final _unit = List.generate(96, (i) {
@@ -127,22 +149,24 @@ List<double> _layerCentres(double depth) {
 
 /// The icon. Each layer is its edge (the hull of its face and the face moved
 /// down by [depth]), then its face.
-List<_Shape> _icon({required double depth}) {
+List<_Shape> _icon({required double depth, _Variant variant = _forest}) {
   final reach = _unit.map((p) => _flat(p, 0).x).reduce(max);
   final shapes = <_Shape>[];
   for (final (i, cy) in _layerCentres(depth).indexed) {
     final top = _unit.map((p) => _flat(p, cy)).toList();
     final edge = _hull([...top, for (final p in top) _Point(p.x, p.y + depth)]);
     final light = _lights[i];
-    shapes.add(_Shape(edge, _Solid(_hsl(_hue, _saturation, light - 16))));
+    shapes.add(
+      _Shape(edge, _Solid(_hsl(variant.hue, variant.saturation, light - 16))),
+    );
     shapes.add(
       _Shape(
         top,
         _Gradient(
           _Point(-reach, cy - reach * 25.5 / 44),
           _Point(reach, cy + reach * 25.5 / 44),
-          _hsl(_hue, _saturation, light + 8),
-          _hsl(_hue, _saturation, light - 4),
+          _hsl(variant.hue, variant.saturation, light + 8),
+          _hsl(variant.hue, variant.saturation, light - 4),
         ),
       ),
     );
@@ -150,46 +174,98 @@ List<_Shape> _icon({required double depth}) {
   return shapes;
 }
 
-/// The icon as a line drawing, for monochrome use. Each layer is a loop round
-/// its visible edge: the front of its face, down a side, back along its
-/// bottom and up the other side. The top layer adds the back of its face.
-/// The rest of the lower faces is hidden under the layer above anyway.
-List<_Shape> _outline({required double depth}) {
-  final face = _unit.map((p) => _flat(p, 0)).toList();
-  int extreme(bool Function(_Point a, _Point b) better) =>
-      face.indexed.reduce((a, b) => better(b.$2, a.$2) ? b : a).$1;
-  final left = extreme((a, b) => a.x < b.x),
-      right = extreme((a, b) => a.x > b.x);
-  final bottom = extreme((a, b) => a.y > b.y);
-  // Indices from [from] to [to], going round the squircle in its own order.
-  List<int> arc(int from, int to) => [
-    for (
-      var i = from, n = 0;
-      n <= (to - from) % face.length;
-      i = (i + 1) % face.length, n++
-    )
-      i,
+/// The icon as a filled silhouette, for monochrome use: the platform picks
+/// the one colour. Each layer is its outline, cut back by [gap] where the
+/// layer above covers it, and the lower layers fade so the stack still reads
+/// as one at 16px.
+List<_Shape> _silhouette({required double depth, required double gap}) {
+  final edges = [
+    for (final cy in _layerCentres(depth))
+      _hull([
+        for (final p in _unit) ...[_flat(p, cy), _flat(p, cy + depth)],
+      ]),
   ];
-  final leftToRight = arc(left, right);
-  final front = leftToRight.contains(bottom)
-      ? leftToRight
-      : arc(right, left).reversed.toList();
-  final back = leftToRight.contains(bottom)
-      ? arc(right, left)
-      : leftToRight.reversed.toList();
-
-  final line = _Line(_outlineWidth);
-  final centres = _layerCentres(depth);
-  _Point at(int i, double cy) => _Point(face[i].x, face[i].y + cy);
   return [
-    for (final cy in centres)
-      _Shape([
-        for (final i in front) at(i, cy),
-        for (final i in front.reversed) at(i, cy + depth),
-      ], line),
-    _Shape([for (final i in back) at(i, centres.last)], line, closed: false),
+    for (var i = 0; i < 3; i++)
+      if (i == 2 ? edges[i] : _subtract(edges[i], _grow(edges[i + 1], gap))
+          case final visible?)
+        _Shape(visible, _Ink(_monochromeOpacity[i])),
   ];
 }
+
+/// [points] in clockwise order on screen.
+List<_Point> _clockwise(List<_Point> points) {
+  var area = 0.0;
+  for (var i = 0; i < points.length; i++) {
+    final (a, b) = (points[i], points[(i + 1) % points.length]);
+    area += a.x * b.y - b.x * a.y;
+  }
+  return area >= 0 ? points : points.reversed.toList();
+}
+
+/// Whether [p] lies inside the convex, clockwise [polygon].
+bool _inside(List<_Point> polygon, _Point p) {
+  for (var i = 0; i < polygon.length; i++) {
+    final (a, b) = (polygon[i], polygon[(i + 1) % polygon.length]);
+    if ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) < 0) return false;
+  }
+  return true;
+}
+
+/// Where the segment from [p] to [q] crosses [polygon]'s boundary, and the
+/// index of the edge it crosses.
+(_Point, int) _crossing(List<_Point> polygon, _Point p, _Point q) {
+  final (rx, ry) = (q.x - p.x, q.y - p.y);
+  for (var j = 0; j < polygon.length; j++) {
+    final (a, b) = (polygon[j], polygon[(j + 1) % polygon.length]);
+    final (sx, sy) = (b.x - a.x, b.y - a.y);
+    final d = rx * sy - ry * sx;
+    if (d == 0) continue;
+    final t = ((a.x - p.x) * sy - (a.y - p.y) * sx) / d;
+    final u = ((a.x - p.x) * ry - (a.y - p.y) * rx) / d;
+    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+      return (_Point(p.x + t * rx, p.y + t * ry), j);
+    }
+  }
+  throw StateError('segment does not cross the polygon');
+}
+
+/// The part of convex [a] outside convex [b], or null if [b] covers it all.
+/// The boundaries may cross only twice, as they do for the offset copies of
+/// one shape subtracted here.
+List<_Point>? _subtract(List<_Point> a, List<_Point> b) {
+  a = _clockwise(a);
+  b = _clockwise(b);
+  final start = a.indexWhere((p) => !_inside(b, p));
+  if (start < 0) return null;
+  final out = <_Point>[];
+  var entry = 0;
+  for (var k = 0; k < a.length; k++) {
+    final p = a[(start + k) % a.length], q = a[(start + k + 1) % a.length];
+    final pIn = _inside(b, p);
+    if (!pIn) out.add(p);
+    if (pIn == _inside(b, q)) continue;
+    final (x, edge) = _crossing(b, p, q);
+    if (!pIn) {
+      entry = edge;
+      out.add(x);
+    } else {
+      // Back along [b], against its direction, from where [a] went in.
+      for (var i = entry; i != edge; i = (i - 1 + b.length) % b.length) {
+        out.add(b[i]);
+      }
+      out.add(x);
+    }
+  }
+  return out;
+}
+
+/// Convex [polygon] grown by [r] all round.
+List<_Point> _grow(List<_Point> polygon, double r) => _hull([
+  for (final p in polygon)
+    for (var k = 0; k < 16; k++)
+      _Point(p.x + r * cos(k * pi / 8), p.y + r * sin(k * pi / 8)),
+]);
 
 /// [shapes] scaled so their widest extent covers [fraction] of a [size] square, centred in it.
 List<_Shape> _fit(List<_Shape> shapes, double size, double fraction) {
@@ -252,7 +328,7 @@ String _num(double v) => (v * 100).round() / 100 == v.roundToDouble()
 
 String _pathData(_Shape shape) =>
     '${shape.points.indexed.map((e) => '${e.$1 == 0 ? 'M' : 'L'}${_num(e.$2.x)},${_num(e.$2.y)}').join(' ')}'
-    '${shape.closed ? ' Z' : ''}';
+    ' Z';
 
 String _svg(List<_Shape> shapes) {
   final defs = <String>[];
@@ -262,10 +338,10 @@ String _svg(List<_Shape> shapes) {
     switch (shape.paint) {
       case _Solid(:final color):
         paths.add('  <path d="$d" fill="${_hex(color)}"/>');
-      case _Line(:final width):
+      case _Ink(:final opacity):
         paths.add(
-          '  <path d="$d" fill="none" stroke="currentColor" stroke-width="${_num(width)}" '
-          'stroke-linejoin="round" stroke-linecap="round"/>',
+          '  <path d="$d" fill="currentColor" fill-rule="evenodd"'
+          '${opacity < 1 ? ' fill-opacity="${_num(opacity)}"' : ''}/>',
         );
       case _Gradient(:final start, :final end, :final from, :final to):
         final id = 'g${defs.length}';
@@ -296,10 +372,10 @@ String _vectorDrawable(List<_Shape> shapes) {
         paths.add(
           '    <path android:pathData="$d" android:fillColor="${_hex(color)}" />',
         );
-      case _Line(:final width):
+      case _Ink(:final opacity):
         paths.add(
-          '    <path android:pathData="$d" android:strokeColor="#FFFFFF" android:strokeWidth="${_num(width)}"\n'
-          '        android:strokeLineJoin="round" android:strokeLineCap="round" />',
+          '    <path android:pathData="$d" android:fillColor="#FFFFFF" android:fillType="evenOdd"'
+          '${opacity < 1 ? ' android:fillAlpha="${_num(opacity)}"' : ''} />',
         );
       case _Gradient(:final start, :final end, :final from, :final to):
         paths.add('''
@@ -331,9 +407,10 @@ ${paths.join('\n')}
 
 // --- Raster output -------------------------------------------------------------
 
-/// Draws [shapes] onto a transparent [size] square. Coverage is exact
-/// across each pixel and sampled at 4 heights within it.
-img.Image _rasterize(List<_Shape> shapes, int size) {
+/// Draws [shapes] onto a transparent [size] square, with [_Ink] in [ink].
+/// Coverage is exact across each pixel and sampled at 4 heights within it.
+/// Polygons fill by the even-odd rule, so they need not be convex.
+img.Image _rasterize(List<_Shape> shapes, int size, {int ink = 0xFFFFFF}) {
   const rows = 4;
   // Straight (not premultiplied) RGBA, 0 to 1.
   final px = Float64List(size * size * 4);
@@ -347,33 +424,34 @@ img.Image _rasterize(List<_Shape> shapes, int size) {
       var (lo, hi) = (size, 0);
       for (var r = 0; r < rows; r++) {
         final sy = y + (r + 0.5) / rows;
-        var (left, right) = (double.infinity, double.negativeInfinity);
+        final crossings = <double>[];
         for (var i = 0; i < pts.length; i++) {
           final (a, b) = (pts[i], pts[(i + 1) % pts.length]);
           if ((a.y <= sy && sy < b.y) || (b.y <= sy && sy < a.y)) {
-            final x = a.x + (sy - a.y) / (b.y - a.y) * (b.x - a.x);
-            left = min(left, x);
-            right = max(right, x);
+            crossings.add(a.x + (sy - a.y) / (b.y - a.y) * (b.x - a.x));
           }
         }
-        if (left >= right) continue;
-        final from = max(0, left.floor()), to = min(size, right.ceil());
-        for (var x = from; x < to; x++) {
-          final overlap = min(x + 1.0, right) - max(x.toDouble(), left);
-          if (overlap > 0) coverage[x] += overlap / rows;
+        crossings.sort();
+        for (var k = 0; k + 1 < crossings.length; k += 2) {
+          final (left, right) = (crossings[k], crossings[k + 1]);
+          final from = max(0, left.floor()), to = min(size, right.ceil());
+          for (var x = from; x < to; x++) {
+            final overlap = min(x + 1.0, right) - max(x.toDouble(), left);
+            if (overlap > 0) coverage[x] += overlap / rows;
+          }
+          lo = min(lo, from);
+          hi = max(hi, to);
         }
-        lo = min(lo, from);
-        hi = max(hi, to);
       }
       for (var x = lo; x < hi; x++) {
         final cover = coverage[x];
         if (cover <= 0) continue;
-        final color = switch (shape.paint) {
-          _Solid(:final color) => color,
-          _Gradient g => _gradientAt(g, x + 0.5, y + 0.5),
-          _Line() => throw UnsupportedError('lines are only drawn as vectors'),
+        final (color, opacity) = switch (shape.paint) {
+          _Solid(:final color) => (color, 1.0),
+          _Gradient g => (_gradientAt(g, x + 0.5, y + 0.5), 1.0),
+          _Ink(:final opacity) => (ink, opacity),
         };
-        final a = min(1.0, cover);
+        final a = min(1.0, cover) * opacity;
         final i = (y * size + x) * 4;
         final dstA = px[i + 3];
         final outA = a + dstA * (1 - a);
@@ -414,14 +492,27 @@ int _gradientAt(_Gradient g, double x, double y) {
 }
 
 /// The icon at [size] pixels, its widest extent covering [fraction] of it.
-img.Image _png(int size, double fraction, {bool backdrop = false}) {
-  final icon = _fit(_icon(depth: _depthFor(size)), size.toDouble(), fraction);
-  return _rasterize([if (backdrop) _backdrop(size.toDouble()), ...icon], size);
+img.Image _png(
+  int size,
+  double fraction, {
+  bool backdrop = false,
+  _Variant variant = _forest,
+}) {
+  final icon = _fit(
+    _icon(depth: _depthFor(size), variant: variant),
+    size.toDouble(),
+    fraction,
+  );
+  return _rasterize([
+    if (backdrop) _backdrop(size.toDouble(), variant),
+    ...icon,
+  ], size);
 }
 
 /// The background gradient filling a [size] square, its line running at
 /// [_backgroundAngle] (clockwise from up) and reaching the corners, as in CSS.
-_Shape _backdrop(double size) {
+_Shape _backdrop(double size, [_Variant variant = _forest]) {
+  final (from, to) = _background(variant);
   final a = _backgroundAngle * pi / 180;
   final (dx, dy) = (sin(a), -cos(a));
   final half = size * (dx.abs() + dy.abs()) / 2;
@@ -431,8 +522,8 @@ _Shape _backdrop(double size) {
     _Gradient(
       _Point(c - dx * half, c - dy * half),
       _Point(c + dx * half, c + dy * half),
-      _backgroundFrom,
-      _backgroundTo,
+      from,
+      to,
     ),
   );
 }
@@ -450,6 +541,23 @@ void _write(String relative, Object content) {
   stdout.writeln('  $relative');
 }
 
+/// [_silhouette] drawn in [ink] at [size] pixels, for tray icons.
+img.Image _monochromePng(int size, int ink) => _rasterize(
+  _fit(
+    _silhouette(depth: _depthFor(size), gap: _gapFor(size)),
+    size.toDouble(),
+    0.94,
+  ),
+  size,
+  ink: ink,
+);
+
+/// The default variant keeps the plain file names, which the build files use.
+String _suffix(_Variant v) => v == _forest ? '' : '_${v.name}';
+
+const _generated =
+    'Generated by app/tool/icons/generate.dart. Do not edit; run `just gen-icons`.';
+
 void main() {
   stdout.writeln('Writing icons:');
 
@@ -457,57 +565,127 @@ void main() {
   _write('assets/icon/stash.svg', _svg(_fit(_icon(depth: _depth), 256, 0.9)));
   _write(
     'assets/icon/stash-monochrome.svg',
-    _svg(_fit(_outline(depth: _depth), 256, 0.86)),
+    _svg(_fit(_silhouette(depth: _depth, gap: _gapFor(256)), 256, 0.86)),
   );
 
-  // Android: an adaptive icon. The foreground sits in the 66dp safe zone of
-  // its 108dp canvas, since launchers may mask it to a circle. The monochrome
-  // layer is a line drawing, which the system tints with the theme colour.
-  const res = 'android/app/src/main/res';
-  _write(
-    '$res/drawable/ic_launcher_foreground.xml',
-    _vectorDrawable(_fitCircle(_icon(depth: _depth), 108, 32)),
-  );
-  _write(
-    '$res/drawable/ic_launcher_monochrome.xml',
-    _vectorDrawable(_fitCircle(_outline(depth: _depth), 108, 30)),
-  );
-  _write(
-    '$res/drawable/ic_launcher_background.xml',
-    _vectorDrawable([_backdrop(108)]),
-  );
-  _write('$res/mipmap-anydpi-v26/ic_launcher.xml', '''
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Generated by app/tool/icons/generate.dart. Do not edit; run `just gen-icons`. -->
-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/ic_launcher_background" />
-    <foreground android:drawable="@drawable/ic_launcher_foreground" />
-    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
-</adaptive-icon>
-''');
-  // Before Android 8, launchers show these as they are.
-  for (final (density, size) in [
-    ('mdpi', 48),
-    ('hdpi', 72),
-    ('xhdpi', 96),
-    ('xxhdpi', 144),
-    ('xxxhdpi', 192),
-  ]) {
+  // Every variant as a Flutter asset: the icon picker in settings shows
+  // these, and the Linux and macOS runners load them when switching icons.
+  for (final v in _variants) {
     _write(
-      '$res/mipmap-$density/ic_launcher.png',
-      img.encodePng(_png(size, 0.9)),
+      'assets/icon/app/${v.name}.png',
+      img.encodePng(_png(512, 0.9, variant: v)),
     );
   }
 
-  // Windows: one .ico with every size Explorer and the taskbar ask for.
-  _write(
-    'windows/runner/resources/app_icon.ico',
-    img.IcoEncoder().encodeImages([
-      for (final size in [16, 24, 32, 48, 64, 128, 256]) _png(size, 0.94),
-    ]),
-  );
+  // Tray icons, for when there is a tray: white for dark taskbars, black for
+  // light ones. Not bundled until something uses them.
+  for (final (tone, ink) in [('white', 0xFFFFFF), ('black', 0x000000)]) {
+    const sizes = [16, 20, 24, 32, 48];
+    for (final size in sizes) {
+      _write(
+        'assets/icon/tray/tray_${tone}_$size.png',
+        img.encodePng(_monochromePng(size, ink)),
+      );
+    }
+    _write(
+      'assets/icon/tray/tray_$tone.ico',
+      img.IcoEncoder().encodeImages([
+        for (final size in sizes) _monochromePng(size, ink),
+      ]),
+    );
+  }
 
-  // Linux: loaded at runtime by linux/runner/my_application.cc.
+  // Android: an adaptive icon per variant, each used by one launcher alias in
+  // AndroidManifest.xml. The foreground sits in the 66dp safe zone of its
+  // 108dp canvas, since launchers may mask it to a circle. The monochrome
+  // layer is shared; the system tints it with the theme colour.
+  const res = 'android/app/src/main/res';
+  _write(
+    '$res/drawable/ic_launcher_monochrome.xml',
+    _vectorDrawable(
+      _fitCircle(_silhouette(depth: _depth, gap: _gapFor(108)), 108, 30),
+    ),
+  );
+  for (final v in _variants) {
+    final s = _suffix(v);
+    _write(
+      '$res/drawable/ic_launcher_foreground$s.xml',
+      _vectorDrawable(_fitCircle(_icon(depth: _depth, variant: v), 108, 32)),
+    );
+    _write(
+      '$res/drawable/ic_launcher_background$s.xml',
+      _vectorDrawable([_backdrop(108, v)]),
+    );
+    _write('$res/mipmap-anydpi-v26/ic_launcher$s.xml', '''
+<?xml version="1.0" encoding="utf-8"?>
+<!-- $_generated -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_background$s" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground$s" />
+    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
+</adaptive-icon>
+''');
+    // Before Android 8, launchers show these as they are.
+    for (final (density, size) in [
+      ('mdpi', 48),
+      ('hdpi', 72),
+      ('xhdpi', 96),
+      ('xxhdpi', 144),
+      ('xxxhdpi', 192),
+    ]) {
+      _write(
+        '$res/mipmap-$density/ic_launcher$s.png',
+        img.encodePng(_png(size, 0.9, variant: v)),
+      );
+    }
+  }
+
+  // Windows: one .ico per variant with every size Explorer and the taskbar
+  // ask for. The default is also the .exe's own icon; the rest are embedded
+  // next to it for windows/runner/app_icon.cpp to switch to.
+  for (final v in _variants) {
+    _write(
+      'windows/runner/resources/app_icon${_suffix(v)}.ico',
+      img.IcoEncoder().encodeImages([
+        for (final size in [16, 24, 32, 48, 64, 128, 256])
+          _png(size, 0.94, variant: v),
+      ]),
+    );
+  }
+  String id(_Variant v) =>
+      v == _forest ? 'IDI_APP_ICON' : 'IDI_APP_ICON_${v.name.toUpperCase()}';
+  final others = _variants.where((v) => v != _forest).toList();
+  _write('windows/runner/app_icons.h', '''
+// $_generated
+#ifndef RUNNER_APP_ICONS_H_
+#define RUNNER_APP_ICONS_H_
+
+#include "resource.h"
+
+${[for (final (i, v) in others.indexed) '#define ${id(v)} ${201 + i}'].join('\n')}
+
+#ifndef RC_INVOKED
+struct AppIconResource {
+  const char* name;
+  int id;
+};
+
+inline constexpr AppIconResource kAppIcons[] = {
+${[for (final v in _variants) '    {"${v.name}", ${id(v)}},'].join('\n')}
+};
+#endif
+
+#endif  // RUNNER_APP_ICONS_H_
+''');
+  _write('windows/runner/app_icons.rc', '''
+// $_generated
+#include "app_icons.h"
+
+${[for (final v in others) '${id(v)} ICON "resources/app_icon${_suffix(v)}.ico"'].join('\n')}
+''');
+
+  // Linux: the window icon until the app picks the variant, loaded by
+  // linux/runner/my_application.cc.
   _write('linux/runner/resources/app_icon.png', img.encodePng(_png(512, 0.9)));
 
   // macOS: drawn into the 824px body Apple's grid leaves on a 1024px canvas.

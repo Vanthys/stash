@@ -57,11 +57,13 @@ class StashApp extends StatelessWidget {
                 theme: stashTheme(
                   Brightness.light,
                   themeSettings.accent.seed,
+                  variant: themeSettings.accent.variant,
                   systemScheme: system ? lightDynamic : null,
                 ),
                 darkTheme: stashTheme(
                   Brightness.dark,
                   themeSettings.accent.seed,
+                  variant: themeSettings.accent.variant,
                   amoled: themeSettings.amoled,
                   systemScheme: system ? darkDynamic : null,
                 ),

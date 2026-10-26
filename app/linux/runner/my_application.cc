@@ -2,6 +2,7 @@
 
 #include <flutter_linux/flutter_linux.h>
 
+#include "app_icon.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "window_chrome.h"
 
@@ -69,6 +70,7 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
   window_chrome_attach(view);
+  app_icon_attach(view, window);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
