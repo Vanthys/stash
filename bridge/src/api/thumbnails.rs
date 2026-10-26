@@ -47,14 +47,14 @@ pub async fn thumbhash_to_image(hash: Vec<u8>) -> Result<Vec<u8>, ApiError> {
 impl StashHandle {
     /// Keyed by attachment blob id.
     pub async fn thumbnail_get(&self, blob_id: Vec<u8>) -> Result<Option<Vec<u8>>, ApiError> {
-        self.thumbnails.get(&to_blob_id(blob_id)?).map_err(err)
+        Ok(self.session.thumbnail(&to_blob_id(blob_id)?)?)
     }
 
     pub async fn thumbnail_put(&self, blob_id: Vec<u8>, thumbnail: Vec<u8>) -> Result<(), ApiError> {
-        self.thumbnails.put(&to_blob_id(blob_id)?, &thumbnail).map_err(err)
+        Ok(self.session.put_thumbnail(&to_blob_id(blob_id)?, &thumbnail)?)
     }
 
     pub async fn thumbnail_delete(&self, blob_id: Vec<u8>) -> Result<(), ApiError> {
-        self.thumbnails.delete(&to_blob_id(blob_id)?).map_err(err)
+        Ok(self.session.delete_thumbnail(&to_blob_id(blob_id)?)?)
     }
 }

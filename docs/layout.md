@@ -23,16 +23,25 @@ stash/
 │   │       └── tokenize.rs          # Lowercase/diacritic-folding tokenizer
 │   ├── storage/                     # stash-storage (SQLite metadata + local blob disk store)
 │   ├── transport/                   # stash-transport (relay HTTP client via reqwest, direct TCP framing; no mDNS yet)
-│   └── engine/                      # stash-engine (Actor event loop, sync coordinator)
+│   ├── engine/                      # stash-engine (state machine, sync functions, background loop)
+│   │   └── src/
+│   │       ├── lib.rs               # Engine struct; unit tests split out to lib_tests.rs
+│   │       ├── lib_tests.rs
+│   │       ├── sync.rs              # Seal/open over the relay and direct TCP; tests in sync_tests.rs
+│   │       ├── sync_tests.rs
+│   │       └── background.rs
+│   └── session/                     # stash-session: a running stash (relay, background sync, events); the app's API
 │       └── src/
-│           ├── lib.rs               # Engine struct; unit tests split out to lib_tests.rs
-│           ├── lib_tests.rs
-│           ├── sync.rs              # Sync coordinator; unit tests split out to sync_tests.rs
-│           ├── sync_tests.rs
-│           └── background.rs
+│           ├── lib.rs               # Session, SessionEvent, ItemSnapshot, SessionError
+│           ├── items.rs             # Add/edit/group/remove, upload then broadcast, resync
+│           ├── attachments.rs       # Staging, fetch on demand, thumbnail cache
+│           ├── pairing.rs
+│           ├── members.rs
+│           ├── syncing.rs           # Background loop, sync now, peer changes as events
+│           └── tests.rs             # Protocol tests over a real relay
 │
-├── bridge/                          # Rust <-> Dart FFI boundary
-│   ├── Cargo.toml                   # Depends on stash-engine & flutter_rust_bridge
+├── bridge/                          # Rust <-> Dart FFI boundary: type conversion over Session, nothing else
+│   ├── Cargo.toml                   # Depends on stash-session & flutter_rust_bridge only
 │   └── src/
 │       ├── api/                     # Everything flutter_rust_bridge exposes to Dart
 │       │   ├── mod.rs               # StashHandle, ApiError, identity & lifecycle
@@ -41,8 +50,9 @@ stash/
 │       │   ├── attachments.rs
 │       │   ├── pairing.rs
 │       │   ├── members.rs
-│       │   ├── syncing.rs           # Background loop, sync now, event stream
-│       │   └── tests.rs
+│       │   ├── syncing.rs
+│       │   ├── thumbnails.rs        # WebP and ThumbHash encoding, thumbnail cache
+│       │   └── tests.rs             # Conversions and codecs
 │       └── lib.rs
 │
 ├── server/                          # Standalone Cloud Mailbox / Relay daemon

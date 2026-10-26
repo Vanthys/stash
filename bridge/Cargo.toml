@@ -8,22 +8,15 @@ license.workspace = true
 crate-type = ["cdylib", "staticlib", "lib"]
 
 [dependencies]
-stash-engine = { path = "../core/engine" }
+stash-session = { path = "../core/session" }
 flutter_rust_bridge = "=2.13.0"
-stash-schema = { version = "0.1.0", path = "../core/schema" }
-stash-crypto = { version = "0.1.0", path = "../core/crypto" }
-stash-transport = { version = "0.1.0", path = "../core/transport" }
 tokio = { version = "1.53.1", features = ["sync", "rt-multi-thread", "macros", "time"] }
-async-stream = "0.3.6"
-futures-core = "0.3.34"
-futures-util = "0.3.34"
-stash-crdt = { version = "0.1.0", path = "../core/crdt" }
-stash-search = { version = "0.1.0", path = "../core/search" }
-stash-storage = { version = "0.1.0", path = "../core/storage" }
 webp = { version = "0.3.1", default-features = false }
 thumbhash = "0.1.0"
 
 [dev-dependencies]
-axum = "0.7"
-stash-server = { path = "../server" }
 tempfile = "3.27.0"
+
+[lints.rust]
+# Set by flutter_rust_bridge_codegen while it expands `#[frb]` attributes.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frb_expand)"] }

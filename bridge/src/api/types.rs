@@ -1,4 +1,5 @@
-use super::*;
+use flutter_rust_bridge::frb;
+use stash_session::{Attachment, DeviceId, ItemSnapshot, SessionEvent, SyncSummary};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemView {
@@ -20,6 +21,26 @@ pub struct ItemView {
     pub kind: ItemKind,
 }
 
+impl From<ItemSnapshot> for ItemView {
+    fn from(snapshot: ItemSnapshot) -> Self {
+        let item = snapshot.item;
+        let (created_ms, _, _) = stash_session::hlc::unpack(item.created_at);
+        let (modified_ms, _, _) = stash_session::hlc::unpack(item.modified_at);
+        Self {
+            id: item.item_id.to_vec(),
+            text: item.text,
+            attachments: item.attachments.iter().map(AttachmentView::from).collect(),
+            group_id: item.group_id.map(|id| id.to_vec()),
+            group_name: snapshot.group_name,
+            created_at_ms: created_ms,
+            modified_at_ms: modified_ms,
+            expires_at_ms: item.expires_at,
+            synced: snapshot.synced,
+            kind: snapshot.kind,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AttachmentView {
     /// Identifies the attachment within its item, and keys its thumbnail.
@@ -33,21 +54,24 @@ pub struct AttachmentView {
     pub preview: Option<Vec<u8>>,
 }
 
-impl AttachmentView {
-    pub(super) fn from_attachment(attachment: &Attachment) -> Self {
+impl From<&Attachment> for AttachmentView {
+    fn from(attachment: &Attachment) -> Self {
         Self {
             blob_id: attachment.blob_id.to_vec(),
             name: attachment.name.clone(),
             mime_type: attachment.mime_type.clone(),
             size_bytes: attachment.size_bytes,
-            kind: stash_search::classify_attachment(attachment).into(),
+            kind: stash_session::classify_attachment(attachment),
             preview: attachment.preview.clone(),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ItemKind {
+// Mirrored, so Dart gets the engine's own enums without a copy here.
+pub use stash_session::{GroupBy, ItemKind, SortOrder};
+
+#[frb(mirror(ItemKind))]
+pub enum _ItemKind {
     Text,
     Link,
     Image,
@@ -56,34 +80,8 @@ pub enum ItemKind {
     File,
 }
 
-impl From<stash_search::ItemKind> for ItemKind {
-    fn from(kind: stash_search::ItemKind) -> Self {
-        match kind {
-            stash_search::ItemKind::Text => Self::Text,
-            stash_search::ItemKind::Link => Self::Link,
-            stash_search::ItemKind::Image => Self::Image,
-            stash_search::ItemKind::Video => Self::Video,
-            stash_search::ItemKind::Pdf => Self::Pdf,
-            stash_search::ItemKind::File => Self::File,
-        }
-    }
-}
-
-impl From<ItemKind> for stash_search::ItemKind {
-    fn from(kind: ItemKind) -> Self {
-        match kind {
-            ItemKind::Text => Self::Text,
-            ItemKind::Link => Self::Link,
-            ItemKind::Image => Self::Image,
-            ItemKind::Video => Self::Video,
-            ItemKind::Pdf => Self::Pdf,
-            ItemKind::File => Self::File,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortOrder {
+#[frb(mirror(SortOrder))]
+pub enum _SortOrder {
     CreatedDesc,
     CreatedAsc,
     ModifiedDesc,
@@ -91,8 +89,8 @@ pub enum SortOrder {
     Relevance,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GroupBy {
+#[frb(mirror(GroupBy))]
+pub enum _GroupBy {
     None,
     Kind,
     Date,
@@ -123,30 +121,6 @@ pub struct ItemGroup {
     pub items: Vec<ItemView>,
 }
 
-impl ItemView {
-    /// The engine supplies the group's name.
-    pub(super) fn from_item(engine: &Engine, item: &StashItem, synced: bool) -> Self {
-        let (created_ms, _, _) = stash_crdt_hlc_unpack(item.created_at);
-        let (modified_ms, _, _) = stash_crdt_hlc_unpack(item.modified_at);
-        Self {
-            id: item.item_id.to_vec(),
-            text: item.text.clone(),
-            attachments: item.attachments.iter().map(AttachmentView::from_attachment).collect(),
-            group_id: item.group_id.map(|id| id.to_vec()),
-            group_name: item.group_id.and_then(|id| engine.group_name(&id)).map(str::to_string),
-            created_at_ms: created_ms,
-            modified_at_ms: modified_ms,
-            expires_at_ms: item.expires_at,
-            synced,
-            kind: stash_search::classify(item).into(),
-        }
-    }
-}
-
-fn stash_crdt_hlc_unpack(hlc: u64) -> (u64, u16, u8) {
-    stash_crdt::hlc::unpack(hlc)
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceView {
     pub device_id: Vec<u8>,
@@ -154,10 +128,10 @@ pub struct DeviceView {
 }
 
 impl DeviceView {
-    pub(super) fn from_identity(device: &DevicePublicIdentity, me: DeviceId) -> Self {
+    pub(super) fn new(device_id: DeviceId, me: DeviceId) -> Self {
         Self {
-            device_id: device.device_id.to_vec(),
-            is_self: device.device_id == me,
+            device_id: device_id.to_vec(),
+            is_self: device_id == me,
         }
     }
 }
@@ -176,8 +150,8 @@ pub struct SyncSummaryView {
     pub incompatible: usize,
 }
 
-impl From<sync::SyncSummary> for SyncSummaryView {
-    fn from(s: sync::SyncSummary) -> Self {
+impl From<SyncSummary> for SyncSummaryView {
+    fn from(s: SyncSummary) -> Self {
         Self {
             applied: s.applied,
             rejected: s.rejected,
@@ -194,6 +168,7 @@ pub enum TransferDirection {
 
 #[derive(Debug, Clone)]
 pub enum StashEvent {
+    /// Added or changed, here or by a peer.
     ItemUpsert(ItemView),
     ItemRemoved {
         id: Vec<u8>,
@@ -222,6 +197,43 @@ pub enum StashEvent {
     },
     /// Another member removed this device. Sent once; see `StashHandle::is_removed`.
     RemovedFromGroup,
+}
+
+impl StashEvent {
+    pub(super) fn from_session(event: SessionEvent, me: DeviceId) -> Self {
+        match event {
+            SessionEvent::ItemUpsert(snapshot) => Self::ItemUpsert(snapshot.into()),
+            SessionEvent::ItemRemoved(id) => Self::ItemRemoved { id: id.to_vec() },
+            SessionEvent::MemberJoined(device_id) => Self::MemberJoined(DeviceView::new(device_id, me)),
+            SessionEvent::MemberLeft(device_id) => Self::MemberLeft {
+                device_id: device_id.to_vec(),
+            },
+            SessionEvent::EpochChanged(epoch) => Self::EpochChanged { epoch },
+            SessionEvent::SyncCompleted { path, summary } => Self::SyncCompleted {
+                path: match path {
+                    stash_session::SyncPath::Direct => SyncPathView::Direct,
+                    stash_session::SyncPath::Relay => SyncPathView::Relay,
+                },
+                summary: summary.into(),
+            },
+            SessionEvent::TransferProgress {
+                item_id,
+                direction,
+                sent_bytes,
+                total_bytes,
+            } => Self::TransferProgress {
+                item_id: item_id.to_vec(),
+                direction: match direction {
+                    stash_session::TransferDirection::Upload => TransferDirection::Upload,
+                    stash_session::TransferDirection::Download => TransferDirection::Download,
+                },
+                sent_bytes,
+                total_bytes,
+            },
+            SessionEvent::SyncError(message) => Self::SyncError { message },
+            SessionEvent::RemovedFromGroup => Self::RemovedFromGroup,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -246,7 +246,7 @@ async fn device_offline_during_rotation_recovers_by_polling_its_control_token() 
     d.apply_membership_op(&c.own_join_op()).unwrap();
     d.epoch = a.current_epoch().cloned();
 
-    let (_leave, rotate) = a.remove_device(c.device_id(), 2).unwrap();
+    let (_leave, rotate) = a.remove_device(c.device_id()).unwrap();
     broadcast_epoch_rotate(&a, &client, &rotate).await.unwrap();
 
     // The epoch-2 copy went to D's epoch-2 mailbox, which D can't derive yet.
@@ -303,9 +303,9 @@ async fn device_offline_across_multiple_rotations_catches_up_in_one_poll() {
     d.epoch = a.current_epoch().cloned();
     let epoch_1 = d.current_epoch().cloned();
 
-    let (_leave1, rotate1) = a.remove_device(c.device_id(), 2).unwrap();
+    let (_leave1, rotate1) = a.remove_device(c.device_id()).unwrap();
     broadcast_epoch_rotate(&a, &client, &rotate1).await.unwrap();
-    let (_leave2, rotate2) = a.remove_device(e.device_id(), 3).unwrap();
+    let (_leave2, rotate2) = a.remove_device(e.device_id()).unwrap();
     broadcast_epoch_rotate(&a, &client, &rotate2).await.unwrap();
 
     assert_eq!(d.current_epoch(), epoch_1.as_ref());

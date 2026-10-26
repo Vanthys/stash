@@ -32,7 +32,7 @@ fn removed_device_is_excluded_from_the_next_epoch() {
     // Shortcut for pairing.
     c.epoch = a.current_epoch().cloned();
 
-    let (leave, rotate) = a.remove_device(c.device_id(), 2).unwrap();
+    let (leave, rotate) = a.remove_device(c.device_id()).unwrap();
     c.apply_membership_op(&leave).unwrap();
 
     let outcome = c.apply_epoch_rotation(&rotate).unwrap();
@@ -59,8 +59,8 @@ fn a_late_rotation_does_not_roll_the_epoch_back() {
         x.apply_membership_op(&d.own_join_op()).unwrap();
     }
 
-    let (_, rotate_2) = a.remove_device(c.device_id(), 2).unwrap();
-    let (_, rotate_3) = a.remove_device(d.device_id(), 3).unwrap();
+    let (_, rotate_2) = a.remove_device(c.device_id()).unwrap();
+    let (_, rotate_3) = a.remove_device(d.device_id()).unwrap();
 
     assert!(matches!(
         b.apply_epoch_rotation(&rotate_3).unwrap(),
@@ -84,7 +84,7 @@ fn a_rotation_from_before_a_device_joined_does_not_mark_it_removed() {
     let mut b = Engine::new_genesis(DeviceIdentity::generate());
     let c = Engine::new_genesis(DeviceIdentity::generate());
     a.apply_membership_op(&c.own_join_op()).unwrap();
-    let (_, rotate_2) = a.remove_device(c.device_id(), 2).unwrap();
+    let (_, rotate_2) = a.remove_device(c.device_id()).unwrap();
 
     // B joins after the rotation, so it has no wrap in it.
     a.apply_membership_op(&b.own_join_op()).unwrap();
@@ -105,7 +105,7 @@ fn a_late_catchup_response_does_not_roll_the_epoch_back() {
     two_members_and_a_third(&mut a, &mut b, &c);
 
     let old_answer = a.handle_catchup_request(&b.request_catchup()).unwrap();
-    let (_, rotate_2) = a.remove_device(c.device_id(), 2).unwrap();
+    let (_, rotate_2) = a.remove_device(c.device_id()).unwrap();
     b.apply_epoch_rotation(&rotate_2).unwrap();
 
     let a_x25519 = a.public_identity().x25519_public;
@@ -124,7 +124,7 @@ fn a_device_offline_during_rotation_recovers_via_the_control_channel() {
     d.apply_membership_op(&c.own_join_op()).unwrap();
     d.epoch = a.current_epoch().cloned();
 
-    let (leave, rotate) = a.remove_device(c.device_id(), 2).unwrap();
+    let (leave, rotate) = a.remove_device(c.device_id()).unwrap();
     let _ = leave;
 
     let (_regular_token, regular_envelope) = a
@@ -523,7 +523,7 @@ fn a_removed_device_knows_it_and_its_replayed_join_is_refused() {
     deliver(&a, &mut b, &LogEntry::Membership(c.own_join_op())).unwrap();
     assert!(!c.is_removed());
 
-    let (leave, rotate) = a.remove_device(c.device_id(), 2).unwrap();
+    let (leave, rotate) = a.remove_device(c.device_id()).unwrap();
     b.apply_epoch_rotation(&rotate).unwrap();
     deliver(&a, &mut b, &LogEntry::Membership(leave)).unwrap();
     assert!(!b.is_active_member(&c.device_id()));
@@ -776,4 +776,32 @@ fn editing_keeps_the_expiry() {
     let id = item_id_of(&op);
     a.edit_item(now() + 1, id, "final").unwrap();
     assert_eq!(a.get_item(&id).unwrap().expires_at, Some(now() + 60_000));
+}
+
+#[test]
+fn remote_item_ops_are_reported_once_each() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let group = new_item_id();
+
+    let first = a.add_item(now(), "first", Vec::new(), Some(group)).unwrap();
+    let second = a.add_item(now(), "second", Vec::new(), Some(group)).unwrap();
+    let edit = a.edit_item(now(), item_id_of(&first), "first, edited").unwrap();
+    for op in [first.clone(), second.clone(), edit] {
+        b.apply_remote_item_op(now(), op);
+    }
+    assert_eq!(b.take_remote_changes(), vec![item_id_of(&first), item_id_of(&second)]);
+    assert!(b.take_remote_changes().is_empty());
+
+    // A name changes how every member shows.
+    b.apply_remote_item_op(now(), a.name_group(now(), group, "Trip"));
+    let mut named = b.take_remote_changes();
+    named.sort();
+    let mut members = vec![item_id_of(&first), item_id_of(&second)];
+    members.sort();
+    assert_eq!(named, members);
+
+    // Local ops aren't remote changes.
+    b.add_item(now(), "local", Vec::new(), None).unwrap();
+    assert!(b.take_remote_changes().is_empty());
 }

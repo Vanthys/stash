@@ -1,0 +1,20 @@
+[package]
+name = "stash-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stash-crdt = { path = "../crdt" }
+stash-crypto = { path = "../crypto" }
+stash-engine = { path = "../engine" }
+stash-schema = { path = "../schema" }
+stash-search = { path = "../search" }
+stash-storage = { path = "../storage" }
+stash-transport = { path = "../transport" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
+
+[dev-dependencies]
+axum = "0.7"
+stash-server = { path = "../../server" }
+tempfile = "3.27.0"
