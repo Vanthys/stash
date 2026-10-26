@@ -52,7 +52,7 @@ jobs:
           RUST_LOG: error
 
       - name: upload generated glue
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: codegen-output
           path: |
@@ -76,7 +76,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: download generated glue
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: codegen-output
 
@@ -118,7 +118,7 @@ jobs:
           cache: false
 
       - name: cache pub dependencies
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@v6
         with:
           path: |
             ~/.pub-cache
@@ -128,7 +128,7 @@ jobs:
             pub-${{ runner.os }}-
 
       - name: download generated glue
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: codegen-output
 
