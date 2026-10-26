@@ -217,6 +217,7 @@ class ItemsModel extends ChangeNotifier {
         groupId: groupId,
         ttlMs: ttlMs,
       );
+      await _queryNow();
       return;
     }
     final pending = PendingItem(
@@ -280,6 +281,7 @@ class ItemsModel extends ChangeNotifier {
   /// Last write wins. Attachments stay. False if the item is gone.
   Future<bool> editText(String id, String text) async {
     final view = await _session.handle.itemEdit(id: id, text: text);
+    await _queryNow();
     return view != null;
   }
 
@@ -330,8 +332,10 @@ class ItemsModel extends ChangeNotifier {
   }
 
   /// Last write wins, on every device. An empty name falls back to the first item.
-  Future<void> renameGroup(String groupId, String name) =>
-      _session.handle.groupRename(groupId: groupId, name: name);
+  Future<void> renameGroup(String groupId, String name) async {
+    await _session.handle.groupRename(groupId: groupId, name: name);
+    await _queryNow();
+  }
 
   Future<void> removeGroup(String groupId) =>
       removeItems([for (final item in itemsInGroup(groupId)) item.id]);

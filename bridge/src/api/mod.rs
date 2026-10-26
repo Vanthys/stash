@@ -245,15 +245,9 @@ impl StashHandle {
         let mut events = self.session.subscribe();
         let me = self.session.device_id().await;
         tokio::spawn(async move {
-            loop {
-                match events.recv().await {
-                    Ok(event) => {
-                        if sink.add(StashEvent::from_session(event, me)).is_err() {
-                            break; // Dart side unsubscribed / stream closed.
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            while let Some(event) = events.recv().await {
+                if sink.add(StashEvent::from_session(event, me)).is_err() {
+                    break; // Dart side unsubscribed / stream closed.
                 }
             }
         });

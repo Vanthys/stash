@@ -9,6 +9,7 @@ import 'package:pdfrx/pdfrx.dart';
 
 import '../../rust_api.dart';
 import '../utils/byte_lru.dart';
+import '../utils/safe_file_name.dart';
 import '../utils/task_queue.dart';
 
 /// Whether this attachment gets a thumbnail at all.
@@ -38,8 +39,11 @@ class AttachmentStore {
 
   static const _tempFilePrefix = 'stash_attachment_';
 
-  /// Decrypted temp files by path, with how many callers hold each.
+  /// Decrypted temp files by file name, with how many callers hold each.
+  /// Not by path: the separators in a path vary on Windows.
   final Map<String, int> _tempFileHolders = {};
+
+  static String _fileName(String path) => File(path).uri.pathSegments.last;
 
   /// Removes the plaintext thumbnail cache older versions kept.
   Future<void> init() async {
@@ -243,12 +247,11 @@ class AttachmentStore {
   /// file already holds them.
   Future<String?> tempFilePath(String itemId, AttachmentView attachment) async {
     final dir = await getTemporaryDirectory();
-    final name = attachment.name.isNotEmpty ? attachment.name : 'attachment';
-    final file = File(
-      '${dir.path}/$_tempFilePrefix${attachment.blobId.replaceAll('/', '_')}_$name',
-    );
+    final name =
+        '$_tempFilePrefix${safeFileName(attachment.blobId)}_${safeFileName(attachment.name)}';
+    final file = File('${dir.path}${Platform.pathSeparator}$name');
     // Held before writing, so a concurrent release can't delete it mid-write.
-    _tempFileHolders.update(file.path, (n) => n + 1, ifAbsent: () => 1);
+    _tempFileHolders.update(name, (n) => n + 1, ifAbsent: () => 1);
     try {
       if (await file.exists() && await file.length() == attachment.sizeBytes) {
         return file.path;
@@ -270,12 +273,18 @@ class AttachmentStore {
   /// Deletes the file once nothing holds it. Sync, so a new holder can't see
   /// it half-deleted. Leftovers (e.g. still open on Windows) go at next start.
   void releaseTempFile(String path) {
-    final holders = (_tempFileHolders[path] ?? 1) - 1;
-    if (holders > 0) {
-      _tempFileHolders[path] = holders;
+    final name = _fileName(path);
+    final count = _tempFileHolders[name];
+    if (count == null || count <= 0) {
+      _tempFileHolders.remove(name);
       return;
     }
-    _tempFileHolders.remove(path);
+    final holders = count - 1;
+    if (holders > 0) {
+      _tempFileHolders[name] = holders;
+      return;
+    }
+    _tempFileHolders.remove(name);
     try {
       File(path).deleteSync();
     } catch (_) {
@@ -287,10 +296,10 @@ class AttachmentStore {
     try {
       final dir = await getTemporaryDirectory();
       await for (final entity in dir.list()) {
-        final name = entity.uri.pathSegments.last;
+        final name = _fileName(entity.path);
         if (entity is File &&
             name.startsWith(_tempFilePrefix) &&
-            !_tempFileHolders.containsKey(entity.path)) {
+            !_tempFileHolders.containsKey(name)) {
           await entity.delete();
         }
       }

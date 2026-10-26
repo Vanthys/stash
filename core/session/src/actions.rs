@@ -28,6 +28,24 @@ impl Session {
         Ok(snapshot)
     }
 
+    /// `edit_item`, then kicks off `sync_item` in the background if the item's
+    /// attachments haven't been uploaded yet.
+    pub async fn edit_item_and_sync(
+        self: &Arc<Self>,
+        item_id: stash_schema::ItemId,
+        text: String,
+    ) -> Result<Option<ItemSnapshot>, SessionError> {
+        let snapshot = self.edit_item(item_id, text).await?;
+        if snapshot
+            .as_ref()
+            .is_some_and(|s| !s.synced && !s.item.attachments.is_empty())
+        {
+            let session = Arc::clone(self);
+            tokio::spawn(async move { session.sync_item(item_id).await });
+        }
+        Ok(snapshot)
+    }
+
     /// `accept_pairing`, then re-sends every item in the background: the
     /// relay keeps only a short buffer, so the new device would miss older ones.
     pub async fn accept_pairing_and_resync(
@@ -49,7 +67,7 @@ impl Session {
     /// The new device's side, start to finish: joins the group in the
     /// response, moves to the group's `relay` if one is given, since devices
     /// on different relays can't sync, and then tells the group.
-    pub async fn join(&self, response_bytes: &[u8], relay: Option<Relay>) -> Result<(), SessionError> {
+    pub async fn join(self: &Arc<Self>, response_bytes: &[u8], relay: Option<Relay>) -> Result<(), SessionError> {
         self.apply_pair_response(response_bytes).await?;
         if relay.is_some() {
             self.set_relay(relay).await?;

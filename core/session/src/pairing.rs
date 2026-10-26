@@ -1,7 +1,7 @@
 use stash_schema::version::{self, Received};
 use stash_schema::{DeviceId, LogEntry, MembershipOp, PairResponse};
 
-use super::{Session, SessionError, SessionEvent};
+use super::{Outbound, Session, SessionError, SessionEvent};
 use stash_engine::sync;
 
 /// The existing device's side of a pairing.
@@ -35,12 +35,14 @@ impl Session {
     /// over the relay.
     pub async fn accept_pairing(&self, request_bytes: &[u8]) -> Result<PairAccepted, SessionError> {
         let request: MembershipOp = unwrap_pairing(version::decode(request_bytes))?;
-        let mut engine = self.engine.lock().await;
-        let response = engine.accept_pair_request(&request)?;
-        if let Err(e) = sync::broadcast(&engine, &self.relay(), &LogEntry::Membership(request.clone())).await {
-            log::warn!("failed to broadcast new member join: {e}");
-        }
-        drop(engine);
+        let (response, sealed) = {
+            let mut engine = self.engine.lock().await;
+            let response = engine.accept_pair_request(&request)?;
+            let sealed = engine.seal_for_all_members(&LogEntry::Membership(request.clone()));
+            (response, sealed)
+        };
+        self.send_membership(sealed.map(Outbound::Mailbox), "new member join")
+            .await;
 
         let mut device_id = None;
         let mut relay_error = None;
@@ -75,9 +77,11 @@ impl Session {
     /// Tells the group the join completed. Call only after the relay settings
     /// are final, since the pair response may switch relays.
     pub async fn announce_join(&self) -> Result<(), SessionError> {
-        let engine = self.engine.lock().await;
-        let join = LogEntry::Membership(engine.own_join_op());
-        Ok(sync::broadcast(&engine, &self.relay(), &join).await?)
+        let sealed = {
+            let engine = self.engine.lock().await;
+            engine.seal_for_all_members(&LogEntry::Membership(engine.own_join_op()))?
+        };
+        Ok(sync::push_sealed(&self.relay(), sealed).await?)
     }
 
     /// Whether `device_id` has sent anything valid since the process started.

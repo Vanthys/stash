@@ -50,6 +50,8 @@ pub struct Engine {
     excluded: bool,
     /// Items changed by remote ops since the last `take_remote_changes`.
     remote_changes: Vec<ItemId>,
+    /// Since the last `take_membership_changes`.
+    membership_changes: Vec<MembershipChange>,
 }
 
 #[derive(Debug)]
@@ -185,6 +187,14 @@ impl std::fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
+/// A change to the group that a remote op made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MembershipChange {
+    Joined(DeviceId),
+    Left(DeviceId),
+    Epoch(u64),
+}
+
 #[derive(Debug)]
 pub enum InboundEvent {
     ItemApplied,
@@ -214,6 +224,7 @@ impl Engine {
             heard_from: HashSet::new(),
             excluded: false,
             remote_changes: Vec::new(),
+            membership_changes: Vec::new(),
             item_store: None,
             blob_store: None,
             membership_store: None,
@@ -323,6 +334,7 @@ impl Engine {
             heard_from: HashSet::new(),
             excluded: false,
             remote_changes: Vec::new(),
+            membership_changes: Vec::new(),
             item_store: Some(item_store),
             blob_store: Some(blob_store),
             membership_store: Some(membership_store),
@@ -826,6 +838,12 @@ impl Engine {
         changes
     }
 
+    /// Members that remote ops added or removed, and epochs they moved to,
+    /// since the last call, in order. Callers tell the UI about them.
+    pub fn take_membership_changes(&mut self) -> Vec<MembershipChange> {
+        std::mem::take(&mut self.membership_changes)
+    }
+
     pub fn active_items(&self) -> impl Iterator<Item = &StashItem> {
         self.items.active_items()
     }
@@ -942,11 +960,28 @@ impl Engine {
                 Ok(InboundEvent::ItemApplied)
             }
             LogEntry::Membership(op) => {
+                let device_id = match &op {
+                    MembershipOp::Join { device, .. } => device.device_id,
+                    MembershipOp::Leave { device_id, .. } => *device_id,
+                };
+                // Ops arrive more than once, so only a change in standing counts.
+                let was_active = self.is_active_member(&device_id);
                 self.apply_membership_op(&op)?;
+                match (was_active, self.is_active_member(&device_id)) {
+                    (false, true) => self.membership_changes.push(MembershipChange::Joined(device_id)),
+                    // This device's own removal shows as `is_removed`.
+                    (true, false) if device_id != self.device_id() => {
+                        self.membership_changes.push(MembershipChange::Left(device_id))
+                    }
+                    _ => {}
+                }
                 Ok(InboundEvent::MembershipApplied)
             }
             LogEntry::EpochRotate(rotate) => {
                 let outcome = self.apply_epoch_rotation(&rotate)?;
+                if let RotationOutcome::Included(state) = &outcome {
+                    self.membership_changes.push(MembershipChange::Epoch(state.epoch));
+                }
                 Ok(InboundEvent::EpochRotationApplied(outcome))
             }
             LogEntry::EpochCatchupRequest(request) => {
@@ -959,7 +994,14 @@ impl Engine {
                     .get(&sender_id)
                     .map(|d| d.x25519_public)
                     .ok_or(RotationError::NotActiveMember)?;
+                let before = self.current_epoch().map(|e| e.epoch);
                 self.apply_catchup_response(&sender_x25519, &response)?;
+                let after = self.current_epoch().map(|e| e.epoch);
+                if after != before
+                    && let Some(epoch) = after
+                {
+                    self.membership_changes.push(MembershipChange::Epoch(epoch));
+                }
                 Ok(InboundEvent::CatchupResponseApplied)
             }
         }

@@ -4,7 +4,7 @@ use std::time::Duration;
 use stash_crypto::DeviceIdentity;
 use stash_schema::{GroupId, ItemId};
 use stash_search::{GroupBy, ItemKind, Query, SortOrder};
-use tokio::sync::broadcast;
+use tokio::sync::mpsc;
 
 use super::*;
 
@@ -18,6 +18,18 @@ async fn spawn_relay(tokens: Option<HashSet<[u8; 32]>>) -> (String, tempfile::Te
         axum::serve(listener, router).await.unwrap();
     });
     (format!("http://{addr}"), dir)
+}
+
+/// A relay address where every request fails at once: it hangs up on each connection.
+async fn spawn_failing_relay() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((conn, _)) = listener.accept().await {
+            drop(conn);
+        }
+    });
+    format!("http://{addr}")
 }
 
 async fn spawn_test_relay() -> (String, tempfile::TempDir) {
@@ -112,7 +124,7 @@ fn query(text: &str) -> Query {
 }
 
 /// The item's next upsert that reads as synced, skipping others.
-async fn synced_upsert(events: &mut broadcast::Receiver<SessionEvent>, item_id: ItemId) -> ItemSnapshot {
+async fn synced_upsert(events: &mut mpsc::UnboundedReceiver<SessionEvent>, item_id: ItemId) -> ItemSnapshot {
     next_event(events, |e| match e {
         SessionEvent::ItemUpsert(s) if s.item.item_id == item_id && s.synced => Some(s),
         _ => None,
@@ -121,7 +133,10 @@ async fn synced_upsert(events: &mut broadcast::Receiver<SessionEvent>, item_id: 
 }
 
 /// The next event matching `pick`, skipping others.
-async fn next_event<T>(events: &mut broadcast::Receiver<SessionEvent>, pick: impl Fn(SessionEvent) -> Option<T>) -> T {
+async fn next_event<T>(
+    events: &mut mpsc::UnboundedReceiver<SessionEvent>,
+    pick: impl Fn(SessionEvent) -> Option<T>,
+) -> T {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Some(found) = pick(events.recv().await.unwrap()) {
@@ -308,6 +323,40 @@ async fn a_synced_peer_can_fetch_an_attachment_it_never_uploaded() {
 }
 
 #[tokio::test]
+async fn a_slow_attachment_download_does_not_hold_up_other_calls() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+    let added = add_file(&a, "photo.png", "image/png", b"real bytes").await;
+    a.sync_item(id(&added)).await.unwrap();
+    b.sync_now().await.unwrap();
+
+    // A relay that accepts connections and never answers.
+    let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stalled_url = format!("http://{}", stalled.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((conn, _)) = stalled.accept().await {
+            held.push(conn);
+        }
+    });
+    b.set_relay(Some(relay(&stalled_url, None))).await.unwrap();
+
+    let download = {
+        let b = Arc::clone(&b);
+        let blob_id = added.item.attachments[0].blob_id;
+        tokio::spawn(async move { b.attachment(id(&added), blob_id).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!download.is_finished(), "the stalled relay should hold the download");
+
+    let items = tokio::time::timeout(Duration::from_secs(1), b.items()).await;
+    assert_eq!(items.expect("items() waited on the download").len(), 1);
+    download.abort();
+}
+
+#[tokio::test]
 async fn uploading_a_large_attachment_emits_progress_reaching_full_size() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;
     let (session, _dir) = new_session(&relay_url).await;
@@ -351,27 +400,16 @@ async fn uploading_a_large_attachment_emits_progress_reaching_full_size() {
     assert_eq!(progress.last().unwrap().0, ciphertext_len);
 }
 
-/// Nothing listens on the relay address until after the first upload fails.
+/// Starts on a relay that fails every request, so the first upload fails.
 #[tokio::test]
 async fn resync_all_recovers_an_item_whose_blob_upload_initially_failed() {
-    let temp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = temp_listener.local_addr().unwrap();
-    drop(temp_listener); // freed, but nothing is listening on it yet
-
-    let (session, _dir) = new_session(&format!("http://{addr}")).await;
+    let (session, _dir) = new_session(&spawn_failing_relay().await).await;
     let added = add_file(&session, "photo.png", "image/png", b"bytes").await;
     let attempt = session.sync_item(id(&added)).await.unwrap();
-    assert!(
-        !attempt.synced,
-        "nothing was listening yet, the upload should have failed"
-    );
+    assert!(!attempt.synced, "the relay failed it, the upload should have failed");
 
-    let relay_dir = tempfile::tempdir().unwrap();
-    let router = stash_server::build_router(stash_server::AppState::open(relay_dir.path()).unwrap());
-    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, router).await.unwrap();
-    });
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    session.set_relay(Some(relay(&relay_url, None))).await.unwrap();
 
     session.resync_all().await.unwrap();
     let items = session.items().await;
@@ -411,8 +449,7 @@ async fn remove_member_broadcasts_leave_and_rotation_to_the_third_member() {
     assert!(!a.members().await.contains(&c_id));
 
     // The leave is sealed under the new epoch, which D only gets from the
-    // rotation on the control channel, so it reads the leave on its next pull.
-    d.sync_now().await.unwrap();
+    // rotation on the control channel, in the same pull.
     d.sync_now().await.unwrap();
     assert!(!d.members().await.contains(&c_id));
 }
@@ -883,4 +920,217 @@ async fn set_relay_restarts_a_running_background_sync_on_the_new_relay() {
     .await;
     assert_eq!(upsert, added);
     b.stop_sync().await;
+}
+
+#[tokio::test]
+async fn a_flood_of_transfer_progress_does_not_push_out_other_events() {
+    let (session, _dir) = open_session(Start::Genesis, None, None).await;
+    let mut events = session.subscribe();
+    let added = add_text(&session, "after the flood").await;
+    for sent_bytes in 0..1_000 {
+        session.emit(SessionEvent::TransferProgress {
+            item_id: id(&added),
+            direction: TransferDirection::Upload,
+            sent_bytes,
+            total_bytes: 1_000,
+        });
+    }
+    session.remove_items(&[id(&added)]).await;
+
+    assert_eq!(synced_upsert(&mut events, id(&added)).await, added);
+    let removed = next_event(&mut events, |e| match e {
+        SessionEvent::ItemRemoved(item_id) => Some(item_id),
+        _ => None,
+    })
+    .await;
+    assert_eq!(removed, id(&added));
+}
+
+#[tokio::test]
+async fn a_peers_join_and_removal_arrive_as_events() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    let (c, _c_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+    let mut events = b.subscribe();
+
+    pair(&a, &c).await;
+    b.sync_now().await.unwrap();
+    let c_id = c.device_id().await;
+    let joined = next_event(&mut events, |e| match e {
+        SessionEvent::MemberJoined(device_id) => Some(device_id),
+        _ => None,
+    })
+    .await;
+    assert_eq!(joined, c_id);
+
+    a.remove_member(c_id).await.unwrap();
+    b.sync_now().await.unwrap();
+    let epoch = next_event(&mut events, |e| match e {
+        SessionEvent::EpochChanged(epoch) => Some(epoch),
+        _ => None,
+    })
+    .await;
+    assert!(epoch > 0);
+    let left = next_event(&mut events, |e| match e {
+        SessionEvent::MemberLeft(device_id) => Some(device_id),
+        _ => None,
+    })
+    .await;
+    assert_eq!(left, c_id);
+}
+
+#[tokio::test]
+async fn background_sync_resends_a_note_added_while_the_relay_was_down() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    a.set_relay(Some(relay(&spawn_failing_relay().await, None)))
+        .await
+        .unwrap();
+    let added = add_text(&a, "written offline").await;
+    assert!(!added.synced);
+
+    let mut events = a.subscribe();
+    a.set_relay(Some(relay(&relay_url, None))).await.unwrap();
+    a.start_sync(None).await.unwrap();
+    synced_upsert(&mut events, id(&added)).await;
+    a.stop_sync().await;
+
+    b.sync_now().await.unwrap();
+    assert_eq!(texts(&b.items().await), vec!["written offline"]);
+}
+
+#[tokio::test]
+async fn editing_an_item_whose_upload_is_pending_waits_for_the_upload() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    let added = add_file(&a, "photo.png", "image/png", b"bytes").await;
+    let edited = a.edit_item(id(&added), "caption".to_string()).await.unwrap().unwrap();
+    assert!(!edited.synced);
+    b.sync_now().await.unwrap();
+    assert!(
+        b.items().await.is_empty(),
+        "peers shouldn't see the item before its blob is uploaded"
+    );
+
+    assert!(a.sync_item(id(&added)).await.unwrap().synced);
+    b.sync_now().await.unwrap();
+    assert_eq!(texts(&b.items().await), vec!["caption"]);
+}
+
+#[tokio::test]
+async fn a_removal_made_while_the_relay_was_down_reaches_the_group_later() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (c, _c_dir) = new_unpaired_session(&relay_url).await;
+    let (d, _d_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &c).await;
+    pair(&a, &d).await;
+
+    a.set_relay(Some(relay(&spawn_failing_relay().await, None)))
+        .await
+        .unwrap();
+    let c_id = c.device_id().await;
+    a.remove_member(c_id).await.unwrap();
+
+    a.set_relay(Some(relay(&relay_url, None))).await.unwrap();
+    a.start_sync(None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            d.sync_now().await.unwrap();
+            if !d.members().await.contains(&c_id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the removal never reached the third member");
+    a.stop_sync().await;
+
+    c.sync_now().await.unwrap();
+    assert!(c.is_removed().await);
+}
+
+#[tokio::test]
+async fn grouping_an_item_whose_upload_is_pending_waits_for_the_upload() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    let added = add_file(&a, "photo.png", "image/png", b"bytes").await;
+    let group = stash_crdt::new_item_id();
+    a.set_items_group(&[id(&added)], Some(group)).await;
+
+    // The item shouldn't be broadcast to peers yet because its blob isn't on the relay.
+    b.sync_now().await.unwrap();
+    assert!(
+        b.items().await.is_empty(),
+        "peers shouldn't see the item before its blob is uploaded"
+    );
+
+    // After uploading blobs, peers see the item in the assigned group.
+    assert!(a.sync_item(id(&added)).await.unwrap().synced);
+    b.sync_now().await.unwrap();
+    let b_items = b.items().await;
+    assert_eq!(b_items.len(), 1);
+    assert_eq!(b_items[0].item.group_id, Some(group));
+}
+
+#[tokio::test]
+async fn edit_item_and_sync_triggers_sync_item_when_upload_is_pending() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    let mut events = a.subscribe();
+    let added = add_file(&a, "photo.png", "image/png", b"bytes").await;
+    assert!(!a.items().await[0].synced);
+
+    let edited = a
+        .edit_item_and_sync(id(&added), "new caption".into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!edited.synced, "returns immediately while upload happens in background");
+
+    synced_upsert(&mut events, id(&added)).await;
+
+    b.sync_now().await.unwrap();
+    assert_eq!(texts(&b.items().await), vec!["new caption"]);
+    let fetched = b
+        .attachment(id(&added), added.item.attachments[0].blob_id)
+        .await
+        .unwrap();
+    assert_eq!(fetched.as_deref(), Some(b"bytes".as_slice()));
+}
+
+#[tokio::test]
+async fn sync_now_retries_pending_sync_items() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    // Add a file item without starting background sync, so it stays in pending_sync.
+    let added = add_file(&a, "photo.png", "image/png", b"bytes").await;
+    assert!(!a.items().await[0].synced);
+
+    // sync_now should retry and upload the pending item.
+    a.sync_now().await.unwrap();
+    assert!(a.items().await[0].synced);
+
+    b.sync_now().await.unwrap();
+    let b_items = b.items().await;
+    assert_eq!(b_items.len(), 1);
+    assert_eq!(id(&b_items[0]), id(&added));
 }
