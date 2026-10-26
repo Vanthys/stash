@@ -106,3 +106,25 @@ async fn thumbhash_roundtrips_into_a_decodable_image() {
     assert_eq!(&image[..4], b"RIFF");
     assert!(thumbhash_encode(vec![0; 4 * 200 * 200], 200, 200).await.is_err());
 }
+
+#[test]
+fn files_kind_is_the_shared_kind_or_file() {
+    let file = |name: &str, mime_type: &str| FileMeta {
+        name: name.into(),
+        mime_type: mime_type.into(),
+    };
+    assert_eq!(files_kind(Vec::new()), ItemKind::Text);
+    assert_eq!(
+        files_kind(vec![file("a.jpg", "image/jpeg"), file("b.png", "image/png")]),
+        ItemKind::Image
+    );
+    // The name decides when the MIME type is generic.
+    assert_eq!(
+        files_kind(vec![file("scan.PDF", "application/octet-stream")]),
+        ItemKind::Pdf
+    );
+    assert_eq!(
+        files_kind(vec![file("a.jpg", "image/jpeg"), file("b.mp4", "video/mp4")]),
+        ItemKind::File
+    );
+}

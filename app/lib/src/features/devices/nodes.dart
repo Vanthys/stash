@@ -5,7 +5,6 @@ import '../../core/widgets/text_prompt_dialog.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
-import '../../rust_api.dart';
 import '../pairing/pairing_page.dart';
 import 'readvert.dart';
 

@@ -149,7 +149,7 @@ impl Session {
         for item in &purged {
             for attachment in &item.attachments {
                 if let Err(e) = self.thumbnails.delete(&attachment.blob_id) {
-                    eprintln!("stash-session: failed to delete expired thumbnail: {e}");
+                    log::warn!("failed to delete expired thumbnail: {e}");
                 }
             }
             self.pending_sync.lock().unwrap().remove(&item.item_id);
@@ -179,7 +179,7 @@ impl Session {
         let sealed = if uploaded {
             engine
                 .seal_for_all_members(&LogEntry::Item(ItemOp::Add(item)))
-                .map_err(|e| eprintln!("stash-session: failed to seal item: {e}"))
+                .map_err(|e| log::warn!("failed to seal item: {e}"))
                 .ok()
         } else {
             None
@@ -190,7 +190,7 @@ impl Session {
             Some(sealed) => match sync::push_sealed(&self.relay(), sealed).await {
                 Ok(()) => true,
                 Err(e) => {
-                    eprintln!("stash-session: failed to broadcast item: {e}");
+                    log::warn!("failed to broadcast item: {e}");
                     false
                 }
             },
@@ -221,7 +221,7 @@ impl Session {
             (item_ids, sealed_names)
         };
         if let Err(e) = sync::push_sealed(&self.relay(), sealed_names).await {
-            eprintln!("stash-session: failed to resend group names: {e}");
+            log::warn!("failed to resend group names: {e}");
         }
         let count = item_ids.len();
         for item_id in item_ids {
@@ -246,7 +246,7 @@ impl Session {
                 // Received from a peer and never fetched. Its sender uploads it.
                 Ok(None) => continue,
                 Err(e) => {
-                    eprintln!("stash-session: failed to read attachment ciphertext for upload: {e}");
+                    log::warn!("failed to read attachment ciphertext for upload: {e}");
                     return false;
                 }
             };
@@ -265,7 +265,7 @@ impl Session {
                 })
                 .await;
             if let Err(e) = result {
-                eprintln!("stash-session: failed to upload attachment blob: {e}");
+                log::warn!("failed to upload attachment blob: {e}");
                 return false;
             }
             self.uploaded.lock().unwrap().insert(attachment.blob_id);
@@ -279,7 +279,7 @@ impl Session {
         match sync::broadcast(engine, &self.relay(), &LogEntry::Item(op)).await {
             Ok(()) => true,
             Err(e) => {
-                eprintln!("stash-session: failed to broadcast {what}: {e}");
+                log::warn!("failed to broadcast {what}: {e}");
                 false
             }
         }

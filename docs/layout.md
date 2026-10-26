@@ -32,7 +32,8 @@ stash/
 │   │       └── background.rs
 │   └── session/                     # stash-session: a running stash (relay, background sync, events); the app's API
 │       └── src/
-│           ├── lib.rs               # Session, SessionEvent, ItemSnapshot, SessionError
+│           ├── lib.rs               # Session, SessionEvent, ItemSnapshot, SessionError, relay switching
+│           ├── actions.rs           # Whole app actions that leave work running (upload, resync, join)
 │           ├── items.rs             # Add/edit/group/remove, upload then broadcast, resync
 │           ├── attachments.rs       # Staging, fetch on demand, thumbnail cache
 │           ├── pairing.rs
@@ -47,6 +48,7 @@ stash/
 │       │   ├── mod.rs               # StashHandle, ApiError, identity & lifecycle
 │       │   ├── types.rs             # Views, queries and the StashEvent stream type
 │       │   ├── items.rs             # Item CRUD, queries, resync
+│       │   ├── logging.rs           # Forwards the stash crates' `log` records to the app log
 │       │   ├── attachments.rs
 │       │   ├── pairing.rs
 │       │   ├── members.rs

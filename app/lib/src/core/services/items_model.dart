@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../rust_api.dart';
+import '../../rust_api.dart' as rust show newItemSection;
 import '../utils/looks_like_url.dart';
 import 'attachment_store.dart';
 import 'previews.dart';
@@ -184,6 +185,13 @@ class ItemsModel extends ChangeNotifier {
     results = groups;
   }
 
+  /// The section key and label an item of [kind] added now shows under, in
+  /// the current grouping.
+  (String, String) newItemSection(ItemKind kind) {
+    final section = rust.newItemSection(kind: kind, groupBy: query.groupBy);
+    return (section.key, section.label);
+  }
+
   // --- Changes -------------------------------------------------------------
 
   /// Text plus any number of files, as one item. Returns once everything is
@@ -213,7 +221,11 @@ class ItemsModel extends ChangeNotifier {
     }
     final pending = PendingItem(
       files.length == 1 ? files.single.name : '${files.length} files',
-      _kindOfFiles(files),
+      filesKind(
+        files: [
+          for (final f in files) FileMeta(name: f.name, mimeType: f.mimeType),
+        ],
+      ),
     );
     pendingItems.insert(0, pending);
     notifyListeners();
@@ -335,32 +347,13 @@ class ItemsModel extends ChangeNotifier {
     AttachmentView attachment,
   ) => _attachments.bytes(itemId, attachment);
 
-  /// For images. A cache miss still decrypts the full attachment. Null if
-  /// [cancelled] before generating starts.
-  Future<Uint8List?> imageThumbnail(
+  /// Null if it has none or can't make one, and, without generating, if
+  /// [cancelled] by its turn. A cache miss decrypts the whole attachment.
+  Future<Uint8List?> thumbnail(
     String itemId,
     AttachmentView attachment, {
-    int maxDimension = 400,
     bool Function()? cancelled,
-  }) => _attachments.imageThumbnail(
-    itemId,
-    attachment,
-    maxDimension: maxDimension,
-    cancelled: cancelled,
-  );
-
-  /// For other thumbnail generation, so it shares the image limit.
-  Future<T?> runThumbnailJob<T>(
-    Future<T> Function() job, {
-    bool Function()? cancelled,
-  }) => _attachments.thumbnailJobs.run(job, cancelled: cancelled);
-
-  /// Doesn't generate a thumbnail on a miss.
-  Future<Uint8List?> cachedThumbnail(AttachmentView attachment) =>
-      _attachments.cachedThumbnail(attachment);
-
-  Future<void> cacheThumbnail(AttachmentView attachment, Uint8List bytes) =>
-      _attachments.cacheThumbnail(attachment, bytes);
+  }) => _attachments.thumbnail(itemId, attachment, cancelled: cancelled);
 
   /// For APIs that need a file path. Plaintext on disk: callers must pass the
   /// path to [releaseAttachmentTempFile].
@@ -412,20 +405,4 @@ class PendingItem {
 
   final String label;
   final ItemKind kind;
-}
-
-/// Mirrors `classify_attachment` in core/search/src/kind.rs.
-ItemKind attachmentKindOf(String mimeType, String name) {
-  if (mimeType.startsWith('image/')) return ItemKind.image;
-  if (mimeType.startsWith('video/')) return ItemKind.video;
-  if (mimeType == 'application/pdf' || name.toLowerCase().endsWith('.pdf')) {
-    return ItemKind.pdf;
-  }
-  return ItemKind.file;
-}
-
-/// Mirrors `classify` in core/search/src/kind.rs for an item with files.
-ItemKind _kindOfFiles(List<NewAttachment> files) {
-  final kinds = files.map((f) => attachmentKindOf(f.mimeType, f.name)).toSet();
-  return kinds.length == 1 ? kinds.single : ItemKind.file;
 }

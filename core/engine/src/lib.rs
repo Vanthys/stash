@@ -301,7 +301,7 @@ impl Engine {
         let mut membership = MembershipSet::new();
         for op in membership_store.all_ops()? {
             if let Err(e) = membership.apply(&op) {
-                eprintln!("stash-engine: failed to replay membership op: {e}");
+                log::warn!("failed to replay membership op: {e}");
             }
         }
         // Older stores may lack this device's own join.
@@ -368,7 +368,7 @@ impl Engine {
         };
         // Best-effort: in-memory state is already correct.
         if let Err(e) = store.append(op) {
-            eprintln!("stash-engine: failed to persist item op: {e}");
+            log::error!("failed to persist item op: {e}");
         }
     }
 
@@ -377,7 +377,7 @@ impl Engine {
             return;
         };
         if let Err(e) = store.append(op) {
-            eprintln!("stash-engine: failed to persist membership op: {e}");
+            log::error!("failed to persist membership op: {e}");
         }
     }
 
@@ -387,7 +387,7 @@ impl Engine {
             return;
         };
         if let Err(e) = store.save(epoch.epoch, &epoch.secret) {
-            eprintln!("stash-engine: failed to persist epoch state: {e}");
+            log::error!("failed to persist epoch state: {e}");
         }
     }
 
@@ -437,7 +437,7 @@ impl Engine {
         for op in &response.members {
             // Includes our own join. One bad op shouldn't cost the others.
             if let Err(e) = self.apply_membership_op(op) {
-                eprintln!("stash-engine: skipped a membership op from the pair response: {e}");
+                log::warn!("skipped a membership op from the pair response: {e}");
             }
         }
         self.epoch = Some(epoch_state);
@@ -602,13 +602,13 @@ impl Engine {
         if let Some(store) = &self.item_store {
             let ids: HashSet<ItemId> = expired.iter().map(|item| item.item_id).collect();
             if let Err(e) = store.forget_items(&ids) {
-                eprintln!("stash-engine: failed to forget expired items: {e}");
+                log::warn!("failed to forget expired items: {e}");
             }
         }
         if let Some(blobs) = &self.blob_store {
             for attachment in expired.iter().flat_map(|item| &item.attachments) {
                 if let Err(e) = blobs.delete(&attachment.blob_id) {
-                    eprintln!("stash-engine: failed to delete expired blob: {e}");
+                    log::warn!("failed to delete expired blob: {e}");
                 }
             }
         }

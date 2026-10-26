@@ -27,23 +27,31 @@ impl ItemKind {
 /// Text only is a note, a bare URL a link. With attachments, their shared
 /// kind, or `File` when they differ.
 pub fn classify(item: &StashItem) -> ItemKind {
-    let mut kinds = item.attachments.iter().map(classify_attachment);
-    let Some(first) = kinds.next() else {
-        return if is_bare_url(&item.text) {
-            ItemKind::Link
-        } else {
-            ItemKind::Text
-        };
-    };
-    if kinds.all(|kind| kind == first) {
-        first
-    } else {
-        ItemKind::File
+    match shared_kind(item.attachments.iter().map(classify_attachment)) {
+        Some(kind) => kind,
+        None if is_bare_url(&item.text) => ItemKind::Link,
+        None => ItemKind::Text,
     }
 }
 
+/// The kind of an item made of files of these kinds: their shared kind, or
+/// `File` when they differ. `None` for no files.
+pub fn shared_kind(kinds: impl IntoIterator<Item = ItemKind>) -> Option<ItemKind> {
+    let mut kinds = kinds.into_iter();
+    let first = kinds.next()?;
+    Some(if kinds.all(|kind| kind == first) {
+        first
+    } else {
+        ItemKind::File
+    })
+}
+
 pub fn classify_attachment(attachment: &Attachment) -> ItemKind {
-    let mime = attachment.mime_type.as_str();
+    classify_file(&attachment.mime_type, &attachment.name)
+}
+
+/// For a file before it's an attachment.
+pub fn classify_file(mime: &str, name: &str) -> ItemKind {
     if mime.starts_with("image/") {
         return ItemKind::Image;
     }
@@ -51,7 +59,7 @@ pub fn classify_attachment(attachment: &Attachment) -> ItemKind {
         return ItemKind::Video;
     }
     // MIME types are unreliable, so check the name too.
-    if mime == "application/pdf" || attachment.name.to_lowercase().ends_with(".pdf") {
+    if mime == "application/pdf" || name.to_lowercase().ends_with(".pdf") {
         return ItemKind::Pdf;
     }
     ItemKind::File

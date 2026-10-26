@@ -14,7 +14,6 @@ import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/format_bytes.dart';
-import '../../rust_api.dart';
 
 /// Mobile has no user-visible filesystem to save into; the share sheet is the save action there.
 bool get _useShareSheet => !kIsWeb && (Platform.isAndroid || Platform.isIOS);

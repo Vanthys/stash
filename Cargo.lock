@@ -1897,6 +1897,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "flutter_rust_bridge",
+ "log",
  "stash-session",
  "tempfile",
  "thumbhash",
@@ -1932,6 +1933,7 @@ name = "stash-engine"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "log",
  "stash-crdt",
  "stash-crypto",
  "stash-schema",
@@ -1981,6 +1983,7 @@ name = "stash-session"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "log",
  "stash-crdt",
  "stash-crypto",
  "stash-engine",

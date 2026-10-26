@@ -30,7 +30,9 @@ pub use stash_crdt::{hlc, new_item_id};
 pub use stash_crypto::DeviceIdentity;
 pub use stash_engine::sync::SyncSummary;
 pub use stash_schema::{Attachment, BlobId, DeviceId, GroupId, ItemId, PROTOCOL_VERSION, StashItem};
-pub use stash_search::{GroupBy, GroupKey, ItemKind, Query, SortOrder, classify_attachment};
+pub use stash_search::{
+    GroupBy, GroupKey, ItemKind, Query, SortOrder, classify_attachment, classify_file, shared_kind,
+};
 pub use stash_storage::StorageKey;
 
 pub(crate) fn now_ms() -> u64 {

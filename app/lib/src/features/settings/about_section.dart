@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../rust_api.dart';
+import '../../core/services/stash_service.dart';
 
 const _sourceUrl = 'https://github.com/vanthys/stash';
 
@@ -15,7 +16,6 @@ class AboutBody extends StatefulWidget {
 
 class _AboutBodyState extends State<AboutBody> {
   String? _version;
-  int? _protocol;
 
   @override
   void initState() {
@@ -25,16 +25,15 @@ class _AboutBodyState extends State<AboutBody> {
         setState(() => _version = '${info.version} (${info.buildNumber})');
       }
     }, onError: (_) {});
-    // Wrapped so a missing Rust library (widget tests) fails into onError.
-    Future(protocolVersion).then((protocol) {
-      if (mounted) setState(() => _protocol = protocol);
-    }, onError: (_) {});
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+    final protocol = context.select<StashService, int?>(
+      (s) => s.protocolVersion,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -53,8 +52,8 @@ class _AboutBodyState extends State<AboutBody> {
                       _version == null ? '' : 'Version $_version',
                       style: text.bodyMedium,
                     ),
-                    if (_protocol != null)
-                      Text('Protocol $_protocol', style: text.bodySmall),
+                    if (protocol != null)
+                      Text('Protocol $protocol', style: text.bodySmall),
                   ],
                 ),
               ),

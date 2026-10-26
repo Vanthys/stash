@@ -4,6 +4,7 @@
 
 pub mod attachments;
 pub mod items;
+pub mod logging;
 pub mod members;
 pub mod pairing;
 pub mod syncing;
@@ -19,6 +20,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::frb_generated::StreamSink;
+use flutter_rust_bridge::frb;
 use stash_session::{
     BlobId, DeviceId, DeviceIdentity, GroupId, ItemId, Relay, Session, SessionConfig, SessionError, Start,
 };
@@ -113,6 +115,27 @@ pub fn protocol_version() -> u32 {
 /// A fresh id for `StashHandle::item_add`'s `group_id`.
 pub fn new_group_id() -> String {
     id_string(&stash_session::new_item_id())
+}
+
+/// Where an item of `kind` added now shows in `items_query` results, to
+/// place it before it's stored.
+#[frb(sync)]
+pub fn new_item_section(kind: ItemKind, group_by: GroupBy) -> ItemSection {
+    let key = stash_session::GroupKey::for_new_item(kind, group_by);
+    ItemSection {
+        key: key.id().to_string(),
+        label: key.label().to_string(),
+    }
+}
+
+/// What an item made of these files counts as, to show it before it's
+/// stored. `Text` for none.
+#[frb(sync)]
+pub fn files_kind(files: Vec<FileMeta>) -> ItemKind {
+    let kinds = files
+        .iter()
+        .map(|file| stash_session::classify_file(&file.mime_type, &file.name));
+    stash_session::shared_kind(kinds).unwrap_or(ItemKind::Text)
 }
 
 /// Owns all state. Dart only sees snapshots and the `StashEvent` stream.

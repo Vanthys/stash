@@ -8,7 +8,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/services/stash_service.dart';
 import '../../core/utils/relative_time.dart';
-import '../../rust_api.dart';
 import 'attachment_thumbnail.dart';
 import 'attachment_viewer.dart';
 import 'burn_badge.dart';
@@ -58,7 +57,9 @@ class ItemCard extends StatelessWidget {
 
   Widget _content(BuildContext context) {
     final attachments = item.attachments;
-    if (attachments.isEmpty) return _kind == ItemKind.link ? _link() : _note();
+    if (attachments.isEmpty) {
+      return _kind == ItemKind.link ? _link(context) : _note();
+    }
     if (attachments.length == 1 && item.text.isEmpty) {
       return AttachmentThumbnail(
         itemId: item.id,
@@ -84,7 +85,7 @@ class ItemCard extends StatelessWidget {
     );
   }
 
-  Widget _link() {
+  Widget _link(BuildContext context) {
     final url = item.text.trim();
     final fallback = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -96,9 +97,9 @@ class ItemCard extends StatelessWidget {
             url,
             maxLines: 6,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 13,
-              color: Colors.blue,
+              color: Theme.of(context).colorScheme.primary,
               decoration: TextDecoration.underline,
             ),
           ),
@@ -155,7 +156,9 @@ class ItemCard extends StatelessWidget {
     final icon = Icon(
       synced ? Icons.cloud_done_outlined : Icons.cloud_off_outlined,
       size: 14,
-      color: synced ? Colors.green : Theme.of(context).colorScheme.error,
+      color: synced
+          ? Theme.of(context).colorScheme.primary
+          : Theme.of(context).colorScheme.error,
     );
     if (synced) {
       return Tooltip(message: 'Sent to the group', child: icon);

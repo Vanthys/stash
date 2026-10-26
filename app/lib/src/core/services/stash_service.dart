@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show PlatformException;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../rust_api.dart';
+import '../../rust_api.dart' as rust show protocolVersion;
 import '../utils/describe_error.dart';
 import 'app_log.dart';
 import 'devices_model.dart';
@@ -16,6 +17,7 @@ import 'transfer_progress.dart';
 export 'devices_model.dart';
 export 'item_query.dart';
 export 'items_model.dart';
+export 'stash_types.dart';
 export 'sync_model.dart';
 export 'transfer_progress.dart';
 
@@ -57,10 +59,18 @@ class StashService extends ChangeNotifier {
   bool get hasHandle => _handle != null;
 
   String? ownDeviceId;
-  bool hasRelay = false;
+
+  /// Null means no relay.
+  String? relayUrl;
+
+  bool get hasRelay => relayUrl != null;
 
   /// Another device removed this one. Nothing syncs until local data is reset.
   bool removedFromGroup = false;
+
+  /// The wire protocol version, for display. Null until loaded, and where
+  /// the Rust library isn't, as in widget tests.
+  int? protocolVersion;
 
   /// Why a stored identity failed to open. Shown on onboarding next to reset.
   String? bootstrapError;
@@ -75,10 +85,24 @@ class StashService extends ChangeNotifier {
   }
 
   StreamSubscription<StashEvent>? _eventSub;
+  StreamSubscription<RustLogLine>? _rustLogSub;
 
   Future<String> dataDirPath() => _identityStore.dataDir();
 
   Future<void> bootstrap() async {
+    _rustLogSub ??= rustLogStream().listen(
+      (line) => AppLog.instance.add(switch (line.level) {
+        RustLogLevel.info => LogLevel.info,
+        RustLogLevel.warning => LogLevel.warning,
+        RustLogLevel.error => LogLevel.error,
+      }, line.message),
+    );
+    unawaited(
+      rust.protocolVersion().then((version) {
+        protocolVersion = version;
+        notifyListeners();
+      }, onError: (_) {}),
+    );
     sync.observeAppLifecycle();
     unawaited(items.purgeTempFiles());
     try {
@@ -237,7 +261,7 @@ class StashService extends ChangeNotifier {
 
   Future<void> _attach(StashHandle handle, {bool joining = false}) async {
     _handle = handle;
-    hasRelay = await _identityStore.relayUrl() != null;
+    relayUrl = await _identityStore.relayUrl();
     ownDeviceId = await handle.ownDeviceId();
     removedFromGroup = await handle.isRemoved();
     await Future.wait([items.attach(), devices.attach()]);
@@ -326,8 +350,6 @@ class StashService extends ChangeNotifier {
 
   // --- Relay ---------------------------------------------------------------
 
-  Future<String?> relayUrl() => _identityStore.relayUrl();
-
   Future<String?> relayPassphrase() => _identityStore.relayPassphrase();
 
   /// Applies right away, without reopening the stash.
@@ -342,13 +364,14 @@ class StashService extends ChangeNotifier {
   Future<void> _saveRelay(String? url, String? passphrase) async {
     await _identityStore.saveRelayUrl(url);
     await _identityStore.saveRelayPassphrase(passphrase);
-    hasRelay = url != null;
+    relayUrl = url;
     notifyListeners();
   }
 
   @override
   void dispose() {
     _eventSub?.cancel();
+    _rustLogSub?.cancel();
     items.dispose();
     sync.dispose();
     devices.dispose();

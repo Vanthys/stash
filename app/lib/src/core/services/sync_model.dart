@@ -6,7 +6,6 @@ import 'package:flutter/widgets.dart'
     show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../rust_api.dart';
 import 'app_log.dart';
 import 'stash_service.dart';
 

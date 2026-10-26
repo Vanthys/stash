@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
-import '../../rust_api.dart';
 import 'app_log.dart';
 import 'identity_store.dart';
 import 'pending_members.dart';

@@ -7,7 +7,6 @@ import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
-import '../../rust_api.dart';
 import 'attachment_thumbnail.dart';
 import 'attachment_viewer.dart';
 import 'burn_badge.dart';
@@ -386,8 +385,8 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
             onTap: _openLink,
             child: Text(
               item.text,
-              style: const TextStyle(
-                color: Colors.blue,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.primary,
                 decoration: TextDecoration.underline,
               ),
             ),

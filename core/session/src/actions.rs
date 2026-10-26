@@ -39,7 +39,7 @@ impl Session {
             let session = Arc::clone(self);
             tokio::spawn(async move {
                 if let Err(e) = session.resync_all().await {
-                    eprintln!("stash-session: resync for a new device failed: {e}");
+                    log::warn!("resync for a new device failed: {e}");
                 }
             });
         }
@@ -57,7 +57,7 @@ impl Session {
         // The join still completes: the inviter already counts this device,
         // and its first message will introduce it to the others.
         if let Err(e) = self.announce_join().await {
-            eprintln!("stash-session: failed to announce the join: {e}");
+            log::warn!("failed to announce the join: {e}");
         }
         Ok(())
     }

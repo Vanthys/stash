@@ -1,5 +1,5 @@
 // In-memory only: entries can mention relay hosts, so the user decides what
-// leaves the device. Rust stderr isn't captured.
+// leaves the device. Rust's log comes in through StashService.
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart';

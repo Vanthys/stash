@@ -38,7 +38,7 @@ impl Session {
         let mut engine = self.engine.lock().await;
         let response = engine.accept_pair_request(&request)?;
         if let Err(e) = sync::broadcast(&engine, &self.relay(), &LogEntry::Membership(request.clone())).await {
-            eprintln!("stash-session: failed to broadcast new member join: {e}");
+            log::warn!("failed to broadcast new member join: {e}");
         }
         drop(engine);
 
@@ -47,9 +47,7 @@ impl Session {
         if let MembershipOp::Join { device, .. } = &request {
             device_id = Some(device.device_id);
             if let Err(e) = sync::deliver_pair_response(&self.relay(), &device.device_id, &response).await {
-                eprintln!(
-                    "stash-session: failed to deliver pair response via relay (manual QR/paste still works): {e}"
-                );
+                log::warn!("failed to deliver pair response via relay (manual QR/paste still works): {e}");
                 relay_error = Some(e.to_string());
             }
             self.emit(SessionEvent::MemberJoined(device.device_id));

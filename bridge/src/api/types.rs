@@ -97,6 +97,13 @@ pub enum _GroupBy {
     Date,
 }
 
+/// A file not yet staged, see `files_kind`.
+#[derive(Debug, Clone)]
+pub struct FileMeta {
+    pub name: String,
+    pub mime_type: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemQuery {
     /// Every term must prefix-match. Empty = no text filter.
@@ -110,6 +117,13 @@ pub struct ItemQuery {
     pub unsynced_only: bool,
     pub sort: SortOrder,
     pub group_by: GroupBy,
+}
+
+/// An `ItemGroup`'s key and label, see `new_item_section`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemSection {
+    pub key: String,
+    pub label: String,
 }
 
 /// One section of `items_query` results. Never empty.

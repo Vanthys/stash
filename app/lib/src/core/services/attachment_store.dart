@@ -2,12 +2,21 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:pdfrx/pdfrx.dart';
 
 import '../../rust_api.dart';
 import '../utils/byte_lru.dart';
 import '../utils/task_queue.dart';
+
+/// Whether this attachment gets a thumbnail at all.
+bool hasThumbnail(AttachmentView attachment) => switch (attachment.kind) {
+  ItemKind.image || ItemKind.pdf => true,
+  ItemKind.video => !kIsWeb,
+  _ => false,
+};
 
 /// Decrypted attachments, their thumbnails, and the temp files for APIs that
 /// need a path. Keyed by blob id; downloads report progress per item.
@@ -87,30 +96,33 @@ class AttachmentStore {
 
   /// Generating thumbnails decrypts and decodes whole files, so a fast scroll
   /// mustn't start one per card at once.
-  final TaskQueue thumbnailJobs = TaskQueue(2);
+  final TaskQueue _thumbnailJobs = TaskQueue(2);
 
-  /// For images. A cache miss still decrypts the full attachment, in
-  /// [thumbnailJobs]. Null, without generating, if [cancelled] by then.
-  Future<Uint8List?> imageThumbnail(
+  static const _thumbnailWidth = 400;
+
+  /// From the cache, or generated in [_thumbnailJobs], which decrypts the
+  /// whole attachment. Null if it has none or can't make one, and, without
+  /// generating, if [cancelled] by its turn.
+  Future<Uint8List?> thumbnail(
     String itemId,
     AttachmentView attachment, {
-    int maxDimension = 400,
     bool Function()? cancelled,
   }) async {
-    final cached = await cachedThumbnail(attachment);
+    if (!hasThumbnail(attachment)) return null;
+    final cached = await _cachedThumbnail(attachment);
     if (cached != null) return cached;
-    return thumbnailJobs.run<Uint8List?>(() async {
-      final full =
-          _attachments[attachment.blobId] ?? await _fetch(itemId, attachment);
-      if (full == null) return null;
-      final thumb = await _downscale(full, maxDimension);
-      await cacheThumbnail(attachment, thumb);
-      return thumb;
+    return _thumbnailJobs.run<Uint8List?>(() async {
+      final bytes = switch (attachment.kind) {
+        ItemKind.image => await _imageThumbnail(itemId, attachment),
+        ItemKind.video => await _videoThumbnail(itemId, attachment),
+        _ => await _pdfThumbnail(itemId, attachment),
+      };
+      if (bytes != null) await _cacheThumbnail(attachment, bytes);
+      return bytes;
     }, cancelled: cancelled);
   }
 
-  /// Doesn't generate a thumbnail on a miss.
-  Future<Uint8List?> cachedThumbnail(AttachmentView attachment) async {
+  Future<Uint8List?> _cachedThumbnail(AttachmentView attachment) async {
     final key = attachment.blobId;
     final mem = _thumbnails[key];
     if (mem != null) return mem;
@@ -125,7 +137,7 @@ class AttachmentStore {
     }
   }
 
-  Future<void> cacheThumbnail(
+  Future<void> _cacheThumbnail(
     AttachmentView attachment,
     Uint8List bytes,
   ) async {
@@ -134,6 +146,68 @@ class AttachmentStore {
       await _handle().thumbnailPut(blobId: attachment.blobId, thumbnail: bytes);
     } catch (e) {
       debugPrint('cacheThumbnail: $e');
+    }
+  }
+
+  Future<Uint8List?> _imageThumbnail(
+    String itemId,
+    AttachmentView attachment,
+  ) async {
+    final full =
+        _attachments[attachment.blobId] ?? await _fetch(itemId, attachment);
+    return full == null ? null : _downscale(full, _thumbnailWidth);
+  }
+
+  /// Null for a corrupt or password-protected PDF.
+  Future<Uint8List?> _pdfThumbnail(
+    String itemId,
+    AttachmentView attachment,
+  ) async {
+    final path = await tempFilePath(itemId, attachment);
+    if (path == null) return null;
+    PdfDocument? document;
+    try {
+      document = await PdfDocument.openFile(path);
+      if (document.pages.isEmpty) return null;
+      final page = document.pages.first;
+      const width = _thumbnailWidth * 1.0;
+      final rendered = await page.render(
+        fullWidth: width,
+        fullHeight: width * page.height / page.width,
+        backgroundColor: 0xFFFFFFFF,
+      );
+      if (rendered == null) return null;
+      final image = await rendered.createImage();
+      rendered.dispose();
+      try {
+        return await _encodeThumbnail(image);
+      } finally {
+        image.dispose();
+      }
+    } catch (_) {
+      return null;
+    } finally {
+      await document?.dispose();
+      releaseTempFile(path);
+    }
+  }
+
+  /// Decrypts the whole video, since the protocol can't fetch a partial slice.
+  Future<Uint8List?> _videoThumbnail(
+    String itemId,
+    AttachmentView attachment,
+  ) async {
+    final path = await tempFilePath(itemId, attachment);
+    if (path == null) return null;
+    try {
+      return await FcNativeVideoThumbnail().saveThumbnailToBytes(
+        srcFile: path,
+        width: _thumbnailWidth,
+        height: _thumbnailWidth,
+        quality: 60,
+      );
+    } finally {
+      releaseTempFile(path);
     }
   }
 
@@ -146,14 +220,14 @@ class AttachmentStore {
     );
     final frame = await codec.getNextFrame();
     try {
-      return await encodeThumbnail(frame.image);
+      return await _encodeThumbnail(frame.image);
     } finally {
       frame.image.dispose();
     }
   }
 
   /// WebP, encoded in Rust: dart:ui only writes PNG, which is ~17x larger.
-  static Future<Uint8List> encodeThumbnail(ui.Image image) async {
+  static Future<Uint8List> _encodeThumbnail(ui.Image image) async {
     final rgba = await image.toByteData(
       format: ui.ImageByteFormat.rawStraightRgba,
     );

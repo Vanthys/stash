@@ -11,7 +11,6 @@ import 'package:provider/provider.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
-import '../../rust_api.dart';
 import '../compose/compose.dart';
 import '../settings/settings_page.dart';
 import 'grid_layout.dart';
@@ -521,7 +520,12 @@ class _ItemGridState extends State<_ItemGrid> {
       membersOf: model.itemsInGroup,
       expanded: _expanded,
     );
-    final grid = _placePending(sections, widget.pending, widget.query);
+    final grid = placePending(
+      sections,
+      widget.pending,
+      widget.query,
+      sectionOf: model.newItemSection,
+    );
     if (grid.isEmpty && widget.filtering) {
       final service = context.read<ItemsModel>();
       return _EmptyState(
@@ -594,40 +598,6 @@ class _ItemGridState extends State<_ItemGrid> {
 /// Puts each pending item where its item will land, following the grouping
 /// and sort done in core/search/src/index.rs. Hidden during a text search,
 /// since its match can't be predicted.
-List<GridSection> _placePending(
-  List<GridSection> grid,
-  List<PendingItem> pending,
-  ItemQuery query,
-) {
-  if (query.text.trim().isNotEmpty) return grid;
-  final oldestFirst = query.sort == SortOrder.createdAsc;
-  // Oldest first, so the newest one ends up at the far end.
-  for (final item in pending.reversed) {
-    if (query.kinds.isNotEmpty && !query.kinds.contains(item.kind)) continue;
-    final (key, label) = switch (query.groupBy) {
-      GroupBy.none => ('all', ''),
-      GroupBy.kind => ('kind:${item.kind.name}', kindLabel(item.kind)),
-      GroupBy.date => ('date:today', 'Today'),
-    };
-    var group = grid.where((g) => g.key == key).firstOrNull;
-    if (group == null) {
-      group = GridSection(key, label, []);
-      // Kind groups have a fixed order. Today comes first, or last when oldest first.
-      final index = switch (query.groupBy) {
-        GroupBy.kind => grid.indexWhere(
-          (g) =>
-              ItemKind.values.indexWhere((k) => 'kind:${k.name}' == g.key) >
-              item.kind.index,
-        ),
-        _ => oldestFirst ? -1 : 0,
-      };
-      grid.insert(index < 0 ? grid.length : index, group);
-    }
-    oldestFirst ? group.entries.add(item) : group.entries.insert(0, item);
-  }
-  return grid;
-}
-
 class _PendingItemCard extends StatelessWidget {
   final String label;
 

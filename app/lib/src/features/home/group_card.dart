@@ -6,7 +6,6 @@ import 'package:provider/provider.dart';
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/widgets/text_prompt_dialog.dart';
-import '../../rust_api.dart';
 import 'attachment_thumbnail.dart';
 import 'grid_layout.dart';
 import 'item_drag.dart';

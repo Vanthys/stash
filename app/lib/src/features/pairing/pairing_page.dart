@@ -10,7 +10,6 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
-import '../../rust_api.dart' show PairAcceptResult;
 import '../../core/utils/describe_error.dart';
 import 'pair_envelope.dart';
 import 'qr_scanner_page.dart';
@@ -320,7 +319,7 @@ class _InviteTabState extends State<_InviteTab> {
 
   Future<void> _accept(StashService service, PairEnvelope request) async {
     final result = await service.devices.pairingAccept(request.bytes);
-    final ownUrl = await service.relayUrl();
+    final ownUrl = service.relayUrl;
     final ownPassphrase = await service.relayPassphrase();
     String? mismatch;
     if (request.carriesRelayInfo && request.relayUrl != ownUrl) {
@@ -445,7 +444,7 @@ class _JoinTabState extends State<_JoinTab> {
     final service = context.read<StashService>();
     try {
       final bytes = await service.pairingRequestBytes();
-      final relayUrl = await service.relayUrl();
+      final relayUrl = service.relayUrl;
       final deviceName = await suggestedDeviceName();
       if (!mounted) return;
       setState(() {

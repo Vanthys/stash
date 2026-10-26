@@ -3,7 +3,6 @@ import 'package:provider/provider.dart';
 
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
-import '../../rust_api.dart';
 
 /// Long-press an item to drag it onto a group or another item.
 class DraggableItem extends StatelessWidget {

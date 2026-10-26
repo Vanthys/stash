@@ -8,7 +8,6 @@ import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/services/theme_settings.dart';
 import '../../core/utils/relative_time.dart';
-import '../../rust_api.dart';
 import '../devices/nodes.dart';
 import 'about_section.dart';
 import 'appearance_section.dart';
@@ -279,29 +278,14 @@ class _SyncRelayBody extends StatelessWidget {
   }
 }
 
-class _RelayStatus extends StatefulWidget {
+class _RelayStatus extends StatelessWidget {
   const _RelayStatus();
-
-  @override
-  State<_RelayStatus> createState() => _RelayStatusState();
-}
-
-class _RelayStatusState extends State<_RelayStatus> {
-  String? _url;
-  bool? _loadedFor; // the `hasRelay` value `_url` was read for
-
-  void _load(StashService service) {
-    _loadedFor = service.hasRelay;
-    service.relayUrl().then((url) {
-      if (mounted) setState(() => _url = url);
-    });
-  }
 
   @override
   Widget build(BuildContext context) {
     final service = context.watch<StashService>();
     context.watch<SyncModel>();
-    if (_loadedFor != service.hasRelay) _load(service);
+    final url = service.relayUrl;
     final scheme = Theme.of(context).colorScheme;
     final lastSync = service.sync.lastSyncAt;
 
@@ -325,9 +309,9 @@ class _RelayStatusState extends State<_RelayStatus> {
       foreground = scheme.onErrorContainer;
     } else {
       icon = Icons.cloud_done_outlined;
-      title = _url == null
+      title = url == null
           ? 'Relay configured'
-          : 'Relay: ${relayDisplayName(_url!)}';
+          : 'Relay: ${relayDisplayName(url)}';
       detail = lastSync == null
           ? 'Not synced yet'
           : 'Last synced ${formatRelative(lastSync)}';

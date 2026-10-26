@@ -64,7 +64,7 @@ impl BackgroundSync {
                         // Normal when no relay is configured; don't log every tick.
                         Err(SyncError::Transport(TransportError::NoRelayConfigured)) => {}
                         Err(e) => {
-                            eprintln!("stash-engine: mailbox poll failed: {e}");
+                            log::debug!("mailbox poll failed: {e}");
                             let _ = ticks.send(SyncTick::PollFailed(e.to_string()));
                         }
                     }
@@ -74,7 +74,7 @@ impl BackgroundSync {
                         }
                         Err(SyncError::Transport(TransportError::NoRelayConfigured)) => {}
                         Err(e) => {
-                            eprintln!("stash-engine: control-channel poll failed: {e}");
+                            log::debug!("control-channel poll failed: {e}");
                             let _ = ticks.send(SyncTick::PollFailed(e.to_string()));
                         }
                     }
@@ -90,7 +90,7 @@ impl BackgroundSync {
                     let (mut conn, _peer_addr) = match listener.accept().await {
                         Ok(accepted) => accepted,
                         Err(e) => {
-                            eprintln!("stash-engine: direct listener accept failed, stopping accept loop: {e}");
+                            log::warn!("direct listener accept failed, stopping accept loop: {e}");
                             break;
                         }
                     };
@@ -101,7 +101,7 @@ impl BackgroundSync {
                             Ok(summary) => {
                                 let _ = ticks.send(SyncTick::DirectReceived(summary));
                             }
-                            Err(e) => eprintln!("stash-engine: direct connection handling failed: {e}"),
+                            Err(e) => log::warn!("direct connection handling failed: {e}"),
                         }
                     });
                 }
