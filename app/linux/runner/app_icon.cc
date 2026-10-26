@@ -2,6 +2,7 @@
 
 #include <glib/gstdio.h>
 
+#include <utime.h>
 #include <cstring>
 
 // One window per process, so the state is file-wide.
