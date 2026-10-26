@@ -16,21 +16,16 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  rust:
-    name: Rust (clippy, test, fmt)
+  codegen:
+    name: Codegen
     runs-on: ubuntu-latest
-    env:
-      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
 
-      # Setup Flutter to run just codegen for the Rust FFI glue.
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.47.6
@@ -51,9 +46,39 @@ jobs:
         with:
           tool: just,cargo-expand,flutter_rust_bridge_codegen@2.13.0
 
-      # bridge needs frb_generated.rs; just codegen produces both Rust and Dart glue.
       - name: codegen
         run: just codegen
+        env:
+          RUST_LOG: error
+
+      - name: upload generated glue
+        uses: actions/upload-artifact@v4
+        with:
+          name: codegen-output
+          path: |
+            bridge/src/frb_generated.rs
+            app/lib/src/rust/
+          retention-days: 1
+
+  rust:
+    name: Rust (clippy, test, fmt)
+    runs-on: ubuntu-latest
+    needs: codegen
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: download generated glue
+        uses: actions/download-artifact@v4
+        with:
+          name: codegen-output
 
       # App shares the workspace version. The relay has its own in server/Cargo.toml.
       - name: app version matches workspace
@@ -81,6 +106,7 @@ jobs:
   flutter:
     name: Flutter (analyze, test, format)
     runs-on: ubuntu-latest
+    needs: codegen
     steps:
       - uses: actions/checkout@v7
 
@@ -101,12 +127,14 @@ jobs:
           restore-keys: |
             pub-${{ runner.os }}-
 
-      - uses: taiki-e/install-action@v2
+      - name: download generated glue
+        uses: actions/download-artifact@v4
         with:
-          tool: just,cargo-expand,flutter_rust_bridge_codegen@2.13.0
+          name: codegen-output
 
-      - name: codegen
-        run: just codegen
+      - name: flutter pub get
+        working-directory: app
+        run: flutter pub get
 
       # Diffs only tracked files, so the generated bindings don't count.
       - name: dart format
