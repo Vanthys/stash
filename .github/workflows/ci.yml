@@ -1,29 +1,28 @@
-# Advisory checks for PRs into dev and main. Nothing is required to merge.
+# Advisory checks for PRs and pushes to dev and main.
 name: CI
 
 on:
+  push:
+    branches: [dev, main]
   pull_request:
     branches: [dev, main]
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' && github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
+  rust:
+    name: Rust (clippy, test, fmt)
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@v7
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: 3.47.6
-          channel: stable
-          cache: true
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -31,17 +30,19 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Lightweight Dart SDK (~1.5s) so flutter_rust_bridge_codegen can run standalone.
+      - uses: dart-lang/setup-dart@v1
+
       - uses: taiki-e/install-action@v2
         with:
-          tool: just,cargo-expand,flutter_rust_bridge_codegen@2.13.0
+          tool: flutter_rust_bridge_codegen@2.13.0
 
-      # The FFI bindings are gitignored, so everything below needs them.
-      - id: codegen
-        run: just codegen
+      # bridge needs frb_generated.rs; this generates it standalone in ~3s without Flutter.
+      - name: generate Rust FFI glue
+        run: flutter_rust_bridge_codegen generate --no-deps-check --no-dart-format --no-build-runner
 
-      # Each check runs even if an earlier one failed, so one run shows all problems.
-      # The app shares the workspace version. The relay has its own, in server/Cargo.toml.
-      - name: app version matches the workspace
+      # App shares the workspace version. The relay has its own in server/Cargo.toml.
+      - name: app version matches workspace
         if: ${{ !cancelled() }}
         run: |
           workspace=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
@@ -52,16 +53,46 @@ jobs:
           fi
 
       - name: cargo fmt
-        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo fmt --all --check
 
       - name: clippy
-        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: cargo test
-        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo test --workspace
+
+  flutter:
+    name: Flutter (analyze, test, format)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # cache: false avoids archiving/extracting a 3+ GB Flutter SDK (~15s fresh download vs 90s tarball).
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.6
+          channel: stable
+          cache: false
+
+      - name: cache pub dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            app/.dart_tool/build
+          key: pub-${{ runner.os }}-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,flutter_rust_bridge_codegen@2.13.0
+
+      - name: codegen
+        run: just codegen
 
       # Diffs only tracked files, so the generated bindings don't count.
       - name: dart format
@@ -72,11 +103,11 @@ jobs:
           git diff --exit-code -- lib test tool
 
       - name: flutter analyze
-        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         working-directory: app
         run: flutter analyze
 
       - name: flutter test
-        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         working-directory: app
         run: flutter test
