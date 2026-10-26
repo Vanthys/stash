@@ -80,7 +80,8 @@ impl Session {
         *self.background.lock().await = None;
     }
 
-    /// Pulls the mailbox and the control channel once. A rotation from the
+    /// Pulls the mailbox and the control channel once, then retries any
+    /// outbound messages and items that failed earlier. A rotation from the
     /// control channel moves this device to a new mailbox, so that one is
     /// pulled too. The old one goes first: once moved, it's never read again.
     pub async fn sync_now(&self) -> Result<SyncSummary, SessionError> {
@@ -94,6 +95,15 @@ impl Session {
             pulls.push(sync::pull_and_apply_shared(&self.engine, &self.relay(), now).await?);
         }
         self.report_inbound().await;
+
+        // Retry outbound membership messages and unsynced items so the user
+        // doesn't have to wait for the background ticker after tapping "Sync Now".
+        self.resend_membership().await;
+        let unsynced: Vec<ItemId> = self.pending_sync.lock().unwrap().iter().copied().collect();
+        for item_id in unsynced {
+            self.sync_item(item_id).await;
+        }
+
         Ok(pulls
             .into_iter()
             .fold(SyncSummary::default(), |total, pull| SyncSummary {

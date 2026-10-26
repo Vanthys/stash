@@ -69,7 +69,11 @@ impl StashHandle {
 
     /// Replaces the text. Attachments are fixed. `Ok(None)` if the item is gone.
     pub async fn item_edit(&self, id: String, text: String) -> Result<Option<ItemView>, ApiError> {
-        Ok(self.session.edit_item(to_item_id(id)?, text).await?.map(ItemView::from))
+        Ok(self
+            .session
+            .edit_item_and_sync(to_item_id(id)?, text)
+            .await?
+            .map(ItemView::from))
     }
 
     /// Moves items into a group, or out of theirs with `None`, last write

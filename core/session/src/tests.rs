@@ -1058,3 +1058,79 @@ async fn a_removal_made_while_the_relay_was_down_reaches_the_group_later() {
     c.sync_now().await.unwrap();
     assert!(c.is_removed().await);
 }
+
+#[tokio::test]
+async fn grouping_an_item_whose_upload_is_pending_waits_for_the_upload() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    let added = add_file(&a, "photo.png", "image/png", b"bytes").await;
+    let group = stash_crdt::new_item_id();
+    a.set_items_group(&[id(&added)], Some(group)).await;
+
+    // The item shouldn't be broadcast to peers yet because its blob isn't on the relay.
+    b.sync_now().await.unwrap();
+    assert!(
+        b.items().await.is_empty(),
+        "peers shouldn't see the item before its blob is uploaded"
+    );
+
+    // After uploading blobs, peers see the item in the assigned group.
+    assert!(a.sync_item(id(&added)).await.unwrap().synced);
+    b.sync_now().await.unwrap();
+    let b_items = b.items().await;
+    assert_eq!(b_items.len(), 1);
+    assert_eq!(b_items[0].item.group_id, Some(group));
+}
+
+#[tokio::test]
+async fn edit_item_and_sync_triggers_sync_item_when_upload_is_pending() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    let mut events = a.subscribe();
+    let added = add_file(&a, "photo.png", "image/png", b"bytes").await;
+    assert!(!a.items().await[0].synced);
+
+    let edited = a
+        .edit_item_and_sync(id(&added), "new caption".into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!edited.synced, "returns immediately while upload happens in background");
+
+    synced_upsert(&mut events, id(&added)).await;
+
+    b.sync_now().await.unwrap();
+    assert_eq!(texts(&b.items().await), vec!["new caption"]);
+    let fetched = b
+        .attachment(id(&added), added.item.attachments[0].blob_id)
+        .await
+        .unwrap();
+    assert_eq!(fetched.as_deref(), Some(b"bytes".as_slice()));
+}
+
+#[tokio::test]
+async fn sync_now_retries_pending_sync_items() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    // Add a file item without starting background sync, so it stays in pending_sync.
+    let added = add_file(&a, "photo.png", "image/png", b"bytes").await;
+    assert!(!a.items().await[0].synced);
+
+    // sync_now should retry and upload the pending item.
+    a.sync_now().await.unwrap();
+    assert!(a.items().await[0].synced);
+
+    b.sync_now().await.unwrap();
+    let b_items = b.items().await;
+    assert_eq!(b_items.len(), 1);
+    assert_eq!(id(&b_items[0]), id(&added));
+}

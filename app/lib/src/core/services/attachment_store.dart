@@ -274,7 +274,12 @@ class AttachmentStore {
   /// it half-deleted. Leftovers (e.g. still open on Windows) go at next start.
   void releaseTempFile(String path) {
     final name = _fileName(path);
-    final holders = (_tempFileHolders[name] ?? 1) - 1;
+    final count = _tempFileHolders[name];
+    if (count == null || count <= 0) {
+      _tempFileHolders.remove(name);
+      return;
+    }
+    final holders = count - 1;
     if (holders > 0) {
       _tempFileHolders[name] = holders;
       return;

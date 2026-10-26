@@ -281,22 +281,44 @@ impl Session {
     }
 
     /// Seals local item ops, then broadcasts them in order with the engine
-    /// released, telling the app about each.
+    /// released, telling the app about each. Items whose attachments haven't
+    /// been uploaded yet are stored locally but not broadcast until the
+    /// background loop picks them up
     async fn publish_item_ops(&self, engine: MutexGuard<'_, Engine>, ops: Vec<ItemOp>) {
-        let mut sealed_ops = Vec::new();
+        let mut sealed_ops: Vec<(_, Change)> = Vec::new();
+        let mut deferred = Vec::new();
         for op in ops {
-            let sealed = engine.seal_for_all_members(&LogEntry::Item(op.clone()));
-            let change = match op {
-                ItemOp::Add(item) => Change::Upsert(ItemSnapshot::new(&engine, &item, false)),
+            match op {
+                ItemOp::Add(ref item) => {
+                    let item_id = item.item_id;
+                    let awaits_upload = !item.attachments.is_empty()
+                        && (!self.is_synced(&item_id) || self.syncing.lock().unwrap().contains(&item_id));
+                    if awaits_upload {
+                        // Show the change locally but don't broadcast yet.
+                        self.set_synced(item_id, false);
+                        deferred.push(ItemSnapshot::new(&engine, item, false));
+                    } else {
+                        let snapshot = ItemSnapshot::new(&engine, item, false);
+                        let sealed = engine.seal_for_all_members(&LogEntry::Item(op));
+                        sealed_ops.push((sealed, Change::Upsert(snapshot)));
+                    }
+                }
                 ItemOp::Remove { item_id, .. } => {
                     self.pending_sync.lock().unwrap().remove(&item_id);
-                    Change::Removed(item_id)
+                    let sealed = engine.seal_for_all_members(&LogEntry::Item(op));
+                    sealed_ops.push((sealed, Change::Removed(item_id)));
                 }
-                ItemOp::NameGroup { .. } => Change::None,
-            };
-            sealed_ops.push((sealed, change));
+                ItemOp::NameGroup { .. } => {
+                    let sealed = engine.seal_for_all_members(&LogEntry::Item(op));
+                    sealed_ops.push((sealed, Change::None));
+                }
+            }
         }
         drop(engine);
+
+        for snapshot in deferred {
+            self.emit(SessionEvent::ItemUpsert(snapshot));
+        }
 
         for (sealed, change) in sealed_ops {
             let synced = self.push(sealed, "item change").await;
