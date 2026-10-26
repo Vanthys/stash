@@ -1,0 +1,779 @@
+use std::time::Duration;
+
+use stash_crypto::DeviceIdentity;
+use stash_schema::{GroupId, ItemId};
+use stash_search::{GroupBy, ItemKind, Query, SortOrder};
+use tokio::sync::broadcast;
+
+use super::*;
+
+async fn spawn_relay(tokens: Option<HashSet<[u8; 32]>>) -> (String, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stash_server::AppState::open_private(dir.path(), tokens).unwrap();
+    let router = stash_server::build_router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    (format!("http://{addr}"), dir)
+}
+
+async fn spawn_test_relay() -> (String, tempfile::TempDir) {
+    spawn_relay(None).await
+}
+
+async fn spawn_test_relay_private(passphrase: &str) -> (String, tempfile::TempDir) {
+    spawn_relay(Some(HashSet::from([stash_crypto::derive_relay_token(
+        passphrase.as_bytes(),
+    )])))
+    .await
+}
+
+const TEST_STORAGE_KEY: [u8; 32] = [7u8; 32];
+
+async fn open_session(
+    start: Start,
+    relay_url: Option<&str>,
+    relay_passphrase: Option<&str>,
+) -> (Session, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = SessionConfig {
+        identity: DeviceIdentity::generate(),
+        data_dir: dir.path().to_path_buf(),
+        storage_key: TEST_STORAGE_KEY,
+        relay_url: relay_url.map(str::to_string),
+        relay_passphrase: relay_passphrase.map(str::to_string),
+    };
+    (Session::open(config, start).await.unwrap(), dir)
+}
+
+async fn new_session(relay_url: &str) -> (Session, tempfile::TempDir) {
+    open_session(Start::Genesis, Some(relay_url), None).await
+}
+
+async fn new_unpaired_session(relay_url: &str) -> (Session, tempfile::TempDir) {
+    open_session(Start::Unpaired, Some(relay_url), None).await
+}
+
+async fn pair(existing: &Session, new_device: &Session) {
+    let request = new_device.pairing_request().await;
+    let response = existing.accept_pairing(&request).await.unwrap().response_bytes;
+    new_device.apply_pair_response(&response).await.unwrap();
+}
+
+async fn add_text(session: &Session, text: &str) -> ItemSnapshot {
+    add_text_in(session, text, None).await
+}
+
+async fn add_text_in(session: &Session, text: &str, group_id: Option<GroupId>) -> ItemSnapshot {
+    session.add_item(text.to_string(), &[], group_id, None).await.unwrap()
+}
+
+/// Stages one file and adds it as an item of its own, unsynced.
+async fn add_file(session: &Session, name: &str, mime_type: &str, bytes: &[u8]) -> ItemSnapshot {
+    let staged = session
+        .stage_attachment(name.to_string(), mime_type.to_string(), bytes, None)
+        .await
+        .unwrap();
+    session
+        .add_item(String::new(), &[staged.blob_id], None, None)
+        .await
+        .unwrap()
+}
+
+fn id(snapshot: &ItemSnapshot) -> ItemId {
+    snapshot.item.item_id
+}
+
+fn texts(items: &[ItemSnapshot]) -> Vec<&str> {
+    items.iter().map(|s| s.item.text.as_str()).collect()
+}
+
+fn query(text: &str) -> Query {
+    Query {
+        text: text.to_string(),
+        kinds: Vec::new(),
+        created_after_ms: None,
+        created_before_ms: None,
+        only: None,
+        sort: SortOrder::CreatedDesc,
+        group_by: GroupBy::None,
+        now_ms: now_ms(),
+        utc_offset_ms: 0,
+    }
+}
+
+/// The next event matching `pick`, skipping others.
+async fn next_event<T>(events: &mut broadcast::Receiver<SessionEvent>, pick: impl Fn(SessionEvent) -> Option<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(found) = pick(events.recv().await.unwrap()) {
+                return found;
+            }
+        }
+    })
+    .await
+    .expect("expected event did not arrive in time")
+}
+
+/// A single-device stash broadcasts nothing, so pair first to get a real relay request.
+#[tokio::test]
+async fn item_add_against_a_private_relay_syncs_with_the_right_passphrase() {
+    const CORRECT: &str = "correct horse battery staple";
+    let (relay_url, _relay_dir) = spawn_test_relay_private(CORRECT).await;
+    let (a, _a_dir) = open_session(Start::Genesis, Some(&relay_url), Some(CORRECT)).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    let added = add_text(&a, "should sync").await;
+    assert!(added.synced, "the matching passphrase must authenticate successfully");
+}
+
+#[tokio::test]
+async fn create_new_then_add_item_lists_it() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (session, _dir) = new_session(&relay_url).await;
+
+    let added = add_text(&session, "hello").await;
+    assert_eq!(added.item.text, "hello");
+    assert!(added.item.attachments.is_empty());
+    assert_eq!(added.kind, ItemKind::Text);
+    assert_eq!(session.items().await, vec![added]);
+}
+
+#[tokio::test]
+async fn create_new_with_no_relay_still_works_as_a_local_item_store() {
+    let (session, _dir) = open_session(Start::Genesis, None, None).await;
+
+    let added = add_text(&session, "local only").await;
+    assert!(
+        added.synced,
+        "single-device broadcast is a no-op (no fellow member), so this counts as synced"
+    );
+    assert_eq!(session.items().await, vec![added]);
+}
+
+#[tokio::test]
+async fn item_add_with_no_relay_against_a_real_group_marks_the_item_unsynced_not_an_error() {
+    let (a, _a_dir) = open_session(Start::Genesis, None, None).await;
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+
+    let accepted = a.accept_pairing(&b.pairing_request().await).await.unwrap();
+    assert!(
+        accepted.relay_error.is_some(),
+        "A has no relay, so automatic delivery can't have happened"
+    );
+    b.apply_pair_response(&accepted.response_bytes).await.unwrap();
+
+    let added = add_text(&a, "no relay").await;
+    assert!(
+        !added.synced,
+        "no relay configured means broadcasting to a real fellow member fails"
+    );
+}
+
+/// Items added within the same millisecond must still order by full HLC.
+#[tokio::test]
+async fn items_are_always_newest_first() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (session, _dir) = new_session(&relay_url).await;
+
+    let mut added = Vec::new();
+    for i in 0..8 {
+        added.push(add_text(&session, &format!("item {i}")).await);
+    }
+    added.reverse();
+    assert_eq!(session.items().await, added);
+}
+
+#[tokio::test]
+async fn pairing_then_sync_now_converges_two_sessions() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    let added = add_text(&a, "via relay").await;
+
+    // The Join broadcast from `accept_pairing` also counts as applied.
+    let summary = b.sync_now().await.unwrap();
+    assert_eq!(
+        summary,
+        SyncSummary {
+            applied: 2,
+            rejected: 0,
+            incompatible: 0
+        }
+    );
+    assert_eq!(b.items().await, vec![added]);
+}
+
+#[tokio::test]
+async fn accept_pairing_auto_delivers_a_response_the_new_device_can_poll_for() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+
+    assert_eq!(b.poll_pair_response().await.unwrap(), None);
+
+    let accepted = a.accept_pairing(&b.pairing_request().await).await.unwrap();
+    assert!(
+        accepted.relay_error.is_none(),
+        "relay delivery should succeed: {:?}",
+        accepted.relay_error
+    );
+    assert_eq!(accepted.device_id, Some(b.device_id().await));
+
+    let response = b
+        .poll_pair_response()
+        .await
+        .unwrap()
+        .expect("accept should have delivered a response");
+    b.apply_pair_response(&response).await.unwrap();
+
+    let added = add_text(&a, "via relay auto-delivery").await;
+    b.sync_now().await.unwrap();
+    assert_eq!(b.items().await, vec![added]);
+}
+
+#[tokio::test]
+async fn attachment_add_then_get_roundtrips() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (session, _dir) = new_session(&relay_url).await;
+
+    let added = add_file(&session, "fake.png", "image/png", b"fake png").await;
+    assert_eq!(added.item.attachments.len(), 1);
+    assert_eq!(added.kind, ItemKind::Image);
+    assert!(added.item.text.is_empty());
+
+    let plaintext = session
+        .attachment(id(&added), added.item.attachments[0].blob_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(plaintext, b"fake png");
+}
+
+#[tokio::test]
+async fn a_synced_peer_can_fetch_an_attachment_it_never_uploaded() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    let added = add_file(&a, "photo.png", "image/png", b"real bytes").await;
+    assert!(!added.synced, "adding only stores locally");
+
+    b.sync_now().await.unwrap();
+    assert!(
+        b.items().await.is_empty(),
+        "peers shouldn't see the item before its blob is uploaded"
+    );
+
+    let synced = a.sync_item(id(&added)).await.unwrap();
+    assert!(
+        synced.synced,
+        "upload succeeded against a real relay, should read as synced"
+    );
+
+    b.sync_now().await.unwrap();
+    let received = b.items().await;
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].item.attachments.len(), 1);
+
+    let plaintext = b
+        .attachment(id(&added), added.item.attachments[0].blob_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(plaintext, b"real bytes");
+}
+
+#[tokio::test]
+async fn uploading_a_large_attachment_emits_progress_reaching_full_size() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (session, _dir) = new_session(&relay_url).await;
+
+    let mut events = session.subscribe();
+    // Larger than one progress chunk.
+    let payload = vec![9u8; 200 * 1024];
+    let added = add_file(&session, "big.bin", "application/octet-stream", &payload).await;
+    // Shows up before the upload starts.
+    match events.recv().await.unwrap() {
+        SessionEvent::ItemUpsert(upsert) => assert!(upsert.item.item_id == id(&added) && !upsert.synced),
+        other => panic!("unexpected event: {other:?}"),
+    }
+    assert!(session.sync_item(id(&added)).await.unwrap().synced);
+
+    let mut progress = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            SessionEvent::TransferProgress {
+                direction,
+                sent_bytes,
+                total_bytes,
+                ..
+            } => {
+                assert_eq!(direction, TransferDirection::Upload);
+                progress.push((sent_bytes, total_bytes));
+            }
+            SessionEvent::ItemUpsert(_) => break, // the upload always finishes before this fires
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert!(progress.len() > 1, "expected more than one progress event");
+    // Ciphertext is larger than the plaintext by the AEAD tag.
+    let ciphertext_len = progress[0].1;
+    assert_eq!(ciphertext_len, payload.len() as u64 + 16);
+    assert!(progress.iter().all(|&(_, t)| t == ciphertext_len));
+    assert_eq!(progress.last().unwrap().0, ciphertext_len);
+}
+
+/// Nothing listens on the relay address until after the first upload fails.
+#[tokio::test]
+async fn resync_all_recovers_an_item_whose_blob_upload_initially_failed() {
+    let temp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = temp_listener.local_addr().unwrap();
+    drop(temp_listener); // freed, but nothing is listening on it yet
+
+    let (session, _dir) = new_session(&format!("http://{addr}")).await;
+    let added = add_file(&session, "photo.png", "image/png", b"bytes").await;
+    let attempt = session.sync_item(id(&added)).await.unwrap();
+    assert!(
+        !attempt.synced,
+        "nothing was listening yet, the upload should have failed"
+    );
+
+    let relay_dir = tempfile::tempdir().unwrap();
+    let router = stash_server::build_router(stash_server::AppState::open(relay_dir.path()).unwrap());
+    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    session.resync_all().await.unwrap();
+    let items = session.items().await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(id(&items[0]), id(&added));
+    assert!(
+        items[0].synced,
+        "resync_all should retry the failed blob upload and succeed now the relay is up"
+    );
+}
+
+#[tokio::test]
+async fn item_edit_then_remove_updates_the_list() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (session, _dir) = new_session(&relay_url).await;
+
+    let added = add_text(&session, "v1").await;
+    let edited = session.edit_item(id(&added), "v2".to_string()).await.unwrap().unwrap();
+    assert_eq!(edited.item.text, "v2");
+    assert_eq!(session.items().await, vec![edited]);
+
+    session.remove_items(&[id(&added)]).await;
+    assert!(session.items().await.is_empty());
+}
+
+#[tokio::test]
+async fn remove_member_broadcasts_leave_and_rotation_to_the_third_member() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (c, _c_dir) = new_unpaired_session(&relay_url).await;
+    let (d, _d_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &c).await;
+    pair(&a, &d).await;
+
+    let c_id = c.device_id().await;
+    a.remove_member(c_id).await.unwrap();
+    assert!(!a.members().await.contains(&c_id));
+
+    // The leave is sealed under the new epoch, which D only gets from the
+    // rotation on the control channel, so it reads the leave on its next pull.
+    d.sync_now().await.unwrap();
+    d.sync_now().await.unwrap();
+    assert!(!d.members().await.contains(&c_id));
+}
+
+#[tokio::test]
+async fn resync_all_lets_a_late_joining_member_see_a_pre_existing_item() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let added = add_text(&a, "added before c existed").await;
+
+    let (c, _c_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &c).await;
+
+    // Only the Join broadcast is waiting.
+    assert_eq!(c.sync_now().await.unwrap().applied, 1);
+    assert!(c.items().await.is_empty());
+
+    assert_eq!(a.resync_all().await.unwrap(), 1);
+    assert_eq!(
+        c.sync_now().await.unwrap(),
+        SyncSummary {
+            applied: 1,
+            rejected: 0,
+            incompatible: 0
+        }
+    );
+    assert_eq!(c.items().await, vec![added]);
+}
+
+#[tokio::test]
+async fn an_added_item_is_announced_as_an_upsert() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (session, _dir) = new_session(&relay_url).await;
+
+    let mut events = session.subscribe();
+    let added = add_text(&session, "observed").await;
+    let event = next_event(&mut events, Some).await;
+    assert!(matches!(event, SessionEvent::ItemUpsert(s) if s == added));
+}
+
+#[tokio::test]
+async fn background_sync_with_a_wrong_passphrase_emits_a_sync_error() {
+    let (relay_url, _relay_dir) = spawn_test_relay_private("right").await;
+    let (session, _dir) = open_session(Start::Genesis, Some(&relay_url), Some("wrong")).await;
+
+    let mut events = session.subscribe();
+    session.start_sync(None).await.unwrap();
+    let message = next_event(&mut events, |e| match e {
+        SessionEvent::SyncError(message) => Some(message),
+        _ => None,
+    })
+    .await;
+    assert!(message.contains("401"), "unexpected message: {message}");
+    session.stop_sync().await;
+}
+
+#[tokio::test]
+async fn start_then_stop_sync_does_not_error() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (session, _dir) = new_session(&relay_url).await;
+
+    session.start_sync(None).await.unwrap();
+    session.stop_sync().await;
+}
+
+#[tokio::test]
+async fn query_items_searches_filters_and_groups() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (session, _dir) = new_session(&relay_url).await;
+
+    let note = add_text(&session, "Rust sync design notes").await;
+    let link = add_text(&session, "https://docs.rs/rusqlite").await;
+    assert_eq!(note.kind, ItemKind::Text);
+    assert_eq!(link.kind, ItemKind::Link);
+
+    let groups = session.query_items(query("rus"), false).await;
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].0.id(), "all");
+    assert_eq!(groups[0].1, vec![link.clone(), note.clone()]);
+
+    let only_notes = Query {
+        kinds: vec![ItemKind::Text],
+        ..query("rus")
+    };
+    assert_eq!(session.query_items(only_notes, false).await[0].1, vec![note]);
+
+    let by_kind = Query {
+        group_by: GroupBy::Kind,
+        ..query("")
+    };
+    let labels: Vec<_> = session
+        .query_items(by_kind, false)
+        .await
+        .iter()
+        .map(|(key, _)| key.label())
+        .collect();
+    assert_eq!(labels, ["Notes", "Links"]);
+
+    assert!(session.query_items(query("nomatch"), false).await.is_empty());
+}
+
+#[tokio::test]
+async fn unsynced_only_lists_the_items_that_failed_to_broadcast() {
+    let (session, _dir) = open_session(Start::Genesis, None, None).await;
+    let staged = add_file(&session, "photo.png", "image/png", b"bytes").await;
+    add_text(&session, "synced").await;
+
+    let groups = session.query_items(query(""), true).await;
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].1, vec![staged]);
+}
+
+/// The #43 acceptance test: two files plus a note as one item, synced,
+/// opened on the other device, and found by the note or either file name.
+#[tokio::test]
+async fn two_files_and_a_note_sync_as_one_item_and_are_searchable() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    let first = a
+        .stage_attachment("notes-part1.pdf".into(), "application/pdf".into(), b"first", None)
+        .await
+        .unwrap();
+    let second = a
+        .stage_attachment("scan.png".into(), "image/png".into(), b"second", Some(vec![1, 2, 3]))
+        .await
+        .unwrap();
+    let added = a
+        .add_item(
+            "homework for monday".into(),
+            &[first.blob_id, second.blob_id],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!added.synced, "items with attachments sync separately");
+    assert_eq!(added.kind, ItemKind::File);
+    assert!(a.sync_item(id(&added)).await.unwrap().synced);
+
+    b.sync_now().await.unwrap();
+    let items = b.items().await;
+    assert_eq!(items.len(), 1);
+    let received = &items[0].item;
+    assert_eq!(received.text, "homework for monday");
+    assert_eq!(received.attachments, vec![first.clone(), second.clone()]);
+    assert_eq!(received.attachments[1].preview, Some(vec![1, 2, 3]));
+    for (attachment, bytes) in [(&first, b"first".as_slice()), (&second, b"second".as_slice())] {
+        let fetched = b
+            .attachment(received.item_id, attachment.blob_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fetched, bytes);
+    }
+
+    for text in ["homework", "notes-part1", "scan"] {
+        let groups = b.query_items(query(text), false).await;
+        assert_eq!(groups.len(), 1, "searching {text:?}");
+        assert_eq!(id(&groups[0].1[0]), id(&added));
+    }
+    let images = Query {
+        kinds: vec![ItemKind::Image],
+        ..query("")
+    };
+    assert_eq!(id(&b.query_items(images, false).await[0].1[0]), id(&added));
+}
+
+#[tokio::test]
+async fn items_sharing_a_group_id_keep_it_across_sync() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    let group = stash_crdt::new_item_id();
+    let first = add_text_in(&a, "first", Some(group)).await;
+    let second = add_text_in(&a, "second", Some(group)).await;
+    assert_eq!(first.item.group_id, Some(group));
+
+    b.sync_now().await.unwrap();
+    let items = b.items().await;
+    assert_eq!(items, vec![second, first]);
+    assert!(items.iter().all(|s| s.item.group_id == Some(group)));
+}
+
+#[tokio::test]
+async fn add_item_refuses_an_attachment_that_was_never_staged() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (session, _dir) = new_session(&relay_url).await;
+    let result = session.add_item(String::new(), &[[0u8; 32]], None, None).await;
+    assert!(matches!(result, Err(SessionError::NotStaged)));
+    assert!(session.items().await.is_empty());
+}
+
+/// #48 over a real relay: C is invited by B, and everyone's items reach everyone.
+#[tokio::test]
+async fn a_device_invited_by_a_second_member_syncs_with_everyone() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    let (c, _c_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+    b.sync_now().await.unwrap();
+    pair(&b, &c).await;
+    c.announce_join().await.unwrap();
+    a.sync_now().await.unwrap();
+
+    for session in [&a, &b, &c] {
+        assert_eq!(session.members().await.len(), 3);
+    }
+
+    let from_a = add_text(&a, "from A").await;
+    let from_c = add_text(&c, "from C").await;
+    assert!(from_a.synced && from_c.synced);
+    for session in [&a, &b, &c] {
+        session.sync_now().await.unwrap();
+        let items = session.items().await;
+        let texts = texts(&items);
+        assert!(texts.contains(&"from A") && texts.contains(&"from C"));
+    }
+}
+
+#[tokio::test]
+async fn a_removed_device_is_told_once() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (c, _c_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &c).await;
+    assert!(!c.is_removed().await);
+
+    let mut events = c.subscribe();
+    a.remove_member(c.device_id().await).await.unwrap();
+
+    c.sync_now().await.unwrap();
+    assert!(c.is_removed().await);
+    let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(event, SessionEvent::RemovedFromGroup));
+
+    c.sync_now().await.unwrap();
+    let again = tokio::time::timeout(Duration::from_millis(200), events.recv()).await;
+    assert!(again.is_err(), "the removal is only reported once");
+}
+
+#[tokio::test]
+async fn a_group_name_syncs_and_reaches_a_late_joiner_through_resync() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    let group = stash_crdt::new_item_id();
+    add_text_in(&a, "photo", Some(group)).await;
+    a.rename_group(group, "  Japan trip ").await;
+    assert_eq!(a.items().await[0].group_name.as_deref(), Some("Japan trip"));
+
+    b.sync_now().await.unwrap();
+    assert_eq!(b.items().await[0].group_name.as_deref(), Some("Japan trip"));
+
+    // C joins after the rename went out, and only gets it from the resync.
+    let (c, _c_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &c).await;
+    a.resync_all().await.unwrap();
+    c.sync_now().await.unwrap();
+    let items = c.items().await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].group_name.as_deref(), Some("Japan trip"));
+}
+
+#[tokio::test]
+async fn an_item_with_a_ttl_expires_and_the_app_is_told() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (session, _dir) = new_session(&relay_url).await;
+
+    let burning = session
+        .add_item("burn".to_string(), &[], None, Some(1_000))
+        .await
+        .unwrap();
+    let kept = add_text(&session, "keep").await;
+    let expires_at = burning.item.expires_at.expect("a ttl sets an expiry");
+    let (created_ms, _, _) = stash_crdt::hlc::unpack(burning.item.created_at);
+    assert!(expires_at >= created_ms + 1_000);
+    assert_eq!(kept.item.expires_at, None);
+
+    assert_eq!(session.purge_expired().await, 0);
+
+    let mut events = session.subscribe();
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    assert_eq!(session.purge_expired().await, 1);
+
+    let removed = next_event(&mut events, |e| match e {
+        SessionEvent::ItemRemoved(id) => Some(id),
+        _ => None,
+    })
+    .await;
+    assert_eq!(removed, id(&burning));
+    assert_eq!(session.items().await, vec![kept]);
+}
+
+#[tokio::test]
+async fn pairing_with_a_device_on_another_protocol_version_says_so() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (session, _dir) = new_session(&relay_url).await;
+
+    let mut request = session.pairing_request().await;
+    // The first four bytes are the sender's protocol version.
+    let other_version = stash_schema::PROTOCOL_VERSION + 1;
+    request[..4].copy_from_slice(&other_version.to_be_bytes());
+
+    let error = session.accept_pairing(&request).await.unwrap_err().to_string();
+    assert!(error.contains("protocol version"), "{error}");
+    assert!(error.contains(&other_version.to_string()), "{error}");
+
+    let error = session.apply_pair_response(&request).await.unwrap_err().to_string();
+    assert!(error.contains("protocol version"), "{error}");
+
+    let error = session.accept_pairing(b"hello").await.unwrap_err().to_string();
+    assert!(error.contains("not a stash pairing code"), "{error}");
+}
+
+#[tokio::test]
+async fn changes_from_a_peer_arrive_as_events() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+    let mut events = b.subscribe();
+
+    let added = add_text(&a, "from A").await;
+    b.sync_now().await.unwrap();
+    let upsert = next_event(&mut events, |e| match e {
+        SessionEvent::ItemUpsert(s) => Some(s),
+        _ => None,
+    })
+    .await;
+    assert_eq!(upsert, added);
+
+    let edited = a.edit_item(id(&added), "edited".into()).await.unwrap().unwrap();
+    b.sync_now().await.unwrap();
+    let upsert = next_event(&mut events, |e| match e {
+        SessionEvent::ItemUpsert(s) => Some(s),
+        _ => None,
+    })
+    .await;
+    assert_eq!(upsert, edited);
+
+    a.remove_items(&[id(&added)]).await;
+    b.sync_now().await.unwrap();
+    let removed = next_event(&mut events, |e| match e {
+        SessionEvent::ItemRemoved(id) => Some(id),
+        _ => None,
+    })
+    .await;
+    assert_eq!(removed, id(&added));
+}
+
+#[tokio::test]
+async fn background_sync_reports_a_peers_item() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+    // Before starting: the loop polls once right away, then every 15 s.
+    let added = add_text(&a, "polled").await;
+    let mut events = b.subscribe();
+    b.start_sync(None).await.unwrap();
+
+    let upsert = next_event(&mut events, |e| match e {
+        SessionEvent::ItemUpsert(s) if s.item.item_id == added.item.item_id => Some(s),
+        _ => None,
+    })
+    .await;
+    assert_eq!(upsert, added);
+    b.stop_sync().await;
+}

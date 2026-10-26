@@ -1,0 +1,353 @@
+//! A running stash: the engine plus its relay client, background sync,
+//! thumbnail cache and the bookkeeping between them. Each method is a whole
+//! user action (store, broadcast, upload), and every change is reported on
+//! one `SessionEvent` stream, whether it was made here or by a peer.
+
+mod attachments;
+mod items;
+mod members;
+mod pairing;
+mod syncing;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex};
+
+use stash_schema::version::VersionError;
+use stash_storage::{StorageError, ThumbnailStore};
+use stash_transport::{DirectError, MailboxClient, TransportError};
+use tokio::sync::{Mutex as AsyncMutex, broadcast};
+
+use stash_engine::background::BackgroundSync;
+use stash_engine::sync::SyncError;
+use stash_engine::{AttachmentError, EditError, Engine, EngineError, OpenError};
+
+pub use pairing::PairAccepted;
+
+// The types this API is written in, so callers need no other stash crate.
+pub use stash_crdt::{hlc, new_item_id};
+pub use stash_crypto::DeviceIdentity;
+pub use stash_engine::sync::SyncSummary;
+pub use stash_schema::{Attachment, BlobId, DeviceId, GroupId, ItemId, PROTOCOL_VERSION, StashItem};
+pub use stash_search::{GroupBy, GroupKey, ItemKind, Query, SortOrder, classify_attachment};
+pub use stash_storage::StorageKey;
+
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock is before the Unix epoch")
+        .as_millis() as u64
+}
+
+/// How a session gets its engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// A new single-device stash.
+    Genesis,
+    /// A device that will join a group.
+    Unpaired,
+    /// Reopens the stash in `data_dir`.
+    Existing,
+}
+
+pub struct SessionConfig {
+    pub identity: DeviceIdentity,
+    pub data_dir: PathBuf,
+    /// Encrypts local data at rest. A wrong key fails `Start::Existing`.
+    pub storage_key: StorageKey,
+    /// `None` means no relay.
+    pub relay_url: Option<String>,
+    /// Only for a private relay. Empty means none. A wrong one shows up as sync errors.
+    pub relay_passphrase: Option<String>,
+}
+
+/// An item as the app shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemSnapshot {
+    pub item: StashItem,
+    pub group_name: Option<String>,
+    /// Whether this device's last add or edit was broadcast. Session-local:
+    /// every item reads as synced after a restart.
+    pub synced: bool,
+    pub kind: ItemKind,
+}
+
+impl ItemSnapshot {
+    fn new(engine: &Engine, item: &StashItem, synced: bool) -> Self {
+        Self {
+            item: item.clone(),
+            group_name: item.group_id.and_then(|id| engine.group_name(&id)).map(str::to_string),
+            synced,
+            kind: stash_search::classify(item),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncPath {
+    Direct,
+    Relay,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferDirection {
+    Upload,
+    Download,
+}
+
+#[derive(Debug, Clone)]
+pub enum SessionEvent {
+    /// Added or changed, here or by a peer.
+    ItemUpsert(ItemSnapshot),
+    ItemRemoved(ItemId),
+    MemberJoined(DeviceId),
+    MemberLeft(DeviceId),
+    EpochChanged(u64),
+    SyncCompleted {
+        path: SyncPath,
+        summary: SyncSummary,
+    },
+    /// `total_bytes` is 0 when unknown. The item's next `ItemUpsert` ends it.
+    TransferProgress {
+        item_id: ItemId,
+        direction: TransferDirection,
+        sent_bytes: u64,
+        total_bytes: u64,
+    },
+    /// A background poll failed.
+    SyncError(String),
+    /// Another member removed this device. Sent once.
+    RemovedFromGroup,
+}
+
+#[derive(Debug)]
+pub enum SessionError {
+    Open(OpenError),
+    Storage(StorageError),
+    Io(std::io::Error),
+    Engine(EngineError),
+    Edit(EditError),
+    Attachment(AttachmentError),
+    Rotation(stash_crdt::RotationError),
+    Sync(SyncError),
+    Transport(TransportError),
+    Direct(DirectError),
+    /// `add_item` got a blob id that `stage_attachment` didn't return.
+    NotStaged,
+    /// Neither this device nor the relay has the blob.
+    BlobUnavailable,
+    /// Pairing bytes from another protocol version.
+    Incompatible(VersionError),
+    /// Pairing bytes that don't decode.
+    NotAPairingCode,
+}
+
+impl std::fmt::Display for SessionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SessionError::Open(e) => write!(f, "{e}"),
+            SessionError::Storage(e) => write!(f, "{e}"),
+            SessionError::Io(e) => write!(f, "{e}"),
+            SessionError::Engine(e) => write!(f, "{e}"),
+            SessionError::Edit(e) => write!(f, "{e}"),
+            SessionError::Attachment(e) => write!(f, "{e}"),
+            SessionError::Rotation(e) => write!(f, "{e}"),
+            SessionError::Sync(e) => write!(f, "{e}"),
+            SessionError::Transport(e) => write!(f, "{e}"),
+            SessionError::Direct(e) => write!(f, "{e}"),
+            SessionError::NotStaged => write!(f, "attachment was not staged"),
+            SessionError::BlobUnavailable => write!(
+                f,
+                "attachment not found on the relay either, it may have expired or never finished uploading"
+            ),
+            SessionError::Incompatible(e) => write!(f, "{e}"),
+            SessionError::NotAPairingCode => write!(f, "not a stash pairing code"),
+        }
+    }
+}
+
+impl std::error::Error for SessionError {}
+
+macro_rules! from_error {
+    ($($source:ty => $variant:ident),* $(,)?) => {
+        $(impl From<$source> for SessionError {
+            fn from(e: $source) -> Self {
+                SessionError::$variant(e)
+            }
+        })*
+    };
+}
+
+from_error! {
+    OpenError => Open,
+    StorageError => Storage,
+    std::io::Error => Io,
+    EngineError => Engine,
+    EditError => Edit,
+    AttachmentError => Attachment,
+    stash_crdt::RotationError => Rotation,
+    SyncError => Sync,
+    TransportError => Transport,
+    DirectError => Direct,
+}
+
+/// Items whose last local add or edit failed to broadcast.
+type PendingSync = Arc<StdMutex<HashSet<ItemId>>>;
+
+pub struct Session {
+    engine: Arc<AsyncMutex<Engine>>,
+    mailbox_client: MailboxClient,
+    events: broadcast::Sender<SessionEvent>,
+    background: AsyncMutex<Option<BackgroundSync>>,
+    pending_sync: PendingSync,
+    /// Items with a `sync_item` run in progress.
+    syncing: StdMutex<HashSet<ItemId>>,
+    /// Encrypted by `stage_attachment`, waiting for `add_item`.
+    staged: StdMutex<HashMap<BlobId, Attachment>>,
+    /// Blobs uploaded this session, so a retry skips them. `resync_all` clears it.
+    uploaded: StdMutex<HashSet<BlobId>>,
+    /// Set once `SessionEvent::RemovedFromGroup` was sent.
+    removal_reported: Arc<StdMutex<bool>>,
+    thumbnails: ThumbnailStore,
+}
+
+impl Session {
+    pub async fn open(config: SessionConfig, start: Start) -> Result<Self, SessionError> {
+        let SessionConfig {
+            identity,
+            data_dir,
+            storage_key,
+            relay_url,
+            relay_passphrase,
+        } = config;
+        let engine = match start {
+            Start::Genesis => Engine::new_genesis_with_storage(identity, &data_dir, storage_key)?,
+            Start::Unpaired => Engine::new_unpaired_with_storage(identity, &data_dir, storage_key)?,
+            Start::Existing => Engine::open(identity, &data_dir, storage_key)?,
+        };
+        let thumbnails = ThumbnailStore::open(data_dir.join("thumbnails"), storage_key)?;
+        // An empty passphrase means no auth, not a token derived from "".
+        // The KDF is slow, so run it on the blocking pool.
+        let auth_token = match relay_passphrase.filter(|p| !p.is_empty()) {
+            Some(p) => Some(
+                tokio::task::spawn_blocking(move || stash_crypto::derive_relay_token(p.as_bytes()))
+                    .await
+                    .expect("relay token derivation never panics"),
+            ),
+            None => None,
+        };
+        let mailbox_client = match relay_url {
+            Some(url) => MailboxClient::with_auth(url, auth_token),
+            None => MailboxClient::disabled(),
+        };
+        let (events, _) = broadcast::channel(256);
+        Ok(Self {
+            engine: Arc::new(AsyncMutex::new(engine)),
+            mailbox_client,
+            events,
+            background: AsyncMutex::new(None),
+            pending_sync: Arc::default(),
+            syncing: StdMutex::default(),
+            staged: StdMutex::default(),
+            uploaded: StdMutex::default(),
+            removal_reported: Arc::default(),
+            thumbnails,
+        })
+    }
+
+    /// Events sent before subscribing are missed.
+    pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
+        self.events.subscribe()
+    }
+
+    pub async fn device_id(&self) -> DeviceId {
+        self.engine.lock().await.device_id()
+    }
+
+    fn emit(&self, event: SessionEvent) {
+        let _ = self.events.send(event);
+    }
+
+    fn set_synced(&self, item_id: ItemId, synced: bool) {
+        let mut pending = self.pending_sync.lock().unwrap();
+        if synced {
+            pending.remove(&item_id);
+        } else {
+            pending.insert(item_id);
+        }
+    }
+
+    fn is_synced(&self, item_id: &ItemId) -> bool {
+        !self.pending_sync.lock().unwrap().contains(item_id)
+    }
+
+    fn snapshot(&self, engine: &Engine, item: &StashItem) -> ItemSnapshot {
+        ItemSnapshot::new(engine, item, self.is_synced(&item.item_id))
+    }
+
+    /// Reports what peers changed since the last call, and a removal of this
+    /// device. Also runs from the background loop, which has no `Session`.
+    async fn report_inbound(&self) {
+        report_inbound(&self.engine, &self.pending_sync, &self.removal_reported, &self.events).await;
+    }
+}
+
+async fn report_inbound(
+    engine: &AsyncMutex<Engine>,
+    pending_sync: &StdMutex<HashSet<ItemId>>,
+    removal_reported: &StdMutex<bool>,
+    events: &broadcast::Sender<SessionEvent>,
+) {
+    let mut engine = engine.lock().await;
+    let mut out = Vec::new();
+    for item_id in engine.take_remote_changes() {
+        let mut pending = pending_sync.lock().unwrap();
+        match engine.item(&item_id) {
+            Some(item) => out.push(SessionEvent::ItemUpsert(ItemSnapshot::new(
+                &engine,
+                item,
+                !pending.contains(&item_id),
+            ))),
+            None => {
+                pending.remove(&item_id);
+                out.push(SessionEvent::ItemRemoved(item_id));
+            }
+        }
+    }
+    if engine.is_removed() {
+        let mut reported = removal_reported.lock().unwrap();
+        if !*reported {
+            *reported = true;
+            out.push(SessionEvent::RemovedFromGroup);
+        }
+    }
+    drop(engine);
+    for event in out {
+        let _ = events.send(event);
+    }
+}
+
+/// Marks an item as syncing until dropped. `None` if it already is.
+struct SyncClaim<'a> {
+    syncing: &'a StdMutex<HashSet<ItemId>>,
+    item_id: ItemId,
+}
+
+impl<'a> SyncClaim<'a> {
+    fn new(syncing: &'a StdMutex<HashSet<ItemId>>, item_id: ItemId) -> Option<Self> {
+        syncing
+            .lock()
+            .unwrap()
+            .insert(item_id)
+            .then_some(Self { syncing, item_id })
+    }
+}
+
+impl Drop for SyncClaim<'_> {
+    fn drop(&mut self) {
+        self.syncing.lock().unwrap().remove(&self.item_id);
+    }
+}
+
+#[cfg(test)]
+mod tests;

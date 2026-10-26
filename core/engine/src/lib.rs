@@ -48,6 +48,8 @@ pub struct Engine {
     /// Left out of a rotation. A removal also shows in `membership`, but
     /// the rotation can arrive first.
     excluded: bool,
+    /// Items changed by remote ops since the last `take_remote_changes`.
+    remote_changes: Vec<ItemId>,
 }
 
 #[derive(Debug)]
@@ -211,6 +213,7 @@ impl Engine {
             clock,
             heard_from: HashSet::new(),
             excluded: false,
+            remote_changes: Vec::new(),
             item_store: None,
             blob_store: None,
             membership_store: None,
@@ -319,6 +322,7 @@ impl Engine {
             clock,
             heard_from: HashSet::new(),
             excluded: false,
+            remote_changes: Vec::new(),
             item_store: Some(item_store),
             blob_store: Some(blob_store),
             membership_store: Some(membership_store),
@@ -468,11 +472,8 @@ impl Engine {
     }
 
     /// Returns the `Leave` and `EpochRotate` to broadcast (technical.md §9.2).
-    pub fn remove_device(
-        &mut self,
-        target: DeviceId,
-        next_epoch: u64,
-    ) -> Result<(MembershipOp, EpochRotate), RotationError> {
+    pub fn remove_device(&mut self, target: DeviceId) -> Result<(MembershipOp, EpochRotate), RotationError> {
+        let next_epoch = self.epoch.as_ref().map_or(1, |e| e.epoch + 1);
         let leave = signed_leave(&self.identity, target);
         self.membership.apply(&leave)?;
         self.persist_membership_op(&leave);
@@ -801,7 +802,28 @@ impl Engine {
         if matches!(&op, ItemOp::Add(item) if item.is_expired(now_ms)) {
             return;
         }
+        match &op {
+            ItemOp::Add(StashItem { item_id, .. }) | ItemOp::Remove { item_id, .. } => {
+                self.remote_changes.push(*item_id)
+            }
+            // Every member shows the group's name.
+            ItemOp::NameGroup { group_id, .. } => self.remote_changes.extend(
+                self.items
+                    .active_items()
+                    .filter(|item| item.group_id == Some(*group_id))
+                    .map(|item| item.item_id),
+            ),
+        }
         self.apply_item_op(&op);
+    }
+
+    /// Items that remote ops added, changed or removed since the last call,
+    /// each once. Callers tell the UI about them.
+    pub fn take_remote_changes(&mut self) -> Vec<ItemId> {
+        let mut seen = HashSet::new();
+        let mut changes = std::mem::take(&mut self.remote_changes);
+        changes.retain(|id| seen.insert(*id));
+        changes
     }
 
     pub fn active_items(&self) -> impl Iterator<Item = &StashItem> {
