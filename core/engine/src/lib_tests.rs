@@ -805,3 +805,39 @@ fn remote_item_ops_are_reported_once_each() {
     b.add_item(now(), "local", Vec::new(), None).unwrap();
     assert!(b.take_remote_changes().is_empty());
 }
+
+#[test]
+fn remote_membership_changes_are_reported_once_each() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_unpaired(DeviceIdentity::generate());
+    let response = a.accept_pair_request(&b.pair_request()).unwrap();
+    b.apply_pair_response(&response).unwrap();
+    let c = Engine::new_unpaired(DeviceIdentity::generate());
+    a.accept_pair_request(&c.pair_request()).unwrap();
+    // Pairing is local, not a remote change.
+    assert!(b.take_membership_changes().is_empty());
+
+    let join = LogEntry::Membership(c.own_join_op());
+    deliver(&a, &mut b, &join).unwrap();
+    deliver(&a, &mut b, &join).unwrap();
+    assert_eq!(
+        b.take_membership_changes(),
+        vec![MembershipChange::Joined(c.device_id())]
+    );
+
+    // The rotation reaches B on the control channel, since it's sealed for the new epoch.
+    let (leave, rotate) = a.remove_device(c.device_id()).unwrap();
+    let envelope = a
+        .seal_for_control(b.device_id(), &LogEntry::EpochRotate(rotate.clone()))
+        .unwrap();
+    b.open_from_control(now(), &envelope).unwrap();
+    deliver(&a, &mut b, &LogEntry::Membership(leave)).unwrap();
+    assert_eq!(
+        b.take_membership_changes(),
+        vec![
+            MembershipChange::Epoch(rotate.epoch),
+            MembershipChange::Left(c.device_id())
+        ]
+    );
+    assert!(b.take_membership_changes().is_empty());
+}

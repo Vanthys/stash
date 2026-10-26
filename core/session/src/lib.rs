@@ -17,11 +17,11 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use stash_schema::version::VersionError;
 use stash_storage::{StorageError, ThumbnailStore};
 use stash_transport::{DirectError, MailboxClient, TransportError};
-use tokio::sync::{Mutex as AsyncMutex, broadcast};
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use stash_engine::background::BackgroundSync;
 use stash_engine::sync::{self, SyncError};
-use stash_engine::{AttachmentError, EditError, Engine, EngineError, OpenError};
+use stash_engine::{AttachmentError, EditError, Engine, EngineError, MembershipChange, OpenError};
 
 pub use pairing::PairAccepted;
 
@@ -226,17 +226,36 @@ from_error! {
     DirectError => Direct,
 }
 
-/// Items whose last local add or edit failed to broadcast.
-type PendingSync = Arc<StdMutex<HashSet<ItemId>>>;
+/// Every subscriber gets every event, in order, through a queue of its own,
+/// so a burst of `TransferProgress` can't push out the changes the app must see.
+#[derive(Clone, Default)]
+struct Events(Arc<StdMutex<Vec<mpsc::UnboundedSender<SessionEvent>>>>);
+
+impl Events {
+    fn subscribe(&self) -> mpsc::UnboundedReceiver<SessionEvent> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.0.lock().unwrap().push(sender);
+        receiver
+    }
+
+    /// Forgets subscribers that dropped their receiver.
+    fn send(&self, event: SessionEvent) {
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|sender| sender.send(event.clone()).is_ok());
+    }
+}
 
 pub struct Session {
     engine: Arc<AsyncMutex<Engine>>,
     /// Swapped by `set_relay`.
     connection: RwLock<Connection>,
-    events: broadcast::Sender<SessionEvent>,
+    events: Events,
     /// With the address it listens on for LAN peers, if any.
     background: AsyncMutex<Option<(BackgroundSync, Option<String>)>>,
-    pending_sync: PendingSync,
+    /// Items whose last local add or edit failed to broadcast.
+    pending_sync: StdMutex<HashSet<ItemId>>,
     /// Items with a `sync_item` run in progress.
     syncing: StdMutex<HashSet<ItemId>>,
     /// Encrypted by `stage_attachment`, waiting for `add_item`.
@@ -244,7 +263,7 @@ pub struct Session {
     /// Blobs uploaded this session, so a retry skips them. `resync_all` clears it.
     uploaded: StdMutex<HashSet<BlobId>>,
     /// Set once `SessionEvent::RemovedFromGroup` was sent.
-    removal_reported: Arc<StdMutex<bool>>,
+    removal_reported: StdMutex<bool>,
     thumbnails: ThumbnailStore,
 }
 
@@ -263,17 +282,16 @@ impl Session {
         };
         let thumbnails = ThumbnailStore::open(data_dir.join("thumbnails"), storage_key)?;
         let client = Relay::connect(relay.as_ref()).await;
-        let (events, _) = broadcast::channel(256);
         Ok(Self {
             engine: Arc::new(AsyncMutex::new(engine)),
             connection: RwLock::new(Connection { relay, client }),
-            events,
+            events: Events::default(),
             background: AsyncMutex::new(None),
-            pending_sync: Arc::default(),
+            pending_sync: StdMutex::default(),
             syncing: StdMutex::default(),
             staged: StdMutex::default(),
             uploaded: StdMutex::default(),
-            removal_reported: Arc::default(),
+            removal_reported: StdMutex::default(),
             thumbnails,
         })
     }
@@ -288,7 +306,7 @@ impl Session {
     }
 
     /// Switches relays without reopening. A running background sync restarts on the new one.
-    pub async fn set_relay(&self, relay: Option<Relay>) -> Result<(), SessionError> {
+    pub async fn set_relay(self: &Arc<Self>, relay: Option<Relay>) -> Result<(), SessionError> {
         if self.connection.read().unwrap().relay == relay {
             return Ok(());
         }
@@ -303,8 +321,9 @@ impl Session {
         Ok(())
     }
 
-    /// Events sent before subscribing are missed.
-    pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
+    /// Events sent before subscribing are missed. Nothing is dropped, so an
+    /// unread receiver keeps every event: drop it to unsubscribe.
+    pub fn subscribe(&self) -> mpsc::UnboundedReceiver<SessionEvent> {
         self.events.subscribe()
     }
 
@@ -313,7 +332,7 @@ impl Session {
     }
 
     fn emit(&self, event: SessionEvent) {
-        let _ = self.events.send(event);
+        self.events.send(event);
     }
 
     /// Whether `sealed` reached every member. Failures are logged, not returned.
@@ -346,45 +365,37 @@ impl Session {
         ItemSnapshot::new(engine, item, self.is_synced(&item.item_id))
     }
 
-    /// Reports what peers changed since the last call, and a removal of this
-    /// device. Also runs from the background loop, which has no `Session`.
+    /// Reports what peers changed since the last call, and a removal of this device.
     async fn report_inbound(&self) {
-        report_inbound(&self.engine, &self.pending_sync, &self.removal_reported, &self.events).await;
-    }
-}
-
-async fn report_inbound(
-    engine: &AsyncMutex<Engine>,
-    pending_sync: &StdMutex<HashSet<ItemId>>,
-    removal_reported: &StdMutex<bool>,
-    events: &broadcast::Sender<SessionEvent>,
-) {
-    let mut engine = engine.lock().await;
-    let mut out = Vec::new();
-    for item_id in engine.take_remote_changes() {
-        let mut pending = pending_sync.lock().unwrap();
-        match engine.item(&item_id) {
-            Some(item) => out.push(SessionEvent::ItemUpsert(ItemSnapshot::new(
-                &engine,
-                item,
-                !pending.contains(&item_id),
-            ))),
-            None => {
-                pending.remove(&item_id);
-                out.push(SessionEvent::ItemRemoved(item_id));
+        let mut engine = self.engine.lock().await;
+        let mut out = Vec::new();
+        for change in engine.take_membership_changes() {
+            out.push(match change {
+                MembershipChange::Joined(device_id) => SessionEvent::MemberJoined(device_id),
+                MembershipChange::Left(device_id) => SessionEvent::MemberLeft(device_id),
+                MembershipChange::Epoch(epoch) => SessionEvent::EpochChanged(epoch),
+            });
+        }
+        for item_id in engine.take_remote_changes() {
+            match engine.item(&item_id) {
+                Some(item) => out.push(SessionEvent::ItemUpsert(self.snapshot(&engine, item))),
+                None => {
+                    self.pending_sync.lock().unwrap().remove(&item_id);
+                    out.push(SessionEvent::ItemRemoved(item_id));
+                }
             }
         }
-    }
-    if engine.is_removed() {
-        let mut reported = removal_reported.lock().unwrap();
-        if !*reported {
-            *reported = true;
-            out.push(SessionEvent::RemovedFromGroup);
+        if engine.is_removed() {
+            let mut reported = self.removal_reported.lock().unwrap();
+            if !*reported {
+                *reported = true;
+                out.push(SessionEvent::RemovedFromGroup);
+            }
         }
-    }
-    drop(engine);
-    for event in out {
-        let _ = events.send(event);
+        drop(engine);
+        for event in out {
+            self.emit(event);
+        }
     }
 }
 

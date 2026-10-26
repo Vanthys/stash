@@ -1,9 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use stash_schema::ItemId;
 use stash_transport::DirectListener;
+use tokio::sync::broadcast::error::RecvError;
 
-use super::{Session, SessionError, SessionEvent, SyncPath, now_ms, report_inbound};
+use super::{Session, SessionError, SessionEvent, SyncPath, now_ms};
 use stash_engine::background::{BackgroundSync, SyncTick};
 use stash_engine::sync::{self, SyncSummary};
 
@@ -12,7 +14,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(15);
 impl Session {
     /// Starts background sync, replacing any running loop. `direct_listen_addr`
     /// also accepts LAN peers.
-    pub async fn start_sync(&self, direct_listen_addr: Option<String>) -> Result<(), SessionError> {
+    pub async fn start_sync(self: &Arc<Self>, direct_listen_addr: Option<String>) -> Result<(), SessionError> {
         let mut running = self.background.lock().await;
         // Frees the LAN listener's address before binding it again.
         *running = None;
@@ -23,29 +25,53 @@ impl Session {
         let background = BackgroundSync::spawn(Arc::clone(&self.engine), self.relay(), listener, POLL_INTERVAL);
 
         let mut ticks = background.subscribe();
-        let events = self.events.clone();
-        let engine = Arc::clone(&self.engine);
-        let pending_sync = Arc::clone(&self.pending_sync);
-        let removal_reported = Arc::clone(&self.removal_reported);
+        // Weak: the session owns the loop, which would otherwise keep it alive.
+        let session = Arc::downgrade(self);
         tokio::spawn(async move {
-            while let Ok(tick) = ticks.recv().await {
+            loop {
+                let tick = match ticks.recv().await {
+                    Ok(tick) => tick,
+                    // Missed ticks only summarize; the engine has what they applied.
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                };
+                let Some(session) = session.upgrade() else { break };
                 let (path, summary) = match tick {
-                    SyncTick::MailboxPolled(s) | SyncTick::ControlPolled(s) => (SyncPath::Relay, s),
+                    SyncTick::MailboxPolled(s) => {
+                        // The relay answers again, so retry what didn't reach it.
+                        session.retry_unsynced();
+                        (SyncPath::Relay, s)
+                    }
+                    SyncTick::ControlPolled(s) => (SyncPath::Relay, s),
                     SyncTick::DirectReceived(s) => (SyncPath::Direct, s),
                     SyncTick::PollFailed(message) => {
-                        let _ = events.send(SessionEvent::SyncError(message));
+                        session.emit(SessionEvent::SyncError(message));
                         continue;
                     }
                 };
                 if summary.applied > 0 {
-                    report_inbound(&engine, &pending_sync, &removal_reported, &events).await;
+                    session.report_inbound().await;
                 }
-                let _ = events.send(SessionEvent::SyncCompleted { path, summary });
+                session.emit(SessionEvent::SyncCompleted { path, summary });
             }
         });
 
         *running = Some((background, direct_listen_addr));
         Ok(())
+    }
+
+    /// Re-sends, in the background, the items whose last add or edit failed to broadcast.
+    fn retry_unsynced(self: &Arc<Self>) {
+        let unsynced: Vec<ItemId> = self.pending_sync.lock().unwrap().iter().copied().collect();
+        if unsynced.is_empty() {
+            return;
+        }
+        let session = Arc::clone(self);
+        tokio::spawn(async move {
+            for item_id in unsynced {
+                session.sync_item(item_id).await;
+            }
+        });
     }
 
     pub async fn stop_sync(&self) {

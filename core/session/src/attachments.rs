@@ -46,7 +46,7 @@ impl Session {
         let ciphertext = self
             .relay()
             .get_blob_with_progress(&blob_id, move |sent_bytes, total_bytes| {
-                let _ = events.send(SessionEvent::TransferProgress {
+                events.send(SessionEvent::TransferProgress {
                     item_id,
                     direction: TransferDirection::Download,
                     sent_bytes,

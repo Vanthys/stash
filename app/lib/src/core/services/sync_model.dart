@@ -80,8 +80,6 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     lastSyncSummary = summary;
     lastSyncAt = DateTime.now();
     notifyListeners();
-    // Peers' items arrive as events, their membership changes don't.
-    if (summary.applied > 0) unawaited(_session.devices.refresh());
   }
 
   Future<SyncSummaryView> syncNow() async {
@@ -91,7 +89,6 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
       final summary = await _session.handle.syncNow();
       lastSyncSummary = summary;
       lastSyncAt = DateTime.now();
-      if (summary.applied > 0) await _session.devices.refresh();
       return summary;
     } finally {
       syncing = false;

@@ -4,7 +4,7 @@ use std::time::Duration;
 use stash_crypto::DeviceIdentity;
 use stash_schema::{GroupId, ItemId};
 use stash_search::{GroupBy, ItemKind, Query, SortOrder};
-use tokio::sync::broadcast;
+use tokio::sync::mpsc;
 
 use super::*;
 
@@ -112,7 +112,7 @@ fn query(text: &str) -> Query {
 }
 
 /// The item's next upsert that reads as synced, skipping others.
-async fn synced_upsert(events: &mut broadcast::Receiver<SessionEvent>, item_id: ItemId) -> ItemSnapshot {
+async fn synced_upsert(events: &mut mpsc::UnboundedReceiver<SessionEvent>, item_id: ItemId) -> ItemSnapshot {
     next_event(events, |e| match e {
         SessionEvent::ItemUpsert(s) if s.item.item_id == item_id && s.synced => Some(s),
         _ => None,
@@ -121,7 +121,10 @@ async fn synced_upsert(events: &mut broadcast::Receiver<SessionEvent>, item_id: 
 }
 
 /// The next event matching `pick`, skipping others.
-async fn next_event<T>(events: &mut broadcast::Receiver<SessionEvent>, pick: impl Fn(SessionEvent) -> Option<T>) -> T {
+async fn next_event<T>(
+    events: &mut mpsc::UnboundedReceiver<SessionEvent>,
+    pick: impl Fn(SessionEvent) -> Option<T>,
+) -> T {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Some(found) = pick(events.recv().await.unwrap()) {
@@ -910,4 +913,87 @@ async fn set_relay_restarts_a_running_background_sync_on_the_new_relay() {
     .await;
     assert_eq!(upsert, added);
     b.stop_sync().await;
+}
+
+#[tokio::test]
+async fn a_flood_of_transfer_progress_does_not_push_out_other_events() {
+    let (session, _dir) = open_session(Start::Genesis, None, None).await;
+    let mut events = session.subscribe();
+    let added = add_text(&session, "after the flood").await;
+    for sent_bytes in 0..1_000 {
+        session.emit(SessionEvent::TransferProgress {
+            item_id: id(&added),
+            direction: TransferDirection::Upload,
+            sent_bytes,
+            total_bytes: 1_000,
+        });
+    }
+    session.remove_items(&[id(&added)]).await;
+
+    assert_eq!(synced_upsert(&mut events, id(&added)).await, added);
+    let removed = next_event(&mut events, |e| match e {
+        SessionEvent::ItemRemoved(item_id) => Some(item_id),
+        _ => None,
+    })
+    .await;
+    assert_eq!(removed, id(&added));
+}
+
+#[tokio::test]
+async fn a_peers_join_and_removal_arrive_as_events() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    let (c, _c_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+    let mut events = b.subscribe();
+
+    pair(&a, &c).await;
+    b.sync_now().await.unwrap();
+    let c_id = c.device_id().await;
+    let joined = next_event(&mut events, |e| match e {
+        SessionEvent::MemberJoined(device_id) => Some(device_id),
+        _ => None,
+    })
+    .await;
+    assert_eq!(joined, c_id);
+
+    a.remove_member(c_id).await.unwrap();
+    // The leave is sealed for the new epoch, which comes on the control channel first.
+    b.sync_now().await.unwrap();
+    b.sync_now().await.unwrap();
+    let epoch = next_event(&mut events, |e| match e {
+        SessionEvent::EpochChanged(epoch) => Some(epoch),
+        _ => None,
+    })
+    .await;
+    assert!(epoch > 0);
+    let left = next_event(&mut events, |e| match e {
+        SessionEvent::MemberLeft(device_id) => Some(device_id),
+        _ => None,
+    })
+    .await;
+    assert_eq!(left, c_id);
+}
+
+#[tokio::test]
+async fn background_sync_resends_a_note_added_while_the_relay_was_down() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+
+    // Port 1 is privileged and unused, so connecting is refused.
+    a.set_relay(Some(relay("http://127.0.0.1:1", None))).await.unwrap();
+    let added = add_text(&a, "written offline").await;
+    assert!(!added.synced);
+
+    let mut events = a.subscribe();
+    a.set_relay(Some(relay(&relay_url, None))).await.unwrap();
+    a.start_sync(None).await.unwrap();
+    synced_upsert(&mut events, id(&added)).await;
+    a.stop_sync().await;
+
+    b.sync_now().await.unwrap();
+    assert_eq!(texts(&b.items().await), vec!["written offline"]);
 }

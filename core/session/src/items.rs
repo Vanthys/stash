@@ -252,7 +252,7 @@ impl Session {
             let result = self
                 .relay()
                 .put_blob_with_progress(ciphertext, move |sent_bytes, _| {
-                    let _ = events.send(SessionEvent::TransferProgress {
+                    events.send(SessionEvent::TransferProgress {
                         item_id,
                         direction: TransferDirection::Upload,
                         sent_bytes: offset + sent_bytes,
