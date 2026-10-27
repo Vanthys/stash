@@ -413,7 +413,8 @@ impl Session {
         ItemSnapshot::new(engine, item, self.is_synced(&item.item_id))
     }
 
-    /// Reports what peers changed since the last call, and a removal of this device.
+    /// Reports what peers changed since the last call, and a removal of this
+    /// device. Sends the rotations owed for members that left on their own.
     async fn report_inbound(&self) {
         let mut engine = self.engine.lock().await;
         let mut out = Vec::new();
@@ -440,10 +441,12 @@ impl Session {
                 out.push(SessionEvent::RemovedFromGroup);
             }
         }
+        let rotations = engine.take_rotations();
         drop(engine);
         for event in out {
             self.emit(event);
         }
+        self.send_rotations(rotations).await;
     }
 }
 

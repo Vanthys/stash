@@ -196,6 +196,11 @@ class StashService extends ChangeNotifier {
 
   Future<void> cancelJoinAttempt() => resetLocalData();
 
+  /// Tells the other devices this one is leaving, before [resetLocalData].
+  /// Throws if they may not have been told; this device is then still a member.
+  Future<void> announceLeave() =>
+      handle.leaveStash().timeout(const Duration(seconds: 15));
+
   /// Paired devices get their items back from the group after re-pairing.
   Future<void> resetLocalData() async {
     String? failure;

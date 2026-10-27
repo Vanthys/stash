@@ -21,4 +21,10 @@ impl StashHandle {
     pub async fn member_remove(&self, device_id: String) -> Result<(), ApiError> {
         Ok(self.session.remove_member(to_device_id(device_id)?).await?)
     }
+
+    /// Tells the other devices this one is leaving. Call before resetting.
+    /// An error means they may not know, and this device is still a member.
+    pub async fn leave_stash(&self) -> Result<(), ApiError> {
+        Ok(self.session.leave().await?)
+    }
 }
