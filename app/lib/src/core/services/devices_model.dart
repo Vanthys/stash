@@ -19,6 +19,9 @@ class DevicesModel extends ChangeNotifier {
   final PendingMembers _pending = PendingMembers();
   Timer? _pendingTimer;
 
+  /// How long to keep checking for pending devices before giving up.
+  static const _pendingWatchLimit = Duration(minutes: 10);
+
   /// Local only, never replicated.
   final Map<String, String> _nicknames = {};
 
@@ -67,21 +70,35 @@ class DevicesModel extends ChangeNotifier {
   /// Accepted devices not heard from yet.
   bool isPendingMember(String deviceId) => _pending.contains(deviceId);
 
+  /// False once checking for pending devices gave up; they then show as not
+  /// connected rather than waiting.
+  bool get isWatchingPending => _pendingTimer != null;
+
+  /// The request a pending device paired with, to show its code again.
+  String? pendingRequestFor(String deviceId) => _pending.requestFor(deviceId);
+
   /// Also re-announces every item: the relay keeps only a short buffer, so
-  /// the new device would miss older ones.
-  Future<PairAcceptResult> pairingAccept(Uint8List requestBytes) async {
+  /// the new device would miss older ones. Accepting the same request again
+  /// sends a fresh response.
+  Future<PairAcceptResult> pairingAccept(
+    Uint8List requestBytes, {
+    String? requestCode,
+  }) async {
     final result = await _session.handle.pairingAccept(
       requestBytes: requestBytes,
     );
     if (result.deviceId.isNotEmpty) {
-      await _pending.add(result.deviceId);
-      _watchPending();
+      await _pending.add(result.deviceId, requestCode: requestCode);
+      // A new or re-sent response gets the full time to connect.
+      _watchPending(restart: true);
     }
     await refresh();
     return result;
   }
 
-  Future<void> removeMember(String deviceId) =>
+  /// False if the other devices couldn't be told yet; that's retried with
+  /// the next sync.
+  Future<bool> removeMember(String deviceId) =>
       _session.handle.memberRemove(deviceId: deviceId);
 
   String? nicknameFor(String deviceId) => _nicknames[deviceId];
@@ -97,20 +114,35 @@ class DevicesModel extends ChangeNotifier {
   }
 
   /// The join announcement sits unread in the mailbox while background sync
-  /// is off, so poll while any device is pending.
-  void _watchPending() {
+  /// is off, so poll while any device is pending, for a while.
+  void _watchPending({bool restart = false}) {
+    if (restart) {
+      _pendingTimer?.cancel();
+      _pendingTimer = null;
+    }
     if (_pendingTimer != null || _pending.isEmpty) return;
+    final until = DateTime.now().add(_pendingWatchLimit);
+    var syncing = false;
     _pendingTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
-      if (!_session.hasHandle || _pending.isEmpty) {
+      if (!_session.hasHandle ||
+          _pending.isEmpty ||
+          DateTime.now().isAfter(until)) {
         _pendingTimer?.cancel();
         _pendingTimer = null;
+        notifyListeners();
         return;
       }
+      // A slow relay can make a sync outlast the interval.
+      if (syncing) return;
+      syncing = true;
       try {
         await _session.handle.syncNow();
         await refresh();
-      } catch (_) {
+      } catch (e) {
         // Relay trouble shows up elsewhere; keep trying.
+        AppLog.instance.warning('checking pending devices failed: $e');
+      } finally {
+        syncing = false;
       }
     });
   }

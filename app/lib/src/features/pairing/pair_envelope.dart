@@ -25,7 +25,9 @@ class PairEnvelope {
   /// False for legacy bare base64, where a missing `relayUrl` means unknown, not none.
   bool get carriesRelayInfo => kind != null;
 
+  /// Legacy codes encode back to bare base64, as they were parsed.
   String encode() {
+    if (kind == null) return base64Encode(bytes);
     final params = <String, String>{
       'd': base64UrlEncode(bytes),
       'relay': ?relayUrl,

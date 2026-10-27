@@ -369,15 +369,21 @@ impl Session {
 
     /// Like `push`, but a message the relay didn't take is kept and sent again
     /// with the unsynced items: unlike an item, nothing else would resend it.
-    async fn send_membership(&self, sealed: Result<Outbound, EngineError>, what: &str) {
+    /// Returns whether it went out now.
+    async fn send_membership(&self, sealed: Result<Outbound, EngineError>, what: &str) -> bool {
         let outbound = match sealed {
             Ok(outbound) => outbound,
-            Err(e) => return log::warn!("failed to seal {what}: {e}"),
+            Err(e) => {
+                log::warn!("failed to seal {what}: {e}");
+                return false;
+            }
         };
         if let Err(e) = outbound.clone().send(&self.relay()).await {
             log::warn!("failed to send {what}, will retry: {e}");
             self.unsent.lock().unwrap().push((outbound, what.to_string()));
+            return false;
         }
+        true
     }
 
     /// Sends the kept membership messages again, in order, until one fails.

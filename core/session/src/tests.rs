@@ -269,6 +269,44 @@ async fn accept_pairing_auto_delivers_a_response_the_new_device_can_poll_for() {
     assert_eq!(b.items().await, vec![added]);
 }
 
+/// A response for another device, ahead of the real one in the mailbox.
+#[tokio::test]
+async fn polling_skips_a_pair_response_that_does_not_verify() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+
+    let mut stranger = stash_engine::Engine::new_genesis(DeviceIdentity::generate());
+    let other = stash_engine::Engine::new_genesis(DeviceIdentity::generate());
+    let not_for_b = stranger.accept_pair_request(&other.pair_request()).unwrap();
+    stash_engine::sync::deliver_pair_response(&a.relay(), &b.device_id().await, &not_for_b)
+        .await
+        .unwrap();
+    assert_eq!(b.poll_pair_response().await.unwrap(), None);
+
+    stash_engine::sync::deliver_pair_response(&a.relay(), &b.device_id().await, &not_for_b)
+        .await
+        .unwrap();
+    a.accept_pairing(&b.pairing_request().await).await.unwrap();
+    let response = b.poll_pair_response().await.unwrap().expect("the real response");
+    b.apply_pair_response(&response).await.unwrap();
+    assert_eq!(b.members().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_join_announcement_the_relay_missed_goes_out_with_the_next_sync() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&spawn_failing_relay().await).await;
+    let response = a.accept_pairing(&b.pairing_request().await).await.unwrap();
+    b.join(&response.response_bytes, None).await.unwrap();
+
+    b.set_relay(Some(relay(&relay_url, None))).await.unwrap();
+    b.sync_now().await.unwrap();
+    a.sync_now().await.unwrap();
+    assert!(a.heard_from(&b.device_id().await).await);
+}
+
 #[tokio::test]
 async fn attachment_add_then_get_roundtrips() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;

@@ -72,11 +72,9 @@ impl Session {
         if relay.is_some() {
             self.set_relay(relay).await?;
         }
-        // The join still completes: the inviter already counts this device,
-        // and its first message will introduce it to the others.
-        if let Err(e) = self.announce_join().await {
-            log::warn!("failed to announce the join: {e}");
-        }
+        // The join still completes if this fails: the inviter already counts
+        // this device, and the announcement goes out again with the next sync.
+        self.announce_join_or_retry().await;
         Ok(())
     }
 }

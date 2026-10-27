@@ -17,8 +17,9 @@ impl StashHandle {
         self.session.is_removed().await
     }
 
-    /// Removes `device_id` and rotates the epoch.
-    pub async fn member_remove(&self, device_id: String) -> Result<(), ApiError> {
+    /// Removes `device_id` and rotates the epoch. False if the other devices
+    /// couldn't be told yet; that's retried with the next sync.
+    pub async fn member_remove(&self, device_id: String) -> Result<bool, ApiError> {
         Ok(self.session.remove_member(to_device_id(device_id)?).await?)
     }
 

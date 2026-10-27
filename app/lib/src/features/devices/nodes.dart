@@ -55,6 +55,9 @@ class _DeviceTile extends StatelessWidget {
         ? null
         : service.nicknameFor(member.deviceId);
     final pending = !member.isSelf && service.isPendingMember(member.deviceId);
+    final retryRequest = pending
+        ? service.pendingRequestFor(member.deviceId)
+        : null;
     final scheme = Theme.of(context).colorScheme;
     return ListTile(
       leading: Icon(
@@ -65,15 +68,34 @@ class _DeviceTile extends StatelessWidget {
         member.isSelf ? 'This device' : (nickname ?? 'Device $_fingerprint'),
       ),
       subtitle: Text(
-        pending ? 'Waiting to connect · $_fingerprint' : _fingerprint,
+        !pending
+            ? _fingerprint
+            : service.isWatchingPending
+            ? 'Waiting to connect · $_fingerprint'
+            : 'Not connected yet · $_fingerprint',
       ),
       onTap: member.isSelf ? null : () => _editNickname(context),
       trailing: member.isSelf
           ? null
-          : IconButton(
-              icon: const Icon(Icons.person_remove_outlined),
-              tooltip: 'Remove device',
-              onPressed: () => _confirmRemove(context),
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (retryRequest != null)
+                  IconButton(
+                    icon: const Icon(Icons.qr_code),
+                    tooltip: 'Show pairing code again',
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => PairingPage(retryRequest: retryRequest),
+                      ),
+                    ),
+                  ),
+                IconButton(
+                  icon: const Icon(Icons.person_remove_outlined),
+                  tooltip: 'Remove device',
+                  onPressed: () => _confirmRemove(context),
+                ),
+              ],
             ),
     );
   }
@@ -116,18 +138,25 @@ class _DeviceTile extends StatelessWidget {
         ],
       ),
     );
-    if (confirmed == true) {
-      try {
-        await service.removeMember(member.deviceId);
-      } catch (e) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Failed to remove device: ${describeError(e)}'),
+    if (confirmed != true || !context.mounted) return;
+    // The removal drops this tile from the list before it returns.
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final told = await service.removeMember(member.deviceId);
+      if (!told) {
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text(
+              "Removed. Your other devices couldn't be told yet; "
+              'they will be with the next sync.',
             ),
-          );
-        }
+          ),
+        );
       }
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Failed to remove device: ${describeError(e)}')),
+      );
     }
   }
 }

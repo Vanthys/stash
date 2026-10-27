@@ -22,7 +22,10 @@ class PairingPage extends StatefulWidget {
   /// Shown as the root screen while joining; the lifecycle drives navigation, not push/pop.
   final bool joiningFresh;
 
-  const PairingPage({super.key, this.joiningFresh = false});
+  /// A pending device's request code, accepted again to show a fresh response.
+  final String? retryRequest;
+
+  const PairingPage({super.key, this.joiningFresh = false, this.retryRequest});
 
   @override
   State<PairingPage> createState() => _PairingPageState();
@@ -38,7 +41,7 @@ class _PairingPageState extends State<PairingPage> {
     if (!widget.joiningFresh) {
       return Scaffold(
         appBar: StashAppBar(title: const Text('Invite a device')),
-        body: const _InviteTab(),
+        body: _InviteTab(retryRequest: widget.retryRequest),
       );
     }
     return PopScope(
@@ -273,7 +276,9 @@ class _PasteFieldState extends State<_PasteField> {
 }
 
 class _InviteTab extends StatefulWidget {
-  const _InviteTab();
+  final String? retryRequest;
+
+  const _InviteTab({this.retryRequest});
 
   @override
   State<_InviteTab> createState() => _InviteTabState();
@@ -289,12 +294,33 @@ class _InviteTabState extends State<_InviteTab> {
   /// Set when the new device is on a different relay or none, so it must scan the code.
   String? _relayMismatch;
 
+  String? _retryError;
+
   late final DevicesModel _devices = context.read<DevicesModel>();
 
   @override
   void initState() {
     super.initState();
     _devices.addListener(_checkJoined);
+    final retry = widget.retryRequest;
+    if (retry != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _acceptAgain(retry));
+    }
+  }
+
+  Future<void> _acceptAgain(String code) async {
+    // Backing out before the first frame disposes this screen.
+    if (!mounted) return;
+    final request = PairEnvelope.tryParse(code);
+    if (request == null) {
+      setState(() => _retryError = "That doesn't look like a pairing code.");
+      return;
+    }
+    try {
+      await _accept(context.read<StashService>(), request);
+    } catch (e) {
+      if (mounted) setState(() => _retryError = describeError(e));
+    }
   }
 
   @override
@@ -318,7 +344,10 @@ class _InviteTabState extends State<_InviteTab> {
   }
 
   Future<void> _accept(StashService service, PairEnvelope request) async {
-    final result = await service.devices.pairingAccept(request.bytes);
+    final result = await service.devices.pairingAccept(
+      request.bytes,
+      requestCode: request.encode(),
+    );
     final ownUrl = service.relayUrl;
     final ownPassphrase = await service.relayPassphrase();
     String? mismatch;
@@ -330,7 +359,10 @@ class _InviteTabState extends State<_InviteTab> {
     }
     final deviceId = result.deviceId;
     final suggested = (request.deviceName ?? '').trim();
-    final name = suggested.isEmpty ? 'Unknown device' : suggested;
+    // Accepting again keeps a name the user already gave it.
+    final name =
+        service.devices.nicknameFor(deviceId) ??
+        (suggested.isEmpty ? 'Unknown device' : suggested);
     await service.devices.setNickname(deviceId, name);
     if (!mounted) return;
     _name.text = name;
@@ -353,16 +385,24 @@ class _InviteTabState extends State<_InviteTab> {
   Widget build(BuildContext context) {
     final service = context.read<StashService>();
     final result = _result;
+    // Asked for explicitly when showing the code again.
     final needsCode =
-        _relayMismatch != null || (result != null && !result.relayDelivered);
+        widget.retryRequest != null ||
+        _relayMismatch != null ||
+        (result != null && !result.relayDelivered);
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
-          _PasteField(
-            label: 'Code from the new device',
-            onSubmit: (envelope) => _accept(service, envelope),
-          ),
+          if (widget.retryRequest == null)
+            _PasteField(
+              label: 'Code from the new device',
+              onSubmit: (envelope) => _accept(service, envelope),
+            )
+          else if (_retryError != null)
+            _Notice("Couldn't show the code again: $_retryError", isError: true)
+          else if (result == null)
+            const CircularProgressIndicator(),
           if (result != null && _responseCode != null) ...[
             const SizedBox(height: 24),
             TextField(
@@ -409,15 +449,19 @@ class _JoinTab extends StatefulWidget {
 }
 
 class _JoinTabState extends State<_JoinTab> {
-  static const _pollInterval = Duration(seconds: 2);
+  static const _firstPollDelay = Duration(seconds: 2);
+  static const _maxPollDelay = Duration(seconds: 15);
+  static const _giveUpAfter = Duration(minutes: 10);
 
   String? _requestCode;
   String? _loadError;
   bool _done = false;
-  Timer? _pollTimer;
 
-  /// A slow relay can make a poll outlast the interval.
-  bool _polling = false;
+  /// One poll at a time: the next is scheduled when the last one finishes.
+  Timer? _pollTimer;
+  Duration _pollDelay = _firstPollDelay;
+  DateTime? _giveUpAt;
+  bool _timedOut = false;
 
   String? _pollError;
 
@@ -456,22 +500,37 @@ class _JoinTabState extends State<_JoinTab> {
         ).encode();
         _hasRelay = relayUrl != null;
       });
-      if (_hasRelay!) {
-        _pollTimer = Timer.periodic(_pollInterval, (_) => _poll());
-      }
+      if (_hasRelay!) _startPolling();
     } catch (e) {
       if (mounted) setState(() => _loadError = describeError(e));
     }
   }
 
-  Future<void> _poll() async {
-    if (_polling) return;
-    _polling = true;
-    try {
-      await _pollOnce();
-    } finally {
-      _polling = false;
+  void _startPolling() {
+    _pollTimer?.cancel();
+    _pollDelay = _firstPollDelay;
+    _giveUpAt = DateTime.now().add(_giveUpAfter);
+    setState(() {
+      _timedOut = false;
+      _pollError = null;
+      _applyError = null;
+    });
+    _schedulePoll();
+  }
+
+  /// Waits longer after each empty poll, up to [_maxPollDelay].
+  void _schedulePoll() {
+    if (!mounted || _done) return;
+    if (DateTime.now().isAfter(_giveUpAt!)) {
+      setState(() => _timedOut = true);
+      return;
     }
+    _pollTimer = Timer(_pollDelay, () async {
+      await _pollOnce();
+      final next = _pollDelay * 1.5;
+      _pollDelay = next > _maxPollDelay ? _maxPollDelay : next;
+      _schedulePoll();
+    });
   }
 
   Future<void> _pollOnce() async {
@@ -489,12 +548,12 @@ class _JoinTabState extends State<_JoinTab> {
       return;
     }
     if (bytes == null || !mounted || !service.hasHandle) return;
-    _pollTimer?.cancel();
     try {
       await service.pairingApplyResponse(bytes);
       if (mounted) setState(() => _done = true);
     } catch (e) {
-      // Polling stays stopped so it doesn't retry the same bad bytes.
+      // Those bytes are gone from the relay, so keep polling: the other
+      // device can send a fresh response with "Show code again".
       if (mounted) {
         setState(() {
           _applyError =
@@ -535,20 +594,32 @@ class _JoinTabState extends State<_JoinTab> {
             _PairingCode(code: _requestCode!),
           const SizedBox(height: 16),
           if (_hasRelay == true) ...[
-            const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-                SizedBox(width: 12),
-                Flexible(
-                  child: Text('Waiting for another device to scan this...'),
-                ),
-              ],
-            ),
+            if (_timedOut) ...[
+              const _Notice(
+                'No device has answered yet. Scan this code on a device that '
+                'is already in the stash, then try again.',
+              ),
+              const SizedBox(height: 8),
+              FilledButton.tonalIcon(
+                onPressed: _startPolling,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Try again'),
+              ),
+            ] else
+              const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  SizedBox(width: 12),
+                  Flexible(
+                    child: Text('Waiting for another device to scan this...'),
+                  ),
+                ],
+              ),
             if (_pollError != null) ...[
               const SizedBox(height: 12),
               _Notice("Can't reach the relay: $_pollError", isError: true),

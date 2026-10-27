@@ -343,13 +343,27 @@ class StashService extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_joinPendingKey);
     pendingNotice = 'Joined the stash. Existing items will arrive shortly.';
-    lifecycle = StashLifecycle.ready;
-    notifyListeners();
+    // Before going ready: the home page takes the notice once, when it opens.
     if (hasRelay) {
       try {
         await sync.setBackgroundSync(true);
-      } catch (_) {}
-      unawaited(sync.syncNow().then((_) {}, onError: (_) {}));
+      } catch (e) {
+        AppLog.instance.error('background sync after joining: $e');
+        pendingNotice =
+            "Joined the stash, but background sync didn't start: "
+            '${describeError(e)}. Turn it on in Settings.';
+      }
+    }
+    lifecycle = StashLifecycle.ready;
+    notifyListeners();
+    if (hasRelay) {
+      unawaited(
+        sync.syncNow().then(
+          (_) {},
+          onError: (Object e) =>
+              AppLog.instance.warning('first sync after joining: $e'),
+        ),
+      );
     }
   }
 
