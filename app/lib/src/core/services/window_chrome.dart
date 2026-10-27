@@ -42,8 +42,9 @@ class WindowButtonLayout {
   }
 }
 
-/// The app-drawn title bar on Windows and Linux. Talks to the runners over
-/// `stash/window` (see `windows/runner/window_chrome.cpp`, `linux/runner/window_chrome.cc`).
+/// The app-drawn title bar on Windows, Linux and macOS. Talks to the runners
+/// over `stash/window` (see `windows/runner/window_chrome.cpp`,
+/// `linux/runner/window_chrome.cc`, `macos/Runner/MainFlutterWindow.swift`).
 class WindowChrome extends ChangeNotifier {
   static const _channel = MethodChannel('stash/window');
   static const _enabledKey = 'stash.custom_title_bar';
@@ -52,7 +53,8 @@ class WindowChrome extends ChangeNotifier {
   static bool get platformHasChrome =>
       !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.windows ||
-          defaultTargetPlatform == TargetPlatform.linux);
+          defaultTargetPlatform == TargetPlatform.linux ||
+          defaultTargetPlatform == TargetPlatform.macOS);
 
   /// The user setting. Off uses the system title bar.
   bool enabled = true;
@@ -63,7 +65,11 @@ class WindowChrome extends ChangeNotifier {
   /// Edges the app draws resize handles for; the rest are handled natively.
   Set<ResizeEdge> resizeEdges = const {};
 
+  /// Empty when the system draws the buttons itself (macOS).
   WindowButtonLayout buttonLayout = WindowButtonLayout.windows;
+
+  /// Room the system's own buttons take at the start of the title bar.
+  double systemButtonsWidth = 0;
 
   bool maximized = false;
   bool fullscreen = false;
@@ -140,6 +146,7 @@ class WindowChrome extends ChangeNotifier {
     buttonLayout = layout == null
         ? WindowButtonLayout.windows
         : WindowButtonLayout.parseGtk(layout);
+    systemButtonsWidth = (info['systemButtonsWidth'] as num?)?.toDouble() ?? 0;
     maximized = info['maximized'] as bool? ?? maximized;
     fullscreen = info['fullscreen'] as bool? ?? fullscreen;
   }

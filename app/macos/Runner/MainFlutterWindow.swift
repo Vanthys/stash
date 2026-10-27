@@ -2,6 +2,8 @@ import Cocoa
 import FlutterMacOS
 
 class MainFlutterWindow: NSWindow {
+  private var windowChrome: WindowChrome?
+
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
@@ -10,8 +12,19 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     registerAppIcon(messenger: flutterViewController.engine.binaryMessenger)
+    windowChrome = WindowChrome(
+      window: self, messenger: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
+  }
+
+  // A drag only starts from the press that began it, and the channel call
+  // arrives after that press has been handled.
+  override func sendEvent(_ event: NSEvent) {
+    if event.type == .leftMouseDown {
+      windowChrome?.lastMouseDown = event
+    }
+    super.sendEvent(event)
   }
 
   // Switches the Dock icon over `stash/app_icon` (see
@@ -34,6 +47,151 @@ class MainFlutterWindow: NSWindow {
       }
       NSApp.applicationIconImage = image
       result(nil)
+    }
+  }
+}
+
+// The app-drawn title bar over `stash/window` (see
+// lib/src/core/services/window_chrome.dart). The content extends under a
+// transparent title bar, and the traffic lights stay native, moved to sit
+// centred in the app bar. AppKit keeps the resize edges.
+private class WindowChrome {
+  // The desktop toolbarHeight in lib/src/core/theme.dart.
+  private static let titleBarHeight: CGFloat = 48
+  // As in windows with a unified toolbar.
+  private static let buttonsLeft: CGFloat = 20
+  private static let buttonTypes: [NSWindow.ButtonType] = [
+    .closeButton, .miniaturizeButton, .zoomButton,
+  ]
+
+  private unowned let window: NSWindow
+  private let channel: FlutterMethodChannel
+  private var customFrame = false
+  // AppKit's own layout, put back when the custom frame turns off.
+  private var defaultHeight: CGFloat?
+  private var defaultOrigins: [NSPoint] = []
+  var lastMouseDown: NSEvent?
+
+  init(window: NSWindow, messenger: FlutterBinaryMessenger) {
+    self.window = window
+    channel = FlutterMethodChannel(name: "stash/window", binaryMessenger: messenger)
+    channel.setMethodCallHandler { [weak self] call, result in
+      self?.handle(call, result: result)
+    }
+    let center = NotificationCenter.default
+    for name in [
+      NSWindow.didResizeNotification, NSWindow.didExitFullScreenNotification,
+      NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+    ] {
+      center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+        self?.layoutButtons()
+        self?.sendState()
+      }
+    }
+    center.addObserver(
+      forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main
+    ) { [weak self] _ in
+      self?.sendState(fullscreen: true)
+    }
+  }
+
+  private var buttons: [NSButton] {
+    Self.buttonTypes.compactMap { window.standardWindowButton($0) }
+  }
+
+  private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "getInfo":
+      var info = state()
+      info["supported"] = true
+      info["resizeEdges"] = [String]()
+      info["buttonLayout"] = ""
+      info["systemButtonsWidth"] = systemButtonsWidth()
+      result(info)
+    case "setCustomFrame":
+      setCustomFrame(call.arguments as? Bool ?? false)
+      result(nil)
+    case "startDrag":
+      if let event = lastMouseDown {
+        window.performDrag(with: event)
+      }
+      result(nil)
+    case "minimize":
+      window.miniaturize(nil)
+      result(nil)
+    case "toggleMaximize":
+      // Only a double-click on the title bar gets here, since the buttons are
+      // AppKit's, so it does what the system setting says.
+      switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+      case "Minimize": window.miniaturize(nil)
+      case "None": break
+      default: window.zoom(nil)
+      }
+      result(nil)
+    case "close":
+      window.performClose(nil)
+      result(nil)
+    case "showWindowMenu":
+      // macOS has no window menu.
+      result(nil)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func state(fullscreen: Bool? = nil) -> [String: Any] {
+    [
+      "maximized": window.isZoomed,
+      "fullscreen": fullscreen ?? window.styleMask.contains(.fullScreen),
+      "focused": window.isKeyWindow,
+    ]
+  }
+
+  private func sendState(fullscreen: Bool? = nil) {
+    channel.invokeMethod("stateChanged", arguments: state(fullscreen: fullscreen))
+  }
+
+  // From the left edge to past the zoom button. The title adds its own spacing.
+  private func systemButtonsWidth() -> CGFloat {
+    let buttons = self.buttons
+    guard let first = buttons.first, let last = buttons.last else { return 0 }
+    return Self.buttonsLeft + last.frame.maxX - first.frame.minX
+  }
+
+  private func setCustomFrame(_ on: Bool) {
+    // Before the style changes, so it's AppKit's layout for the system title bar.
+    if defaultHeight == nil, let container = buttons.first?.superview?.superview {
+      defaultHeight = container.frame.height
+      defaultOrigins = buttons.map { $0.frame.origin }
+    }
+    customFrame = on
+    if on {
+      window.styleMask.insert(.fullSizeContentView)
+    } else {
+      window.styleMask.remove(.fullSizeContentView)
+    }
+    window.titlebarAppearsTransparent = on
+    window.titleVisibility = on ? .hidden : .visible
+    layoutButtons()
+  }
+
+  // AppKit lays the title bar out again on resizes and fullscreen, so this
+  // runs after each.
+  private func layoutButtons() {
+    let buttons = self.buttons
+    guard let defaultHeight, buttons.count == defaultOrigins.count,
+      let first = buttons.first, let container = first.superview?.superview,
+      !window.styleMask.contains(.fullScreen)
+    else { return }
+    let height = customFrame ? Self.titleBarHeight : defaultHeight
+    var frame = container.frame
+    frame.size.height = height
+    frame.origin.y = window.frame.height - height
+    container.frame = frame
+    let shift = customFrame ? Self.buttonsLeft - defaultOrigins[0].x : 0
+    for (button, origin) in zip(buttons, defaultOrigins) {
+      let y = customFrame ? (height - button.frame.height) / 2 : origin.y
+      button.setFrameOrigin(NSPoint(x: origin.x + shift, y: y))
     }
   }
 }
