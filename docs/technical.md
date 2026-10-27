@@ -216,6 +216,10 @@ the item log does; no rotation logic is needed just to agree on membership.
   bring a device back. Rejoining takes a reset, which gives a new identity. The remover
   also sends the leave and the rotation to the removed device's control token (section
   9.6), so it learns it was removed instead of silently going stale.
+* **Leaving on its own:** a device that leaves sends a leave naming itself, then resets.
+  It can't rotate the epoch it leaves, since the others drop a rotation from a sender that
+  is no longer a member. The remaining member with the lowest device id rotates instead
+  when the leave reaches it, so only one does.
 
 **Limitation — flat, unilateral admission:** `DeviceJoin` is self-attested (a device
 signs its own identity as proof of key possession) and any active member's copy of the

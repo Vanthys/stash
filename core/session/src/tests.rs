@@ -455,6 +455,64 @@ async fn remove_member_broadcasts_leave_and_rotation_to_the_third_member() {
 }
 
 #[tokio::test]
+async fn a_device_that_leaves_is_dropped_and_a_remaining_member_rotates() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    let (c, _c_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+    pair(&a, &c).await;
+    b.sync_now().await.unwrap();
+    let epoch = |s: &Arc<Session>| {
+        let s = Arc::clone(s);
+        async move { s.engine.lock().await.current_epoch().map(|e| e.epoch) }
+    };
+    let before = epoch(&a).await;
+
+    let c_id = c.device_id().await;
+    c.leave().await.unwrap();
+    // The first sync drops C and has the lowest-id member rotate. The second
+    // brings the rotation to the other one.
+    for _ in 0..2 {
+        a.sync_now().await.unwrap();
+        b.sync_now().await.unwrap();
+    }
+    for session in [&a, &b] {
+        assert!(!session.members().await.contains(&c_id));
+    }
+    assert!(epoch(&a).await > before);
+    assert_eq!(epoch(&a).await, epoch(&b).await);
+    assert_eq!(epoch(&c).await, before, "C isn't given the new epoch");
+
+    add_text(&a, "after C left").await;
+    b.sync_now().await.unwrap();
+    c.sync_now().await.unwrap();
+    assert_eq!(texts(&b.items().await), ["after C left"]);
+    assert!(c.items().await.is_empty());
+}
+
+#[tokio::test]
+async fn leaving_without_a_reachable_relay_errors_and_stays_a_member() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (c, _c_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &c).await;
+
+    c.set_relay(Some(relay(&spawn_failing_relay().await, None)))
+        .await
+        .unwrap();
+    assert!(c.leave().await.is_err());
+    assert!(c.members().await.contains(&c.device_id().await));
+    assert!(!c.is_removed().await);
+}
+
+#[tokio::test]
+async fn the_only_device_leaves_without_a_relay() {
+    let (session, _dir) = open_session(Start::Genesis, None, None).await;
+    session.leave().await.unwrap();
+}
+
+#[tokio::test]
 async fn resync_all_lets_a_late_joining_member_see_a_pre_existing_item() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;
     let (a, _a_dir) = new_session(&relay_url).await;

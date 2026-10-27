@@ -7,6 +7,7 @@ import '../../core/services/link_preview.dart';
 import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/services/theme_settings.dart';
+import '../../core/utils/describe_error.dart';
 import '../../core/utils/relative_time.dart';
 import '../devices/nodes.dart';
 import 'about_section.dart';
@@ -466,8 +467,8 @@ class _LeaveSectionState extends State<_LeaveSection> {
           icon: const Icon(Icons.logout),
           title: const Text('Leave this stash?'),
           content: const Text(
-            'This device is removed from the stash and its identity, keys, relay settings and local items '
-            'are deleted. Items that exist only on this device are lost; your other devices keep theirs.',
+            'Your other devices are told that this device left, and its identity, keys, relay settings and '
+            'local items are deleted. Items that exist only on this device are lost; your other devices keep theirs.',
           ),
           actions: [
             TextButton(
@@ -486,10 +487,44 @@ class _LeaveSectionState extends State<_LeaveSection> {
         );
       },
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
     setState(() => _busy = true);
+    try {
+      await service.announceLeave();
+    } catch (e) {
+      AppLog.instance.warning('leave not announced: $e');
+      if (!mounted) return;
+      if (await _confirmLeaveUnannounced(e) != true) {
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
+    }
     await service.resetLocalData();
     navigator.popUntil((route) => route.isFirst);
+  }
+
+  Future<bool?> _confirmLeaveUnannounced(Object error) {
+    return showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.cloud_off_outlined),
+        title: const Text("Couldn't tell your other devices"),
+        content: Text(
+          '${describeError(error)}\n\n'
+          'If you leave anyway, they keep listing this device until you remove it from one of them.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Leave anyway'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override

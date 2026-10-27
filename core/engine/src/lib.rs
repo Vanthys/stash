@@ -52,6 +52,9 @@ pub struct Engine {
     remote_changes: Vec<ItemId>,
     /// Since the last `take_membership_changes`.
     membership_changes: Vec<MembershipChange>,
+    /// Rotations this device started after a member left on its own, to
+    /// broadcast. See `take_rotations`.
+    rotations: Vec<EpochRotate>,
 }
 
 #[derive(Debug)]
@@ -225,6 +228,7 @@ impl Engine {
             excluded: false,
             remote_changes: Vec::new(),
             membership_changes: Vec::new(),
+            rotations: Vec::new(),
             item_store: None,
             blob_store: None,
             membership_store: None,
@@ -335,6 +339,7 @@ impl Engine {
             excluded: false,
             remote_changes: Vec::new(),
             membership_changes: Vec::new(),
+            rotations: Vec::new(),
             item_store: Some(item_store),
             blob_store: Some(blob_store),
             membership_store: Some(membership_store),
@@ -493,6 +498,39 @@ impl Engine {
         self.epoch = Some(new_epoch);
         self.persist_epoch();
         Ok((leave, rotate))
+    }
+
+    /// This device's own `Leave`, to send before wiping. Not applied here:
+    /// the device is about to be reset, and a leave that couldn't be sent
+    /// must leave it a member.
+    pub fn leave_op(&self) -> MembershipOp {
+        signed_leave(&self.identity, self.identity.device_id())
+    }
+
+    /// A device that left on its own can't rotate the epoch it leaves: the
+    /// others would drop the rotation along with its sender. The remaining
+    /// member with the lowest id does it instead, so only one rotates.
+    fn rotate_after_leave(&mut self, left: DeviceId) -> Result<(), RotationError> {
+        let me = self.identity.device_id();
+        let lowest = self.membership.active_members().map(|d| d.device_id).min();
+        let Some(current) = self.epoch.as_ref().map(|e| e.epoch) else {
+            return Ok(());
+        };
+        if lowest != Some(me) {
+            return Ok(());
+        }
+        let (rotate, new_epoch) = initiate_rotation(&self.identity, &self.membership, left, current + 1)?;
+        self.membership_changes.push(MembershipChange::Epoch(new_epoch.epoch));
+        self.epoch = Some(new_epoch);
+        self.persist_epoch();
+        self.rotations.push(rotate);
+        Ok(())
+    }
+
+    /// Rotations from `rotate_after_leave` since the last call. Broadcast
+    /// them like `remove_device`'s.
+    pub fn take_rotations(&mut self) -> Vec<EpochRotate> {
+        std::mem::take(&mut self.rotations)
     }
 
     /// Rotations arrive twice (mailbox and control channel) and in any order,
@@ -960,9 +998,11 @@ impl Engine {
                 Ok(InboundEvent::ItemApplied)
             }
             LogEntry::Membership(op) => {
-                let device_id = match &op {
-                    MembershipOp::Join { device, .. } => device.device_id,
-                    MembershipOp::Leave { device_id, .. } => *device_id,
+                let (device_id, left_on_its_own) = match &op {
+                    MembershipOp::Join { device, .. } => (device.device_id, false),
+                    MembershipOp::Leave {
+                        device_id, removed_by, ..
+                    } => (*device_id, device_id == removed_by),
                 };
                 // Ops arrive more than once, so only a change in standing counts.
                 let was_active = self.is_active_member(&device_id);
@@ -971,7 +1011,10 @@ impl Engine {
                     (false, true) => self.membership_changes.push(MembershipChange::Joined(device_id)),
                     // This device's own removal shows as `is_removed`.
                     (true, false) if device_id != self.device_id() => {
-                        self.membership_changes.push(MembershipChange::Left(device_id))
+                        self.membership_changes.push(MembershipChange::Left(device_id));
+                        if left_on_its_own {
+                            self.rotate_after_leave(device_id)?;
+                        }
                     }
                     _ => {}
                 }

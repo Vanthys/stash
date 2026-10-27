@@ -39,4 +39,38 @@ impl Session {
             .await;
         Ok(())
     }
+
+    /// Tells the other members this device is leaving, before a reset. The
+    /// leave isn't applied here, so after an error the device is still a
+    /// member. A remaining member rotates the epoch once it gets the leave.
+    pub async fn leave(&self) -> Result<(), SessionError> {
+        let engine = self.engine.lock().await;
+        let entry = LogEntry::Membership(engine.leave_op());
+        let sealed = engine.seal_for_all_members(&entry)?;
+        if sealed.is_empty() {
+            return Ok(());
+        }
+        // A copy on each control token, for members that are offline.
+        let control = engine.seal_for_control_all_members(&entry)?;
+        drop(engine);
+
+        Outbound::Mailbox(sealed).send(&self.relay()).await?;
+        Outbound::Control(control).send(&self.relay()).await?;
+        Ok(())
+    }
+
+    /// Sends the rotations this device started after a member left on its own.
+    pub(crate) async fn send_rotations(&self, rotations: Vec<stash_schema::EpochRotate>) {
+        for rotate in rotations {
+            let entry = LogEntry::EpochRotate(rotate);
+            let engine = self.engine.lock().await;
+            let sealed = engine.seal_for_all_members(&entry);
+            let control = engine.seal_for_control_all_members(&entry);
+            drop(engine);
+            self.send_membership(sealed.map(Outbound::Mailbox), "epoch rotation")
+                .await;
+            self.send_membership(control.map(Outbound::Control), "epoch rotation copy")
+                .await;
+        }
+    }
 }
