@@ -10,6 +10,9 @@
 static FlView* view = nullptr;
 static FlMethodChannel* channel = nullptr;
 static GDBusConnection* bus = nullptr;
+static GFileMonitor* css_monitor = nullptr;
+static GtkCssProvider* user_css = nullptr;
+static guint css_reload_source = 0;
 
 static const char kPortalName[] = "org.freedesktop.portal.Desktop";
 static const char kPortalPath[] = "/org/freedesktop/portal/desktop";
@@ -110,6 +113,48 @@ static void theme_changed_cb(GtkSettings* settings, GParamSpec* pspec,
   changed();
 }
 
+// GTK reads the user's gtk.css only at startup. Loads it again, over the copy
+// GTK holds, so its colours apply as they are now.
+static void reload_user_css() {
+  GdkScreen* screen = gdk_screen_get_default();
+  if (user_css != nullptr) {
+    gtk_style_context_remove_provider_for_screen(
+        screen, GTK_STYLE_PROVIDER(user_css));
+    g_clear_object(&user_css);
+  }
+  g_autofree gchar* path = g_build_filename(g_get_user_config_dir(), "gtk-3.0",
+                                            "gtk.css", nullptr);
+  if (!g_file_test(path, G_FILE_TEST_EXISTS)) return;
+  user_css = gtk_css_provider_new();
+  g_autoptr(GError) error = nullptr;
+  if (!gtk_css_provider_load_from_path(user_css, path, &error)) {
+    g_warning("System accent: could not reload %s: %s", path, error->message);
+    g_clear_object(&user_css);
+    return;
+  }
+  gtk_style_context_add_provider_for_screen(
+      screen, GTK_STYLE_PROVIDER(user_css),
+      GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
+}
+
+static gboolean css_reload_cb(gpointer data) {
+  css_reload_source = 0;
+  reload_user_css();
+  changed();
+  return G_SOURCE_REMOVE;
+}
+
+// Theming tools such as noctalia and matugen rewrite the CSS that gtk.css
+// imports when the accent changes, without telling GTK. Waits for writes to
+// settle, as they often touch several files.
+static void css_changed_cb(GFileMonitor* monitor, GFile* file, GFile* other,
+                           GFileMonitorEvent event, gpointer data) {
+  g_autofree gchar* name = g_file_get_basename(other != nullptr ? other : file);
+  if (name == nullptr || !g_str_has_suffix(name, ".css")) return;
+  if (css_reload_source != 0) g_source_remove(css_reload_source);
+  css_reload_source = g_timeout_add(250, css_reload_cb, nullptr);
+}
+
 static void setting_changed_cb(GDBusConnection* connection,
                                const gchar* sender, const gchar* path,
                                const gchar* interface, const gchar* signal,
@@ -148,4 +193,13 @@ void system_accent_attach(FlView* flutter_view) {
   // A new GTK theme can bring a new accent.
   g_signal_connect(gtk_settings_get_default(), "notify::gtk-theme-name",
                    G_CALLBACK(theme_changed_cb), nullptr);
+  g_autofree gchar* css_dir =
+      g_build_filename(g_get_user_config_dir(), "gtk-3.0", nullptr);
+  g_autoptr(GFile) css_dir_file = g_file_new_for_path(css_dir);
+  css_monitor = g_file_monitor_directory(
+      css_dir_file, G_FILE_MONITOR_WATCH_MOVES, nullptr, nullptr);
+  if (css_monitor != nullptr) {
+    g_signal_connect(css_monitor, "changed", G_CALLBACK(css_changed_cb),
+                     nullptr);
+  }
 }
