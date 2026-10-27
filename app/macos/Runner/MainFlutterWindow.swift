@@ -63,6 +63,8 @@ private class WindowChrome {
   private static let buttonTypes: [NSWindow.ButtonType] = [
     .closeButton, .miniaturizeButton, .zoomButton,
   ]
+  // The setting's key in shared_preferences, which keeps it in the user defaults.
+  private static let enabledKey = "flutter.stash.custom_title_bar"
 
   private unowned let window: NSWindow
   private let channel: FlutterMethodChannel
@@ -93,6 +95,8 @@ private class WindowChrome {
     ) { [weak self] _ in
       self?.sendState(fullscreen: true)
     }
+    // Before the window first shows, so it doesn't open with the system title bar.
+    setCustomFrame(UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true)
   }
 
   private var buttons: [NSButton] {
@@ -112,7 +116,8 @@ private class WindowChrome {
       setCustomFrame(call.arguments as? Bool ?? false)
       result(nil)
     case "startDrag":
-      if let event = lastMouseDown {
+      // Not once the button is up: AppKit warns about a move that ends before it begins.
+      if let event = lastMouseDown, NSEvent.pressedMouseButtons & 1 != 0 {
         window.performDrag(with: event)
       }
       result(nil)
@@ -159,11 +164,6 @@ private class WindowChrome {
   }
 
   private func setCustomFrame(_ on: Bool) {
-    // Before the style changes, so it's AppKit's layout for the system title bar.
-    if defaultHeight == nil, let container = buttons.first?.superview?.superview {
-      defaultHeight = container.frame.height
-      defaultOrigins = buttons.map { $0.frame.origin }
-    }
     customFrame = on
     if on {
       window.styleMask.insert(.fullSizeContentView)
@@ -172,17 +172,24 @@ private class WindowChrome {
     }
     window.titlebarAppearsTransparent = on
     window.titleVisibility = on ? .hidden : .visible
-    layoutButtons()
+    // AppKit lays the title bar out again for the new style after this returns.
+    DispatchQueue.main.async { [weak self] in self?.layoutButtons() }
   }
 
   // AppKit lays the title bar out again on resizes and fullscreen, so this
   // runs after each.
   private func layoutButtons() {
     let buttons = self.buttons
-    guard let defaultHeight, buttons.count == defaultOrigins.count,
-      let first = buttons.first, let container = first.superview?.superview,
+    guard let first = buttons.first, let container = first.superview?.superview,
       !window.styleMask.contains(.fullScreen)
     else { return }
+    // The first time round, before anything has moved.
+    if defaultHeight == nil {
+      guard container.frame.height > 0 else { return }
+      defaultHeight = container.frame.height
+      defaultOrigins = buttons.map { $0.frame.origin }
+    }
+    guard let defaultHeight, buttons.count == defaultOrigins.count else { return }
     let height = customFrame ? Self.titleBarHeight : defaultHeight
     var frame = container.frame
     frame.size.height = height
