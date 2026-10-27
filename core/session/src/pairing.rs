@@ -1,8 +1,8 @@
 use stash_schema::version::{self, Received};
 use stash_schema::{DeviceId, LogEntry, MembershipOp, PairResponse};
 
-use super::{Outbound, Session, SessionError, SessionEvent};
-use stash_engine::sync;
+use super::{Outbound, Sealed, Session, SessionError, SessionEvent};
+use stash_engine::{EngineError, sync};
 
 /// The existing device's side of a pairing.
 #[derive(Debug, Clone)]
@@ -67,21 +67,39 @@ impl Session {
         Ok(self.engine.lock().await.apply_pair_response(&response)?)
     }
 
-    /// Checks the relay for a pair response. `Ok(None)` means nothing yet; keep polling.
+    /// Checks the relay for a pair response. `Ok(None)` means nothing yet; keep
+    /// polling. The newest entry that verifies wins, since showing the code
+    /// again sends a fresher one. Entries that don't verify are skipped.
     pub async fn poll_pair_response(&self) -> Result<Option<Vec<u8>>, SessionError> {
         let own_id = self.engine.lock().await.device_id();
-        let response = sync::poll_pair_response(&self.relay(), &own_id).await?;
-        Ok(response.map(|r| version::encode(&r)))
+        let responses = sync::poll_pair_responses(&self.relay(), &own_id).await?;
+        let engine = self.engine.lock().await;
+        for response in responses.into_iter().rev() {
+            match engine.check_pair_response(&response) {
+                Ok(()) => return Ok(Some(version::encode(&response))),
+                Err(e) => log::warn!("skipped a pair response that doesn't verify: {e}"),
+            }
+        }
+        Ok(None)
     }
 
     /// Tells the group the join completed. Call only after the relay settings
     /// are final, since the pair response may switch relays.
     pub async fn announce_join(&self) -> Result<(), SessionError> {
-        let sealed = {
-            let engine = self.engine.lock().await;
-            engine.seal_for_all_members(&LogEntry::Membership(engine.own_join_op()))?
-        };
-        Ok(sync::push_sealed(&self.relay(), sealed).await?)
+        Ok(sync::push_sealed(&self.relay(), self.seal_own_join().await?).await?)
+    }
+
+    /// Like `announce_join`, but an announcement the relay didn't take is
+    /// sent again with the next sync.
+    pub(crate) async fn announce_join_or_retry(&self) {
+        let sealed = self.seal_own_join().await;
+        self.send_membership(sealed.map(Outbound::Mailbox), "join announcement")
+            .await;
+    }
+
+    async fn seal_own_join(&self) -> Result<Sealed, EngineError> {
+        let engine = self.engine.lock().await;
+        engine.seal_for_all_members(&LogEntry::Membership(engine.own_join_op()))
     }
 
     /// Whether `device_id` has sent anything valid since the process started.

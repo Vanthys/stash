@@ -40,6 +40,7 @@ void main() {
     expect(parsed.bytes, bytes);
     expect(parsed.kind, isNull);
     expect(parsed.carriesRelayInfo, isFalse);
+    expect(PairEnvelope.tryParse(parsed.encode())!.bytes, bytes);
   });
 
   test('garbage is rejected', () {

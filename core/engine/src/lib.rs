@@ -448,6 +448,12 @@ impl Engine {
     }
 
     /// New device's half: adopts the responder's members and its epoch.
+    /// Whether `apply_pair_response` would accept `response`, without applying it.
+    pub fn check_pair_response(&self, response: &PairResponse) -> Result<(), EngineError> {
+        crdt_apply_pair_response(&self.identity, response)?;
+        Ok(())
+    }
+
     pub fn apply_pair_response(&mut self, response: &PairResponse) -> Result<(), EngineError> {
         let (sender_join, epoch_state) = crdt_apply_pair_response(&self.identity, response)?;
         self.apply_membership_op(&sender_join)?;

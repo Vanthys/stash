@@ -282,8 +282,8 @@ async fn pair_response_delivered_via_relay_survives_an_unrelated_control_poll() 
     let control_summary = pull_and_apply_control(&mut new_device, &client, now()).await.unwrap();
     assert_eq!(control_summary, SyncSummary::default());
 
-    let polled = poll_pair_response(&client, &new_device.device_id()).await.unwrap();
-    assert_eq!(polled, Some(response));
+    let polled = poll_pair_responses(&client, &new_device.device_id()).await.unwrap();
+    assert_eq!(polled, vec![response]);
 }
 
 #[tokio::test]
@@ -360,7 +360,7 @@ async fn a_pair_response_from_another_protocol_version_is_reported_as_such() {
     let token = stash_crdt::pair_response_token(&new_device.device_id());
     client.push(&token, from_another_version(b"x")).await.unwrap();
 
-    let result = poll_pair_response(&client, &new_device.device_id()).await;
+    let result = poll_pair_responses(&client, &new_device.device_id()).await;
     match result {
         Err(SyncError::Incompatible(VersionError::Mismatch { ours, theirs })) => {
             assert_eq!(ours, stash_schema::PROTOCOL_VERSION);

@@ -15,8 +15,9 @@ impl Session {
     }
 
     /// Removes `device_id`, rotates the epoch, and tells the group and the
-    /// removed device. Delivery failures are logged, not returned.
-    pub async fn remove_member(&self, device_id: DeviceId) -> Result<(), SessionError> {
+    /// removed device. Returns whether all of that reached the relay; what
+    /// didn't is sent again with the next sync.
+    pub async fn remove_member(&self, device_id: DeviceId) -> Result<bool, SessionError> {
         let mut engine = self.engine.lock().await;
         let (leave, rotate) = engine.remove_device(device_id)?;
         let rotate_entry = LogEntry::EpochRotate(rotate.clone());
@@ -29,15 +30,17 @@ impl Session {
 
         self.emit(SessionEvent::MemberLeft(device_id));
         self.emit(SessionEvent::EpochChanged(rotate.epoch));
-        self.send_membership(sealed_leave.map(Outbound::Mailbox), "member removal")
-            .await;
-        self.send_membership(sealed_rotate.map(Outbound::Mailbox), "epoch rotation")
-            .await;
-        self.send_membership(control_rotate.map(Outbound::Control), "epoch rotation copy")
-            .await;
-        self.send_membership(notice.map(Outbound::Control), "removal notice")
-            .await;
-        Ok(())
+        let sent = [
+            self.send_membership(sealed_leave.map(Outbound::Mailbox), "member removal")
+                .await,
+            self.send_membership(sealed_rotate.map(Outbound::Mailbox), "epoch rotation")
+                .await,
+            self.send_membership(control_rotate.map(Outbound::Control), "epoch rotation copy")
+                .await,
+            self.send_membership(notice.map(Outbound::Control), "removal notice")
+                .await,
+        ];
+        Ok(sent.iter().all(|&sent| sent))
     }
 
     /// Tells the other members this device is leaving, before a reset. The

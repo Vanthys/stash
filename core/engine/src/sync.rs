@@ -203,24 +203,26 @@ pub async fn deliver_pair_response(
     Ok(())
 }
 
-/// Returns the first entry that decodes. Unverified; `apply_pair_response` checks it.
-pub async fn poll_pair_response(
+/// Returns every entry that decodes, in order: the pull drains the mailbox,
+/// so the caller picks one. Unverified; see `Engine::check_pair_response`.
+pub async fn poll_pair_responses(
     client: &MailboxClient,
     own_device_id: &DeviceId,
-) -> Result<Option<stash_schema::PairResponse>, SyncError> {
+) -> Result<Vec<stash_schema::PairResponse>, SyncError> {
     let token = stash_crdt::pair_response_token(own_device_id);
     let raw = client.pull(&token).await?;
+    let mut responses = Vec::new();
     let mut incompatible = None;
     for bytes in &raw {
         match version::decode::<stash_schema::PairResponse>(bytes) {
-            Received::Message(response) => return Ok(Some(response)),
+            Received::Message(response) => responses.push(response),
             Received::Incompatible(e) => incompatible = Some(e),
             Received::Malformed => {}
         }
     }
     match incompatible {
-        Some(e) => Err(SyncError::Incompatible(e)),
-        None => Ok(None),
+        Some(e) if responses.is_empty() => Err(SyncError::Incompatible(e)),
+        _ => Ok(responses),
     }
 }
 
