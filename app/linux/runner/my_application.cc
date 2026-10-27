@@ -4,6 +4,7 @@
 
 #include "app_icon.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "system_accent.h"
 #include "window_chrome.h"
 
 struct _MyApplication {
@@ -71,6 +72,7 @@ static void my_application_activate(GApplication* application) {
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
   window_chrome_attach(view);
   app_icon_attach(view, window);
+  system_accent_attach(view);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

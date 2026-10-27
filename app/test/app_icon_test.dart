@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:stash/src/core/icon/design.dart' show iconPresets;
 import 'package:stash/src/core/icon/render.dart';
 import 'package:stash/src/core/services/theme_settings.dart';
 
@@ -31,6 +32,17 @@ void main() {
       expect(windowsTable, contains('{"$name", '));
     });
   }
+
+  test('the icon presets are the accents, green first', () {
+    expect(
+      [for (final (name, _) in iconPresets) name],
+      [
+        AccentColor.green.name,
+        for (final a in AccentColor.values)
+          if (a != AccentColor.green) a.name,
+      ],
+    );
+  });
 
   test('only the default launcher entry starts enabled', () {
     final enabled = RegExp(

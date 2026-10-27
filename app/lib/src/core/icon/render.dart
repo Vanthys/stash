@@ -5,25 +5,21 @@ import 'package:flutter/widgets.dart';
 
 import 'design.dart' as design;
 
-/// Draws the app icon, as tool/icons/generate.dart does, in any colour: for
-/// the system accent, which has no pre-made icon.
+/// Draws the app icon, as tool/icons/generate.dart does, in any tint: a
+/// preset's, or one taken from the system accent.
 class AppIconPainter extends CustomPainter {
-  /// The colour whose hue the icon takes, as `design.IconTint.of` reads it.
-  final Color color;
+  final design.IconTint tint;
 
   /// How much of the square the icon's widest extent covers.
   final double fraction;
 
-  const AppIconPainter(this.color, {this.fraction = 0.9});
+  const AppIconPainter(this.tint, {this.fraction = 0.9});
 
   @override
   void paint(Canvas canvas, Size size) {
     final side = size.shortestSide;
     final shapes = design.fit(
-      design.icon(
-        depth: design.depthFor(side.round()),
-        tint: design.IconTint.of(color.toARGB32()),
-      ),
+      design.icon(depth: design.depthFor(side.round()), tint: tint),
       side,
       fraction,
     );
@@ -49,18 +45,20 @@ class AppIconPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(AppIconPainter old) =>
-      old.color != color || old.fraction != fraction;
+      old.tint.hue != tint.hue ||
+      old.tint.saturation != tint.saturation ||
+      old.fraction != fraction;
 }
 
-/// The icon in [color] as a [size] pixel PNG.
+/// The icon in [tint] as a [size] pixel PNG.
 Future<Uint8List> renderAppIconPng(
-  Color color,
+  design.IconTint tint,
   int size, {
   double fraction = 0.9,
 }) async {
   final recorder = ui.PictureRecorder();
   final dimension = Size.square(size.toDouble());
-  AppIconPainter(color, fraction: fraction).paint(Canvas(recorder), dimension);
+  AppIconPainter(tint, fraction: fraction).paint(Canvas(recorder), dimension);
   final picture = recorder.endRecording();
   final image = await picture.toImage(size, size);
   picture.dispose();

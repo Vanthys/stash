@@ -12,8 +12,7 @@ import 'dart:typed_data';
 import 'package:image/image.dart' as img;
 import 'package:stash/src/core/icon/design.dart';
 
-/// One colouring of the icon, named after the accent colour it goes with
-/// (`AccentColor` in lib/src/core/services/theme_settings.dart).
+/// One colouring of the icon, from [iconPresets].
 class _Variant {
   const _Variant(this.name, this.tint);
   final String name;
@@ -23,17 +22,9 @@ class _Variant {
 /// The default.
 const _forest = _Variant('green', IconTint.forest);
 
-/// Hues follow each accent's seed colour.
-const _variants = [
+final _variants = [
   _forest,
-  _Variant('neutral', IconTint(110, 0)),
-  _Variant('teal', IconTint(174, 32)),
-  _Variant('blue', IconTint(207, 32)),
-  _Variant('indigo', IconTint(231, 32)),
-  _Variant('purple', IconTint(262, 32)),
-  _Variant('pink', IconTint(340, 32)),
-  _Variant('red', IconTint(4, 32)),
-  _Variant('orange', IconTint(14, 32)),
+  for (final (name, tint) in iconPresets.skip(1)) _Variant(name, tint),
 ];
 
 String _hex(int rgb) =>
@@ -279,7 +270,7 @@ void main() {
   );
 
   // Every variant as a Flutter asset: the icon picker in settings shows
-  // these, and the Linux and macOS runners load them when switching icons.
+  // these, and the Linux runner loads them when switching icons.
   for (final v in _variants) {
     _write(
       'assets/icon/app/${v.name}.png',

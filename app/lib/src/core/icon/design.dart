@@ -45,6 +45,21 @@ class IconTint {
   }
 }
 
+/// The pre-made icons, one per accent colour (`AccentColor` in
+/// lib/src/core/services/theme_settings.dart) and named after it. Hues follow
+/// each accent's seed colour. The first is the default.
+const iconPresets = [
+  ('green', IconTint.forest),
+  ('neutral', IconTint(110, 0)),
+  ('teal', IconTint(174, 32)),
+  ('blue', IconTint(207, 32)),
+  ('indigo', IconTint(231, 32)),
+  ('purple', IconTint(262, 32)),
+  ('pink', IconTint(340, 32)),
+  ('red', IconTint(4, 32)),
+  ('orange', IconTint(14, 32)),
+];
+
 /// Lightness of each layer, bottom to top. Faces run from +8 to -4 of it, edges sit at -16.
 const _lights = [34.0, 46.0, 58.0];
 

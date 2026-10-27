@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/icon/design.dart' show IconTint;
 import '../../core/icon/render.dart';
 import '../../core/services/app_icon.dart';
 import '../../core/services/theme_settings.dart';
@@ -164,7 +165,10 @@ class _IconPicker extends StatelessWidget {
 
 /// The icon drawn in [color], or else the pre-made one for [accent].
 Widget _iconImage(Color? color, AccentColor accent) => color != null
-    ? CustomPaint(size: const Size.square(36), painter: AppIconPainter(color))
+    ? CustomPaint(
+        size: const Size.square(36),
+        painter: AppIconPainter(IconTint.of(color.toARGB32())),
+      )
     : Image.asset(accent.iconAsset, width: 36, height: 36);
 
 class _IconTile extends StatelessWidget {
