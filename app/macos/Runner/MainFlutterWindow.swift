@@ -72,6 +72,9 @@ private class WindowChrome {
   // AppKit's own layout, put back when the custom frame turns off.
   private var defaultHeight: CGFloat?
   private var defaultOrigins: [NSPoint] = []
+  private var observedViews: [NSView] = []
+  private var frameObservers: [NSObjectProtocol] = []
+  private var isLayingOut = false
   var lastMouseDown: NSEvent?
 
   init(window: NSWindow, messenger: FlutterBinaryMessenger) {
@@ -172,20 +175,40 @@ private class WindowChrome {
     }
     window.titlebarAppearsTransparent = on
     window.titleVisibility = on ? .hidden : .visible
-    // AppKit lays the title bar out again for the new style after this returns.
-    DispatchQueue.main.async { [weak self] in self?.layoutButtons() }
+    layoutButtons()
   }
 
-  // AppKit lays the title bar out again on resizes and fullscreen, so this
-  // runs after each.
+  // AppKit lays the title bar out again on its own schedule (style changes,
+  // resizes, fullscreen, focus), putting the buttons back, so they're moved
+  // again after each.
+  private func observeFrames(of views: [NSView]) {
+    guard views != observedViews else { return }
+    let center = NotificationCenter.default
+    frameObservers.forEach { center.removeObserver($0) }
+    observedViews = views
+    frameObservers = views.map { view in
+      view.postsFrameChangedNotifications = true
+      return center.addObserver(
+        forName: NSView.frameDidChangeNotification, object: view, queue: .main
+      ) { [weak self] _ in
+        self?.layoutButtons()
+      }
+    }
+  }
+
   private func layoutButtons() {
     let buttons = self.buttons
-    guard let first = buttons.first, let container = first.superview?.superview,
+    guard !isLayingOut, let first = buttons.first,
+      let container = first.superview?.superview,
       !window.styleMask.contains(.fullScreen)
     else { return }
-    // The first time round, before anything has moved.
+    // Setting the frames below posts frame changes too.
+    isLayingOut = true
+    defer { isLayingOut = false }
+    observeFrames(of: [container] + buttons)
+    // The first time round, before anything has moved, once AppKit has laid it out.
     if defaultHeight == nil {
-      guard container.frame.height > 0 else { return }
+      guard container.frame.height > 0, first.frame.minX > 0 else { return }
       defaultHeight = container.frame.height
       defaultOrigins = buttons.map { $0.frame.origin }
     }
