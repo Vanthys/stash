@@ -79,9 +79,9 @@ class StashAppBar extends StatelessWidget implements PreferredSizeWidget {
       ? const StashAppBar._empty()
       : null;
 
+  /// An [AppBar]'s own, which [Scaffold] sizes by the theme's toolbar height.
   @override
-  Size get preferredSize =>
-      Size.fromHeight(kToolbarHeight + (bottom?.preferredSize.height ?? 0));
+  Size get preferredSize => AppBar(bottom: bottom).preferredSize;
 
   @override
   Widget build(BuildContext context) {
@@ -116,6 +116,7 @@ class StashAppBar extends StatelessWidget implements PreferredSizeWidget {
         padding: padding.copyWith(
           left:
               padding.left +
+              chrome.systemButtonsWidth +
               _WindowButtons.widthOf(context, chrome.buttonLayout.start),
           right:
               padding.right +

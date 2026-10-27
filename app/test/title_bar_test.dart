@@ -13,7 +13,10 @@ import 'package:stash/src/features/settings/appearance_section.dart';
 const _channel = MethodChannel('stash/window');
 
 /// Mocks the runner's side of `stash/window` and records the calls.
-List<MethodCall> _mockRunner({String? buttonLayout}) {
+List<MethodCall> _mockRunner({
+  String? buttonLayout,
+  double? systemButtonsWidth,
+}) {
   final calls = <MethodCall>[];
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
       .setMockMethodCallHandler(_channel, (call) async {
@@ -23,6 +26,7 @@ List<MethodCall> _mockRunner({String? buttonLayout}) {
             'supported': true,
             'resizeEdges': ['top'],
             'buttonLayout': ?buttonLayout,
+            'systemButtonsWidth': ?systemButtonsWidth,
           };
         }
         return null;
@@ -62,7 +66,11 @@ Widget _page() => Scaffold(
   body: const Text('page'),
 );
 
-Future<WindowChrome> _pump(WidgetTester tester, {Widget? home}) async {
+Future<WindowChrome> _pump(
+  WidgetTester tester, {
+  Widget? home,
+  ThemeData? theme,
+}) async {
   final chrome = WindowChrome();
   await chrome.load();
   await tester.pumpWidget(
@@ -72,6 +80,7 @@ Future<WindowChrome> _pump(WidgetTester tester, {Widget? home}) async {
         ChangeNotifierProvider(create: (_) => ThemeSettings()),
       ],
       child: MaterialApp(
+        theme: theme,
         builder: (context, child) => WindowFrame(child: child!),
         home: home ?? _page(),
       ),
@@ -210,6 +219,27 @@ void main() {
     expect(find.byIcon(Icons.close), findsOneWidget);
     expect(find.byIcon(Icons.minimize), findsNothing);
     expect(find.byIcon(Icons.crop_square), findsNothing);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('the bar takes no more room than its toolbar', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    _mockRunner();
+    await _pump(
+      tester,
+      theme: ThemeData(appBarTheme: const AppBarTheme(toolbarHeight: 48)),
+    );
+    expect(tester.getRect(find.byType(AppBar)).height, 48);
+    expect(tester.getTopLeft(find.text('page')).dy, 48);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('macOS leaves room for the system buttons', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    _mockRunner(buttonLayout: '', systemButtonsWidth: 74);
+    await _pump(tester);
+    expect(_windowButton('Close'), findsNothing);
+    expect(tester.getRect(find.text('Stash')).left, greaterThan(74));
     debugDefaultTargetPlatformOverride = null;
   });
 
