@@ -7,8 +7,10 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME}
+  "app_icon.cc"
   "main.cc"
   "my_application.cc"
+  "system_accent.cc"
   "window_chrome.cc"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
 )

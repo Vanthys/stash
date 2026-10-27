@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "app_icon.h"
 #include "win32_window.h"
 #include "window_chrome.h"
 
@@ -32,6 +33,9 @@ class FlutterWindow : public Win32Window {
 
   // The app-drawn title bar's native side.
   std::unique_ptr<WindowChrome> window_chrome_;
+
+  // Switches the window and shortcut icons to the chosen variant.
+  std::unique_ptr<AppIcon> app_icon_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

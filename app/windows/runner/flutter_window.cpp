@@ -27,6 +27,8 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   window_chrome_ = std::make_unique<WindowChrome>(
       GetHandle(), flutter_controller_->engine()->messenger());
+  app_icon_ = std::make_unique<AppIcon>(
+      GetHandle(), flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -43,6 +45,7 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   window_chrome_ = nullptr;
+  app_icon_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
