@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
@@ -47,31 +46,29 @@ class StashApp extends StatelessWidget {
       child: Builder(
         builder: (context) {
           final themeSettings = context.watch<ThemeSettings>();
-          return DynamicColorBuilder(
-            builder: (lightDynamic, darkDynamic) {
-              // Dynamic schemes are null on platforms without a system palette.
-              final system = themeSettings.useSystemColors;
-              return MaterialApp(
-                title: 'Stash',
-                debugShowCheckedModeBanner: false,
-                theme: stashTheme(
-                  Brightness.light,
-                  themeSettings.accent.seed,
-                  variant: themeSettings.accent.variant,
-                  systemScheme: system ? lightDynamic : null,
-                ),
-                darkTheme: stashTheme(
-                  Brightness.dark,
-                  themeSettings.accent.seed,
-                  variant: themeSettings.accent.variant,
-                  amoled: themeSettings.amoled,
-                  systemScheme: system ? darkDynamic : null,
-                ),
-                themeMode: themeSettings.effectiveThemeMode,
-                builder: (context, child) => WindowFrame(child: child!),
-                home: const _Root(),
-              );
-            },
+          // Dynamic schemes are null on platforms without a system palette.
+          final system = themeSettings.useSystemColors
+              ? themeSettings.system
+              : null;
+          return MaterialApp(
+            title: 'Stash',
+            debugShowCheckedModeBanner: false,
+            theme: stashTheme(
+              Brightness.light,
+              themeSettings.accent.seed,
+              variant: themeSettings.accent.variant,
+              systemScheme: system?.light,
+            ),
+            darkTheme: stashTheme(
+              Brightness.dark,
+              themeSettings.accent.seed,
+              variant: themeSettings.accent.variant,
+              amoled: themeSettings.amoled,
+              systemScheme: system?.dark,
+            ),
+            themeMode: themeSettings.effectiveThemeMode,
+            builder: (context, child) => WindowFrame(child: child!),
+            home: const _Root(),
           );
         },
       ),

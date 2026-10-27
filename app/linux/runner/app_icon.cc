@@ -96,11 +96,8 @@ static void install_desktop_file(const gchar* exe) {
   write_if_changed(path, contents, strlen(contents));
 }
 
-// Copies the variant's PNG into the user's hicolor theme under the app ID.
-static void install_theme_icon(const gchar* source) {
-  g_autofree gchar* data = nullptr;
-  gsize length = 0;
-  if (!g_file_get_contents(source, &data, &length, nullptr)) return;
+// Writes |data|, a 512px PNG, into the user's hicolor theme under the app ID.
+static void install_theme_icon(const gchar* data, gsize length) {
   g_autofree gchar* theme =
       g_build_filename(g_get_user_data_dir(), "icons", "hicolor", nullptr);
   g_autofree gchar* file_name = g_strconcat(APPLICATION_ID, ".png", nullptr);
@@ -113,25 +110,62 @@ static void install_theme_icon(const gchar* source) {
   }
 }
 
-static void set_icon(const gchar* name) {
+// Shows |data|, a 512px PNG, as the window icon and installs it for
+// launchers. Returns false if it isn't an image.
+static gboolean set_icon_data(const gchar* data, gsize length) {
+  g_autoptr(GdkPixbufLoader) loader = gdk_pixbuf_loader_new();
+  g_autoptr(GError) error = nullptr;
+  if (!gdk_pixbuf_loader_write(loader, reinterpret_cast<const guchar*>(data),
+                               length, &error) ||
+      !gdk_pixbuf_loader_close(loader, &error)) {
+    g_warning("App icon: could not decode the icon: %s", error->message);
+    return FALSE;
+  }
+  gtk_window_set_icon(window, gdk_pixbuf_loader_get_pixbuf(loader));
+  install_theme_icon(data, length);
   g_autofree gchar* exe = exe_path();
-  if (exe == nullptr) return;
+  if (exe != nullptr) install_desktop_file(exe);
+  return TRUE;
+}
+
+// Shows the pre-made icon |name| from the Flutter assets.
+static gboolean set_icon(const gchar* name) {
+  g_autofree gchar* exe = exe_path();
+  if (exe == nullptr) return FALSE;
   g_autofree gchar* exe_dir = g_path_get_dirname(exe);
   g_autofree gchar* png = g_strconcat(name, ".png", nullptr);
   g_autofree gchar* source =
       g_build_filename(exe_dir, "data", "flutter_assets", "assets", "icon",
                        "app", png, nullptr);
+  g_autofree gchar* data = nullptr;
+  gsize length = 0;
   g_autoptr(GError) error = nullptr;
-  if (!gtk_window_set_icon_from_file(window, source, &error)) {
+  if (!g_file_get_contents(source, &data, &length, &error)) {
     g_warning("App icon: could not load %s: %s", source, error->message);
-    return;
+    return FALSE;
   }
-  install_theme_icon(source);
-  install_desktop_file(exe);
+  return set_icon_data(data, length);
 }
 
 static void method_call_cb(FlMethodChannel* method_channel, FlMethodCall* call,
                            gpointer data) {
+  if (strcmp(fl_method_call_get_name(call), "setIconImage") == 0) {
+    FlValue* args = fl_method_call_get_args(call);
+    FlValue* bytes = args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP
+                         ? fl_value_lookup_string(args, "data")
+                         : nullptr;
+    if (bytes == nullptr ||
+        fl_value_get_type(bytes) != FL_VALUE_TYPE_UINT8_LIST ||
+        !set_icon_data(
+            reinterpret_cast<const gchar*>(fl_value_get_uint8_list(bytes)),
+            fl_value_get_length(bytes))) {
+      fl_method_call_respond_error(call, "bad_args", "Expected PNG data",
+                                   nullptr, nullptr);
+      return;
+    }
+    fl_method_call_respond_success(call, nullptr, nullptr);
+    return;
+  }
   if (strcmp(fl_method_call_get_name(call), "setIcon") != 0) {
     fl_method_call_respond_not_implemented(call, nullptr);
     return;
@@ -146,7 +180,11 @@ static void method_call_cb(FlMethodChannel* method_channel, FlMethodCall* call,
                                  nullptr);
     return;
   }
-  set_icon(name);
+  if (!set_icon(name)) {
+    fl_method_call_respond_error(call, "not_found", "Could not load app icon",
+                                 nullptr, nullptr);
+    return;
+  }
   fl_method_call_respond_success(call, nullptr, nullptr);
 }
 

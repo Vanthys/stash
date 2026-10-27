@@ -1,8 +1,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../icon/render.dart';
+
 /// Switches the icon on the home screen, taskbar or dock to one of the
-/// variants in assets/icon/app/, over `stash/app_icon` (see `MainActivity.kt`,
+/// variants in assets/icon/app/, or to one drawn in any colour, over `stash/app_icon` (see `MainActivity.kt`,
 /// `windows/runner/app_icon.cpp`, `linux/runner/app_icon.cc` and
 /// `macos/Runner/MainFlutterWindow.swift`).
 abstract final class AppIcon {
@@ -19,6 +21,11 @@ abstract final class AppIcon {
         _ => false,
       };
 
+  /// Platforms that can show an icon drawn at runtime, for [setColor].
+  /// Android launchers only show icons built into the app.
+  static bool get supportsColor =>
+      supported && defaultTargetPlatform != TargetPlatform.android;
+
   /// When a change shows, where that isn't right away.
   static String? get delayNote => switch (defaultTargetPlatform) {
     // Swapping launcher entries can close the app, so it waits.
@@ -31,8 +38,36 @@ abstract final class AppIcon {
   /// [name] is an `AccentColor` name; each has a generated icon.
   static Future<void> set(String name) async {
     if (!supported) return;
+    await _invoke('setIcon', name, name);
+  }
+
+  /// Draws the icon in [color] and shows it. The sizes and margins match
+  /// what tool/icons/generate.dart writes for each platform.
+  static Future<void> setColor(Color color) async {
+    if (!supportsColor) return;
+    final Uint8List data;
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.windows:
+        data = icoFromPngs([
+          for (final size in const [16, 24, 32, 48, 64, 128, 256])
+            (size, await renderAppIconPng(color, size, fraction: 0.94)),
+        ]);
+      case TargetPlatform.macOS:
+        // Apple's grid leaves an 824px body on the 1024px canvas.
+        data = await renderAppIconPng(color, 1024, fraction: 0.8);
+      default:
+        data = await renderAppIconPng(color, 512);
+    }
+    // Names the file on Windows, where Explorer caches icons by path.
+    final name = (color.toARGB32() & 0xFFFFFF)
+        .toRadixString(16)
+        .padLeft(6, '0');
+    await _invoke('setIconImage', {'name': name, 'data': data}, name);
+  }
+
+  static Future<void> _invoke(String method, Object args, String name) async {
     try {
-      await _channel.invokeMethod<void>('setIcon', name);
+      await _channel.invokeMethod<void>(method, args);
     } on MissingPluginException {
       // Tests, and runners built before the channel existed.
     } on PlatformException catch (e) {

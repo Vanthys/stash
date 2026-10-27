@@ -1,6 +1,9 @@
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:stash/src/core/icon/render.dart';
 import 'package:stash/src/core/services/theme_settings.dart';
 
 /// Every accent needs an icon from tool/icons/generate.dart and a launcher
@@ -34,5 +37,41 @@ void main() {
       r'android:name="\.(Launcher\w+)"[^>]*android:enabled="true"',
     ).allMatches(manifest).map((m) => m[1]).toList();
     expect(enabled, ['LauncherGreen']);
+  });
+
+  group('closest accent', () {
+    test('picks each accent for its own seed', () {
+      for (final accent in AccentColor.values) {
+        expect(AccentColor.closestTo(accent.seed), accent);
+      }
+    });
+
+    test('picks by hue', () {
+      expect(
+        AccentColor.closestTo(const Color(0xFF3B5BDB)),
+        AccentColor.indigo,
+      );
+      expect(AccentColor.closestTo(const Color(0xFF2E7D32)), AccentColor.green);
+    });
+
+    test('picks neutral for greys', () {
+      expect(
+        AccentColor.closestTo(const Color(0xFF6E7072)),
+        AccentColor.neutral,
+      );
+    });
+  });
+
+  test('ico header lists each PNG', () {
+    final small = Uint8List.fromList([1, 2, 3]);
+    final large = Uint8List.fromList([4, 5]);
+    final ico = ByteData.sublistView(icoFromPngs([(16, small), (256, large)]));
+    expect(ico.getUint16(2, Endian.little), 1);
+    expect(ico.getUint16(4, Endian.little), 2);
+    expect(ico.getUint8(6), 16);
+    expect(ico.getUint8(6 + 16), 0); // 256
+    final offset = ico.getUint32(6 + 16 + 12, Endian.little);
+    expect(ico.lengthInBytes, offset + 2);
+    expect(ico.getUint8(offset), 4);
   });
 }

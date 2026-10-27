@@ -15,11 +15,25 @@ class MainFlutterWindow: NSWindow {
   }
 
   // Switches the Dock icon over `stash/app_icon` (see
-  // lib/src/core/services/app_icon.dart). The bundle's own icon is fixed at
-  // build time, so the Dock shows the default again while the app is closed.
+  // lib/src/core/services/app_icon.dart), to a pre-made one or to PNG data
+  // Dart drew in the system accent. The bundle's own icon is fixed at build
+  // time, so the Dock shows the default again while the app is closed.
   private func registerAppIcon(messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "stash/app_icon", binaryMessenger: messenger)
     channel.setMethodCallHandler { call, result in
+      if call.method == "setIconImage" {
+        // Already drawn on Apple's grid.
+        guard let args = call.arguments as? [String: Any],
+          let data = args["data"] as? FlutterStandardTypedData,
+          let image = NSImage(data: data.data)
+        else {
+          result(FlutterError(code: "bad_args", message: "Expected PNG data", details: nil))
+          return
+        }
+        NSApp.applicationIconImage = image
+        result(nil)
+        return
+      }
       guard call.method == "setIcon" else {
         result(FlutterMethodNotImplemented)
         return

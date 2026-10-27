@@ -1,11 +1,8 @@
 /// Generates the app icon for every platform: `just gen-icons`.
 ///
-/// The icon is three squircle layers stacked on the isometric grid, in one
-/// hue per accent colour. It is built here from code, so there is no source
-/// drawing: change the constants below and re-run. Every shape is a polygon
-/// filled with one colour or a two-stop linear gradient, which keeps it within
-/// what Android vector drawables can show, and lets [_rasterize] draw it
-/// without an SVG renderer.
+/// The design itself is in lib/src/core/icon/design.dart, which the app also
+/// draws from at runtime. This writes it out in one colour per accent, as
+/// vector and raster files: [_rasterize] draws without an SVG renderer.
 library;
 
 import 'dart:io';
@@ -13,309 +10,31 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
-
-// --- Design ----------------------------------------------------------------
+import 'package:stash/src/core/icon/design.dart';
 
 /// One colouring of the icon, named after the accent colour it goes with
 /// (`AccentColor` in lib/src/core/services/theme_settings.dart).
 class _Variant {
-  const _Variant(this.name, this.hue, this.saturation);
+  const _Variant(this.name, this.tint);
   final String name;
-  final double hue, saturation;
+  final IconTint tint;
 }
 
-/// The forest green the icon was designed in, and the default.
-const _forest = _Variant('green', 110, 32);
+/// The default.
+const _forest = _Variant('green', IconTint.forest);
 
 /// Hues follow each accent's seed colour.
 const _variants = [
   _forest,
-  _Variant('neutral', 110, 0),
-  _Variant('teal', 174, 32),
-  _Variant('blue', 207, 32),
-  _Variant('indigo', 231, 32),
-  _Variant('purple', 262, 32),
-  _Variant('pink', 340, 32),
-  _Variant('red', 4, 32),
-  _Variant('orange', 14, 32),
+  _Variant('neutral', IconTint(110, 0)),
+  _Variant('teal', IconTint(174, 32)),
+  _Variant('blue', IconTint(207, 32)),
+  _Variant('indigo', IconTint(231, 32)),
+  _Variant('purple', IconTint(262, 32)),
+  _Variant('pink', IconTint(340, 32)),
+  _Variant('red', IconTint(4, 32)),
+  _Variant('orange', IconTint(14, 32)),
 ];
-
-/// Lightness of each layer, bottom to top. Faces run from +8 to -4 of it, edges sit at -16.
-const _lights = [34.0, 46.0, 58.0];
-
-/// Behind the icon where a platform needs an opaque square: Android's
-/// adaptive background, iOS, and web maskable icons. A dark gradient of the
-/// variant's hue, top to bottom, leaning slightly to the right.
-(int, int) _background(_Variant v) {
-  final s = v.saturation / _forest.saturation;
-  return (_hsl(v.hue, 25 * s, 20), _hsl(v.hue, 27 * s, 10));
-}
-
-const _backgroundAngle = 160.0;
-
-/// Opacity of each layer of the monochrome icon, bottom to top.
-const _monochromeOpacity = [0.45, 0.72, 1.0];
-
-/// Space between the layers of the monochrome icon, in the same units as the
-/// stack (154 wide). Smaller icons get wider gaps, so they stay open at 16px.
-double _gapFor(int size) => size <= 20 ? 14 : (size <= 32 ? 10 : 6);
-
-/// Layer thickness. Smaller icons get thinner layers and so wider gaps,
-/// which keeps the layers apart at 16px.
-const _depth = 12.0;
-double _depthFor(int size) => size <= 20 ? 3 : (size <= 32 ? 6 : _depth);
-
-// --- Geometry ----------------------------------------------------------------
-
-class _Point {
-  const _Point(this.x, this.y);
-  final double x, y;
-}
-
-sealed class _Paint {}
-
-class _Solid extends _Paint {
-  _Solid(this.color);
-  final int color;
-}
-
-class _Gradient extends _Paint {
-  _Gradient(this.start, this.end, this.from, this.to);
-  final _Point start, end;
-  final int from, to;
-}
-
-/// A fill in the one colour the platform picks, for the monochrome icon.
-class _Ink extends _Paint {
-  _Ink(this.opacity);
-  final double opacity;
-}
-
-/// A polygon and how to fill it.
-class _Shape {
-  _Shape(this.points, this.paint);
-  final List<_Point> points;
-  final _Paint paint;
-
-  _Shape map(_Point Function(_Point) f) =>
-      _Shape(points.map(f).toList(), switch (paint) {
-        _Gradient(:final start, :final end, :final from, :final to) =>
-          _Gradient(f(start), f(end), from, to),
-        final other => other,
-      });
-}
-
-/// A squircle (|x|^5 + |y|^5 = 1) from -1 to 1.
-final _unit = List.generate(96, (i) {
-  final a = i / 96 * 2 * pi;
-  double axis(double v) => v.sign * pow(v.abs(), 2 / 5).toDouble();
-  return _Point(axis(cos(a)), axis(sin(a)));
-});
-
-/// Lays a unit point flat on the isometric grid, centred on (0, cy).
-_Point _flat(_Point p, double cy) =>
-    _Point((p.x - p.y) * 44, cy + (p.x + p.y) * 25.5);
-
-/// The outline around [points], clockwise on screen.
-List<_Point> _hull(List<_Point> points) {
-  final sorted = [...points]
-    ..sort((a, b) => a.x != b.x ? a.x.compareTo(b.x) : a.y.compareTo(b.y));
-  double cross(_Point o, _Point a, _Point b) =>
-      (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-  List<_Point> half(Iterable<_Point> list) {
-    final out = <_Point>[];
-    for (final q in list) {
-      while (out.length >= 2 && cross(out[out.length - 2], out.last, q) <= 0) {
-        out.removeLast();
-      }
-      out.add(q);
-    }
-    return out..removeLast();
-  }
-
-  return [...half(sorted), ...half(sorted.reversed)];
-}
-
-/// Each layer's face centre, bottom to top, with the stack centred on the
-/// origin and as tall as it is wide.
-List<double> _layerCentres(double depth) {
-  final face = _unit.map((p) => _flat(p, 0)).toList();
-  final width = face.map((p) => p.x).reduce(max) * 2;
-  final top = face.map((p) => p.y).reduce(min);
-  final step = (width + 2 * top - depth) / 2;
-  final first = -width / 2 - top;
-  return [for (var i = 0; i < 3; i++) first + (2 - i) * step];
-}
-
-/// The icon. Each layer is its edge (the hull of its face and the face moved
-/// down by [depth]), then its face.
-List<_Shape> _icon({required double depth, _Variant variant = _forest}) {
-  final reach = _unit.map((p) => _flat(p, 0).x).reduce(max);
-  final shapes = <_Shape>[];
-  for (final (i, cy) in _layerCentres(depth).indexed) {
-    final top = _unit.map((p) => _flat(p, cy)).toList();
-    final edge = _hull([...top, for (final p in top) _Point(p.x, p.y + depth)]);
-    final light = _lights[i];
-    shapes.add(
-      _Shape(edge, _Solid(_hsl(variant.hue, variant.saturation, light - 16))),
-    );
-    shapes.add(
-      _Shape(
-        top,
-        _Gradient(
-          _Point(-reach, cy - reach * 25.5 / 44),
-          _Point(reach, cy + reach * 25.5 / 44),
-          _hsl(variant.hue, variant.saturation, light + 8),
-          _hsl(variant.hue, variant.saturation, light - 4),
-        ),
-      ),
-    );
-  }
-  return shapes;
-}
-
-/// The icon as a filled silhouette, for monochrome use: the platform picks
-/// the one colour. Each layer is its outline, cut back by [gap] where the
-/// layer above covers it, and the lower layers fade so the stack still reads
-/// as one at 16px.
-List<_Shape> _silhouette({required double depth, required double gap}) {
-  final edges = [
-    for (final cy in _layerCentres(depth))
-      _hull([
-        for (final p in _unit) ...[_flat(p, cy), _flat(p, cy + depth)],
-      ]),
-  ];
-  return [
-    for (var i = 0; i < 3; i++)
-      if (i == 2 ? edges[i] : _subtract(edges[i], _grow(edges[i + 1], gap))
-          case final visible?)
-        _Shape(visible, _Ink(_monochromeOpacity[i])),
-  ];
-}
-
-/// [points] in clockwise order on screen.
-List<_Point> _clockwise(List<_Point> points) {
-  var area = 0.0;
-  for (var i = 0; i < points.length; i++) {
-    final (a, b) = (points[i], points[(i + 1) % points.length]);
-    area += a.x * b.y - b.x * a.y;
-  }
-  return area >= 0 ? points : points.reversed.toList();
-}
-
-/// Whether [p] lies inside the convex, clockwise [polygon].
-bool _inside(List<_Point> polygon, _Point p) {
-  for (var i = 0; i < polygon.length; i++) {
-    final (a, b) = (polygon[i], polygon[(i + 1) % polygon.length]);
-    if ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) < 0) return false;
-  }
-  return true;
-}
-
-/// Where the segment from [p] to [q] crosses [polygon]'s boundary, and the
-/// index of the edge it crosses.
-(_Point, int) _crossing(List<_Point> polygon, _Point p, _Point q) {
-  final (rx, ry) = (q.x - p.x, q.y - p.y);
-  for (var j = 0; j < polygon.length; j++) {
-    final (a, b) = (polygon[j], polygon[(j + 1) % polygon.length]);
-    final (sx, sy) = (b.x - a.x, b.y - a.y);
-    final d = rx * sy - ry * sx;
-    if (d == 0) continue;
-    final t = ((a.x - p.x) * sy - (a.y - p.y) * sx) / d;
-    final u = ((a.x - p.x) * ry - (a.y - p.y) * rx) / d;
-    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
-      return (_Point(p.x + t * rx, p.y + t * ry), j);
-    }
-  }
-  throw StateError('segment does not cross the polygon');
-}
-
-/// The part of convex [a] outside convex [b], or null if [b] covers it all.
-/// The boundaries may cross only twice, as they do for the offset copies of
-/// one shape subtracted here.
-List<_Point>? _subtract(List<_Point> a, List<_Point> b) {
-  a = _clockwise(a);
-  b = _clockwise(b);
-  final start = a.indexWhere((p) => !_inside(b, p));
-  if (start < 0) return null;
-  final out = <_Point>[];
-  var entry = 0;
-  for (var k = 0; k < a.length; k++) {
-    final p = a[(start + k) % a.length], q = a[(start + k + 1) % a.length];
-    final pIn = _inside(b, p);
-    if (!pIn) out.add(p);
-    if (pIn == _inside(b, q)) continue;
-    final (x, edge) = _crossing(b, p, q);
-    if (!pIn) {
-      entry = edge;
-      out.add(x);
-    } else {
-      // Back along [b], against its direction, from where [a] went in.
-      for (var i = entry; i != edge; i = (i - 1 + b.length) % b.length) {
-        out.add(b[i]);
-      }
-      out.add(x);
-    }
-  }
-  return out;
-}
-
-/// Convex [polygon] grown by [r] all round.
-List<_Point> _grow(List<_Point> polygon, double r) => _hull([
-  for (final p in polygon)
-    for (var k = 0; k < 16; k++)
-      _Point(p.x + r * cos(k * pi / 8), p.y + r * sin(k * pi / 8)),
-]);
-
-/// [shapes] scaled so their widest extent covers [fraction] of a [size] square, centred in it.
-List<_Shape> _fit(List<_Shape> shapes, double size, double fraction) {
-  final points = shapes.expand((s) => s.points);
-  final (minX, maxX) = (
-    points.map((p) => p.x).reduce(min),
-    points.map((p) => p.x).reduce(max),
-  );
-  final (minY, maxY) = (
-    points.map((p) => p.y).reduce(min),
-    points.map((p) => p.y).reduce(max),
-  );
-  final scale = size * fraction / max(maxX - minX, maxY - minY);
-  final (cx, cy) = ((minX + maxX) / 2, (minY + maxY) / 2);
-  return [
-    for (final s in shapes)
-      s.map(
-        (p) => _Point(
-          size / 2 + (p.x - cx) * scale,
-          size / 2 + (p.y - cy) * scale,
-        ),
-      ),
-  ];
-}
-
-/// Like [_fit], but so every point lies within [radius] of the centre: for
-/// masks that may be circles, such as Android's adaptive icon.
-List<_Shape> _fitCircle(List<_Shape> shapes, double size, double radius) {
-  final points = shapes.expand((s) => s.points);
-  final reach = points.map((p) => sqrt(p.x * p.x + p.y * p.y)).reduce(max);
-  final scale = radius / reach;
-  return [
-    for (final s in shapes)
-      s.map((p) => _Point(size / 2 + p.x * scale, size / 2 + p.y * scale)),
-  ];
-}
-
-// --- Colour ----------------------------------------------------------------
-
-int _hsl(double h, double s, double l) {
-  s /= 100;
-  l /= 100;
-  int channel(int n) {
-    final k = (n + h / 30) % 12;
-    final c = l - s * min(l, 1 - l) * max(-1.0, min(min(k - 3, 9 - k), 1.0));
-    return (c * 255).round().clamp(0, 255);
-  }
-
-  return channel(0) << 16 | channel(8) << 8 | channel(4);
-}
 
 String _hex(int rgb) =>
     '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
@@ -326,24 +45,24 @@ String _num(double v) => (v * 100).round() / 100 == v.roundToDouble()
     ? '${v.round()}'
     : '${(v * 100).round() / 100}';
 
-String _pathData(_Shape shape) =>
+String _pathData(IconShape shape) =>
     '${shape.points.indexed.map((e) => '${e.$1 == 0 ? 'M' : 'L'}${_num(e.$2.x)},${_num(e.$2.y)}').join(' ')}'
     ' Z';
 
-String _svg(List<_Shape> shapes) {
+String _svg(List<IconShape> shapes) {
   final defs = <String>[];
   final paths = <String>[];
   for (final shape in shapes) {
     final d = _pathData(shape);
     switch (shape.paint) {
-      case _Solid(:final color):
+      case Solid(:final color):
         paths.add('  <path d="$d" fill="${_hex(color)}"/>');
-      case _Ink(:final opacity):
+      case Ink(:final opacity):
         paths.add(
           '  <path d="$d" fill="currentColor" fill-rule="evenodd"'
           '${opacity < 1 ? ' fill-opacity="${_num(opacity)}"' : ''}/>',
         );
-      case _Gradient(:final start, :final end, :final from, :final to):
+      case Gradient(:final start, :final end, :final from, :final to):
         final id = 'g${defs.length}';
         defs.add(
           '    <linearGradient id="$id" gradientUnits="userSpaceOnUse" '
@@ -363,21 +82,21 @@ String _svg(List<_Shape> shapes) {
   ].join('\n');
 }
 
-String _vectorDrawable(List<_Shape> shapes) {
+String _vectorDrawable(List<IconShape> shapes) {
   final paths = <String>[];
   for (final shape in shapes) {
     final d = _pathData(shape);
     switch (shape.paint) {
-      case _Solid(:final color):
+      case Solid(:final color):
         paths.add(
           '    <path android:pathData="$d" android:fillColor="${_hex(color)}" />',
         );
-      case _Ink(:final opacity):
+      case Ink(:final opacity):
         paths.add(
           '    <path android:pathData="$d" android:fillColor="#FFFFFF" android:fillType="evenOdd"'
           '${opacity < 1 ? ' android:fillAlpha="${_num(opacity)}"' : ''} />',
         );
-      case _Gradient(:final start, :final end, :final from, :final to):
+      case Gradient(:final start, :final end, :final from, :final to):
         paths.add('''
     <path android:pathData="$d">
         <aapt:attr name="android:fillColor">
@@ -407,10 +126,10 @@ ${paths.join('\n')}
 
 // --- Raster output -------------------------------------------------------------
 
-/// Draws [shapes] onto a transparent [size] square, with [_Ink] in [ink].
+/// Draws [shapes] onto a transparent [size] square, with [Ink] in [ink].
 /// Coverage is exact across each pixel and sampled at 4 heights within it.
 /// Polygons fill by the even-odd rule, so they need not be convex.
-img.Image _rasterize(List<_Shape> shapes, int size, {int ink = 0xFFFFFF}) {
+img.Image _rasterize(List<IconShape> shapes, int size, {int ink = 0xFFFFFF}) {
   const rows = 4;
   // Straight (not premultiplied) RGBA, 0 to 1.
   final px = Float64List(size * size * 4);
@@ -447,9 +166,9 @@ img.Image _rasterize(List<_Shape> shapes, int size, {int ink = 0xFFFFFF}) {
         final cover = coverage[x];
         if (cover <= 0) continue;
         final (color, opacity) = switch (shape.paint) {
-          _Solid(:final color) => (color, 1.0),
-          _Gradient g => (_gradientAt(g, x + 0.5, y + 0.5), 1.0),
-          _Ink(:final opacity) => (ink, opacity),
+          Solid(:final color) => (color, 1.0),
+          Gradient g => (_gradientAt(g, x + 0.5, y + 0.5), 1.0),
+          Ink(:final opacity) => (ink, opacity),
         };
         final a = min(1.0, cover) * opacity;
         final i = (y * size + x) * 4;
@@ -481,7 +200,7 @@ img.Image _rasterize(List<_Shape> shapes, int size, {int ink = 0xFFFFFF}) {
   return image;
 }
 
-int _gradientAt(_Gradient g, double x, double y) {
+int _gradientAt(Gradient g, double x, double y) {
   final (dx, dy) = (g.end.x - g.start.x, g.end.y - g.start.y);
   final t =
       (((x - g.start.x) * dx + (y - g.start.y) * dy) / (dx * dx + dy * dy))
@@ -495,37 +214,18 @@ int _gradientAt(_Gradient g, double x, double y) {
 img.Image _png(
   int size,
   double fraction, {
-  bool backdrop = false,
+  bool withBackdrop = false,
   _Variant variant = _forest,
 }) {
-  final icon = _fit(
-    _icon(depth: _depthFor(size), variant: variant),
+  final shapes = fit(
+    icon(depth: depthFor(size), tint: variant.tint),
     size.toDouble(),
     fraction,
   );
   return _rasterize([
-    if (backdrop) _backdrop(size.toDouble(), variant),
-    ...icon,
+    if (withBackdrop) backdrop(size.toDouble(), variant.tint),
+    ...shapes,
   ], size);
-}
-
-/// The background gradient filling a [size] square, its line running at
-/// [_backgroundAngle] (clockwise from up) and reaching the corners, as in CSS.
-_Shape _backdrop(double size, [_Variant variant = _forest]) {
-  final (from, to) = _background(variant);
-  final a = _backgroundAngle * pi / 180;
-  final (dx, dy) = (sin(a), -cos(a));
-  final half = size * (dx.abs() + dy.abs()) / 2;
-  final c = size / 2;
-  return _Shape(
-    [const _Point(0, 0), _Point(size, 0), _Point(size, size), _Point(0, size)],
-    _Gradient(
-      _Point(c - dx * half, c - dy * half),
-      _Point(c + dx * half, c + dy * half),
-      from,
-      to,
-    ),
-  );
 }
 
 // --- Platforms -------------------------------------------------------------
@@ -541,10 +241,10 @@ void _write(String relative, Object content) {
   stdout.writeln('  $relative');
 }
 
-/// [_silhouette] drawn in [ink] at [size] pixels, for tray icons.
+/// [silhouette] drawn in [ink] at [size] pixels, for tray icons.
 img.Image _monochromePng(int size, int ink) => _rasterize(
-  _fit(
-    _silhouette(depth: _depthFor(size), gap: _gapFor(size)),
+  fit(
+    silhouette(depth: depthFor(size), gap: gapFor(size)),
     size.toDouble(),
     0.94,
   ),
@@ -555,6 +255,13 @@ img.Image _monochromePng(int size, int ink) => _rasterize(
 /// The default variant keeps the plain file names, which the build files use.
 String _suffix(_Variant v) => v == _forest ? '' : '_${v.name}';
 
+/// How far the adaptive icon's foreground reaches from the centre of its
+/// 108dp canvas, inside the 66dp safe circle launchers may mask it to.
+const _foregroundRadius = 32.0;
+
+/// The themed icon's glyph.
+const _monochromeRadius = 30.0;
+
 const _generated =
     'Generated by app/tool/icons/generate.dart. Do not edit; run `just gen-icons`.';
 
@@ -562,10 +269,10 @@ void main() {
   stdout.writeln('Writing icons:');
 
   // Reference drawings, for docs and anywhere else an SVG fits.
-  _write('assets/icon/stash.svg', _svg(_fit(_icon(depth: _depth), 256, 0.9)));
+  _write('assets/icon/stash.svg', _svg(fit(icon(depth: depth), 256, 0.9)));
   _write(
     'assets/icon/stash-monochrome.svg',
-    _svg(_fit(_silhouette(depth: _depth, gap: _gapFor(256)), 256, 0.86)),
+    _svg(fit(silhouette(depth: depth, gap: gapFor(256)), 256, 0.86)),
   );
 
   // Every variant as a Flutter asset: the icon picker in settings shows
@@ -596,25 +303,30 @@ void main() {
   }
 
   // Android: an adaptive icon per variant, each used by one launcher alias in
-  // AndroidManifest.xml. The foreground sits in the 66dp safe zone of its
-  // 108dp canvas, since launchers may mask it to a circle. The monochrome
-  // layer is shared; the system tints it with the theme colour.
+  // AndroidManifest.xml. The monochrome layer is shared; the system tints it
+  // with the theme colour.
   const res = 'android/app/src/main/res';
   _write(
     '$res/drawable/ic_launcher_monochrome.xml',
     _vectorDrawable(
-      _fitCircle(_silhouette(depth: _depth, gap: _gapFor(108)), 108, 30),
+      fitCircle(
+        silhouette(depth: depth, gap: gapFor(108)),
+        108,
+        _monochromeRadius,
+      ),
     ),
   );
   for (final v in _variants) {
     final s = _suffix(v);
     _write(
       '$res/drawable/ic_launcher_foreground$s.xml',
-      _vectorDrawable(_fitCircle(_icon(depth: _depth, variant: v), 108, 32)),
+      _vectorDrawable(
+        fitCircle(icon(depth: depth, tint: v.tint), 108, _foregroundRadius),
+      ),
     );
     _write(
       '$res/drawable/ic_launcher_background$s.xml',
-      _vectorDrawable([_backdrop(108, v)]),
+      _vectorDrawable([backdrop(108, v.tint)]),
     );
     _write('$res/mipmap-anydpi-v26/ic_launcher$s.xml', '''
 <?xml version="1.0" encoding="utf-8"?>
@@ -639,6 +351,8 @@ void main() {
       );
     }
   }
+
+  _writeLauncherAliases();
 
   // Windows: one .ico per variant with every size Explorer and the taskbar
   // ask for. The default is also the .exe's own icon; the rest are embedded
@@ -707,7 +421,7 @@ ${[for (final v in others) '${id(v)} ICON "resources/app_icon${_suffix(v)}.ico"'
   ]) {
     _write(
       'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-$name.png',
-      img.encodePng(_png(size, 0.66, backdrop: true)),
+      img.encodePng(_png(size, 0.66, withBackdrop: true)),
     );
   }
 
@@ -718,7 +432,40 @@ ${[for (final v in others) '${id(v)} ICON "resources/app_icon${_suffix(v)}.ico"'
     _write('web/icons/Icon-$size.png', img.encodePng(_png(size, 0.9)));
     _write(
       'web/icons/Icon-maskable-$size.png',
-      img.encodePng(_png(size, 0.62, backdrop: true)),
+      img.encodePng(_png(size, 0.62, withBackdrop: true)),
     );
   }
+}
+
+/// Rewrites the launcher aliases between the markers in AndroidManifest.xml:
+/// one per variant, of which MainActivity.kt keeps exactly one enabled.
+void _writeLauncherAliases() {
+  const path = 'android/app/src/main/AndroidManifest.xml';
+  const begin = '<!-- BEGIN launcher aliases. $_generated -->';
+  const end = '<!-- END launcher aliases -->';
+  final manifest = File('$_app/$path').readAsStringSync();
+  final from = manifest.indexOf(begin), to = manifest.indexOf(end);
+  if (from < 0 || to < from) {
+    throw StateError('$path: launcher alias markers not found');
+  }
+  String capitalized(String name) => name[0].toUpperCase() + name.substring(1);
+  final aliases = [
+    for (final v in _variants)
+      '        <activity-alias\n'
+          '            android:name=".Launcher${capitalized(v.name)}"\n'
+          '            android:targetActivity=".MainActivity"\n'
+          '            android:icon="@mipmap/ic_launcher${_suffix(v)}"\n'
+          '            android:enabled="${v == _forest}"\n'
+          '            android:exported="true">\n'
+          '            <intent-filter>\n'
+          '                <action android:name="android.intent.action.MAIN"/>\n'
+          '                <category android:name="android.intent.category.LAUNCHER"/>\n'
+          '            </intent-filter>\n'
+          '        </activity-alias>',
+  ].join('\n');
+  _write(
+    path,
+    '${manifest.substring(0, from)}$begin\n$aliases\n        '
+    '${manifest.substring(to)}',
+  );
 }

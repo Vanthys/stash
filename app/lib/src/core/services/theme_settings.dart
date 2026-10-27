@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../icon/design.dart' show IconTint;
 import 'app_icon.dart';
+import 'system_colors.dart';
 
 /// Curated seeds that give good contrast in both light and dark. Each has an
 /// app icon of the same name, made by app/tool/icons/generate.dart.
@@ -29,9 +31,31 @@ enum AccentColor {
 
   /// Matches the generated icon's name.
   String get iconAsset => 'assets/icon/app/$name.png';
+
+  /// The accent whose icon looks most like [color]: the nearest hue, or
+  /// neutral for greys.
+  static AccentColor closestTo(Color color) {
+    final tint = IconTint.of(color.toARGB32());
+    if (tint.saturation < 8) return neutral;
+    double distance(AccentColor a) {
+      final d = (IconTint.of(a.seed.toARGB32()).hue - tint.hue).abs() % 360;
+      return d > 180 ? 360 - d : d;
+    }
+
+    return values
+        .where((a) => a != neutral)
+        .reduce((a, b) => distance(a) <= distance(b) ? a : b);
+  }
 }
 
 class ThemeSettings extends ChangeNotifier {
+  ThemeSettings([SystemColors? system]) : system = system ?? SystemColors() {
+    this.system.addListener(_onSystemColors);
+  }
+
+  /// The platform's palette, used while [useSystemColors] is on.
+  final SystemColors system;
+
   static const _themeModeKey = 'stash.app_theme_mode';
   static const _amoledKey = 'stash.amoled';
   static const _accentKey = 'stash.accent_color';
@@ -57,10 +81,24 @@ class ThemeSettings extends ChangeNotifier {
 
   ThemeMode get effectiveThemeMode => amoled ? ThemeMode.dark : themeMode;
 
-  /// The icon to show. System colors have no icon of their own, so they get
-  /// the neutral one.
+  /// Whether the theme comes from [system] rather than [accent].
+  bool get systemColorsActive => useSystemColors && system.accent != null;
+
+  /// The pre-made icon to show. System colors have none of their own, so
+  /// they get the closest one.
   AccentColor get effectiveIcon =>
-      icon ?? (useSystemColors ? AccentColor.neutral : accent);
+      icon ??
+      (systemColorsActive ? AccentColor.closestTo(system.accent!) : accent);
+
+  /// The colour to draw the icon in instead of [effectiveIcon], where the
+  /// platform can show any icon: the system accent, while it sets the theme.
+  Color? get iconColor =>
+      icon == null && systemColorsActive && AppIcon.supportsColor
+      ? system.accent
+      : null;
+
+  /// What [_applyIcon] last sent, to skip repeats.
+  Object? _appliedIcon;
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -90,7 +128,8 @@ class ThemeSettings extends ChangeNotifier {
     }
     icon = AccentColor.values.asNameMap()[prefs.getString(_iconKey)];
     notifyListeners();
-    await AppIcon.set(effectiveIcon.name);
+    await system.load();
+    await _applyIcon();
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
@@ -146,9 +185,29 @@ class ThemeSettings extends ChangeNotifier {
 
   /// Applies [change], and switches the app icon if that changed it.
   Future<void> _changeIcon(void Function() change) async {
-    final before = effectiveIcon;
     change();
     notifyListeners();
-    if (effectiveIcon != before) await AppIcon.set(effectiveIcon.name);
+    await _applyIcon();
+  }
+
+  void _onSystemColors() {
+    notifyListeners();
+    _applyIcon();
+  }
+
+  Future<void> _applyIcon() async {
+    final color = iconColor;
+    final wanted = color ?? effectiveIcon;
+    if (wanted == _appliedIcon) return;
+    _appliedIcon = wanted;
+    await (color != null
+        ? AppIcon.setColor(color)
+        : AppIcon.set(effectiveIcon.name));
+  }
+
+  @override
+  void dispose() {
+    system.removeListener(_onSystemColors);
+    super.dispose();
   }
 }
