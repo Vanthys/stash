@@ -27,6 +27,16 @@
               />
             <!-- The launcher entries are the aliases below. -->
 
+            <!-- For `flutter run`, which starts the first activity with MAIN and LAUNCHER
+                 by name. Without this it picks the default alias, which is disabled
+                 while another icon is chosen. The data keeps launchers from listing it:
+                 their query has none, so it never matches. -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+                <data android:scheme="stash-launch"/>
+            </intent-filter>
+
             <!-- Share target. singleTask above keeps shares in the running instance.
                  Share sheets show the application icon whichever activity takes the
                  share, so these stay here rather than on the aliases. -->

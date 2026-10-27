@@ -39,6 +39,16 @@ void main() {
     expect(enabled, ['LauncherGreen']);
   });
 
+  test('flutter run can start MainActivity whichever icon is chosen', () {
+    final activity = RegExp(
+      r'<activity\s[^>]*android:name="\.MainActivity".*?</activity>',
+      dotAll: true,
+    ).firstMatch(manifest)![0]!;
+    // `flutter run` launches this rather than an alias that may be disabled.
+    expect(activity, contains('android.intent.category.LAUNCHER'));
+    expect(activity, contains('<data android:scheme="stash-launch"/>'));
+  });
+
   group('closest accent', () {
     test('picks each accent for its own seed', () {
       for (final accent in AccentColor.values) {
