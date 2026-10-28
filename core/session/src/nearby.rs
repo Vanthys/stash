@@ -586,8 +586,10 @@ impl Link {
 
     /// The inviting side: waits for its own user and the joining side's
     /// `Confirm`, in either order. `waiting` runs when its user confirmed first.
+    /// Waits a step longer than the joining side, whose clock starts later:
+    /// its own timeout should end a pairing its user never confirmed.
     async fn both_confirm(&mut self, answer: oneshot::Receiver<bool>, waiting: impl Fn()) -> Result<(), Stop> {
-        let deadline = tokio::time::Instant::now() + CONFIRM_TIMEOUT;
+        let deadline = tokio::time::Instant::now() + CONFIRM_TIMEOUT + STEP_TIMEOUT;
         let mut answer = Some(answer);
         let mut here = false;
         let mut there = false;
