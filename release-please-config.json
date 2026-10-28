@@ -19,7 +19,7 @@
       "exclude-paths": ["server"],
       "extra-files": [
         { "type": "toml", "path": "Cargo.toml", "jsonpath": "$.workspace.package.version" },
-        "app/pubspec.yaml"
+        { "type": "generic", "path": "app/pubspec.yaml" }
       ]
     },
     "server": {
