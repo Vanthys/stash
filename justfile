@@ -107,6 +107,11 @@ clean:
 run device="" mode="debug": _ensure-codegen
     cd app && flutter run {{ if device == "" { "" } else { "-d " + device } }} --{{mode}}
 
+# Release build numbered by commit count: `just build-app apk`, `just build-app windows`.
+# Needs the full history; in CI, check out with fetch-depth: 0.
+build-app target: _ensure-codegen
+    cd app && flutter build {{target}} --release --build-number $(git rev-list --count HEAD)
+
 # Run the standalone relay server
 run-server:
     cargo run -p stash-server
