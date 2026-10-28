@@ -1,6 +1,6 @@
 use super::id_string;
 use flutter_rust_bridge::frb;
-use stash_session::{Attachment, DeviceId, ItemSnapshot, SessionEvent, SyncSummary};
+use stash_session::{Attachment, DeviceId, ItemSnapshot, LanStatus, SessionEvent, SyncSummary};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemView {
@@ -140,13 +140,23 @@ pub struct ItemGroup {
 pub struct DeviceView {
     pub device_id: String,
     pub is_self: bool,
+    /// Reachable on the same network right now.
+    pub nearby: bool,
+    /// Last reached or heard from on the network, in Unix ms. Since app start.
+    pub last_seen_ms: Option<i64>,
 }
 
 impl DeviceView {
     pub(super) fn new(device_id: DeviceId, me: DeviceId) -> Self {
+        Self::with_lan(device_id, me, LanStatus::default())
+    }
+
+    pub(super) fn with_lan(device_id: DeviceId, me: DeviceId, lan: LanStatus) -> Self {
         Self {
             device_id: id_string(&device_id),
             is_self: device_id == me,
+            nearby: lan.nearby,
+            last_seen_ms: lan.last_seen_ms.map(|ms| ms as i64),
         }
     }
 }
@@ -212,6 +222,8 @@ pub enum StashEvent {
     },
     /// Another member removed this device. Sent once; see `StashHandle::is_removed`.
     RemovedFromGroup,
+    /// A member became reachable on the network, or stopped being. Reload the devices.
+    NearbyChanged,
 }
 
 impl StashEvent {
@@ -247,6 +259,7 @@ impl StashEvent {
             },
             SessionEvent::SyncError(message) => Self::SyncError { message },
             SessionEvent::RemovedFromGroup => Self::RemovedFromGroup,
+            SessionEvent::NearbyChanged => Self::NearbyChanged,
         }
     }
 }

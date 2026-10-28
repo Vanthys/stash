@@ -162,8 +162,16 @@ Stash v2 minimizes connection latency by checking local interfaces before fallin
 
 ```
 
-1. **Local Sync (Zero Internet / Ultra-low Latency):** Devices broadcast presence via mDNS. Mutual TLS (mTLS) with pinned device certificates synchronizes the item log and blobs directly across the LAN.
+1. **Local Sync (Zero Internet / Ultra-low Latency):** Devices advertise `_stash._tcp` over mDNS and sync over plain TCP connections (`core/engine/src/direct.rs`).
 2. **Mailbox Queue (Asynchronous Remote Sync):** If devices are separated by NAT or offline at different times, messages and small encrypted blobs drop into the ephemeral mailbox.
+
+Routing is per recipient: each envelope goes to a member over the LAN when it's nearby and signs for it, and through the relay otherwise (`Session::deliver`). With no relay, a stash syncs whenever its devices share a network.
+
+* **Presence:** the advert's TXT record carries only `HMAC(lan_key, "presence:" ‖ device_id ‖ epoch ‖ hour)`, with `lan_key = HKDF(epoch_secret, "stash-lan")`. Members match it against every member's token for this hour and the ones either side, to allow for clock skew; anyone else sees bytes that change every hour and every epoch. The instance name is random per run.
+* **No TLS:** frames are the same sealed, signed envelopes the relay carries, so the connection adds no confidentiality or authenticity of its own. Unknown senders are rejected when the envelope is opened.
+* **Delivery ack:** anyone can replay an advert with their own address. So a connection is one exchange: the sender writes its frames and closes its side, and the receiver applies them and, only if every one applied, answers with an Ed25519 signature over all of them. A frame it can't open yet, for example from an epoch it hasn't caught up to, gets no ack, so the envelope also waits in the relay mailbox. The sender counts the delivery only if the intended member signed it, and otherwise uses the relay and passes over the peer for 30 seconds. The ack is signed, not keyed to the epoch, so it also works between devices on different epochs, which is when rotations and catch-up messages travel.
+* **Catch-up:** when a member appears on the network, each side resends its unsent membership messages, every item, removal and group name, and its unsynced items. The full set goes over the LAN only, never to the relay: anything the member missed is already in its mailbox. A member whose delivery failed is caught up again once its cooldown runs out, or when it's found again.
+* **Blobs:** a device opening an attachment it doesn't have asks nearby members first (`BlobRequest`, answered in 1 MiB chunks), then the relay. The blob store is content-addressed, so wrong bytes never land under the requested id.
 
 ---
 

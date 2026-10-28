@@ -2,8 +2,8 @@ use stash_schema::{Attachment, BlobId, GroupId, ItemId, ItemOp, LogEntry};
 use stash_search::{GroupBy, GroupKey, Query, SortOrder};
 use tokio::sync::MutexGuard;
 
-use super::{ItemSnapshot, Session, SessionError, SessionEvent, SyncClaim, TransferDirection, now_ms};
-use stash_engine::sync;
+use super::{ItemSnapshot, Outbound, Session, SessionError, SessionEvent, SyncClaim, TransferDirection, now_ms};
+
 use stash_engine::{EditError, Engine};
 
 /// The AEAD tag makes each ciphertext this much larger than its plaintext.
@@ -226,7 +226,7 @@ impl Session {
             }
             (item_ids, sealed_names)
         };
-        if let Err(e) = sync::push_sealed(&self.relay(), sealed_names).await {
+        if let Err(e) = self.deliver(Outbound::Mailbox(sealed_names)).await {
             log::warn!("failed to resend group names: {e}");
         }
         let count = item_ids.len();
@@ -240,6 +240,10 @@ impl Session {
     /// uploaded yet, one at a time. Progress is summed over the item. Returns
     /// whether all of them made it. Failures are logged, not propagated.
     async fn upload_blobs(&self, item_id: ItemId, attachments: &[Attachment]) -> bool {
+        // Without a relay, peers fetch blobs over the LAN when they need them.
+        if !self.has_relay() {
+            return true;
+        }
         let pending: Vec<&Attachment> = {
             let uploaded = self.uploaded.lock().unwrap();
             attachments.iter().filter(|a| !uploaded.contains(&a.blob_id)).collect()

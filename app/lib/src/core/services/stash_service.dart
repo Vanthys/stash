@@ -255,6 +255,11 @@ class StashService extends ChangeNotifier {
       } catch (e) {
         debugPrint('_detach: syncStop failed: $e');
       }
+      try {
+        await handle.lanStop().timeout(const Duration(seconds: 2));
+      } catch (e) {
+        debugPrint('_detach: lanStop failed: $e');
+      }
       handle.dispose();
     }
     ownDeviceId = null;
@@ -307,6 +312,8 @@ class StashService extends ChangeNotifier {
         sync.onError(message);
       case StashEvent_SyncCompleted(:final path, :final summary):
         sync.onCompleted(path, summary);
+      case StashEvent_NearbyChanged():
+        unawaited(devices.refresh());
       case StashEvent_RemovedFromGroup():
         AppLog.instance.warning('this device was removed from the stash');
         removedFromGroup = true;

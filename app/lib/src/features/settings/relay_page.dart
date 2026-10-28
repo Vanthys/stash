@@ -138,7 +138,11 @@ class _RelayPageState extends State<RelayPage> {
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   const SizedBox(height: 8),
-                  const Text('Items stay on this device and nothing syncs.'),
+                  const Text(
+                    'Devices sync only when they share a network, if network '
+                    'sync is on. A relay lets them sync from anywhere.',
+                    textAlign: TextAlign.center,
+                  ),
                   const SizedBox(height: 16),
                   FilledButton.icon(
                     onPressed: _edit,

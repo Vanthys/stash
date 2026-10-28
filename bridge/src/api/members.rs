@@ -8,7 +8,7 @@ impl StashHandle {
             .members()
             .await
             .into_iter()
-            .map(|id| DeviceView::new(id, me))
+            .map(|id| DeviceView::with_lan(id, me, self.session.lan_status(&id)))
             .collect())
     }
 

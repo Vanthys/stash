@@ -1,0 +1,180 @@
+//! Exchanges with a LAN peer over one `DirectConnection` each (technical.md
+//! section 6). The sender writes its frames and closes its side; the receiver
+//! applies them and signs an ack if all of them applied, or answers a blob
+//! request.
+//!
+//! Frames are the same sealed envelopes the relay carries, so they need no
+//! transport security. The ack is what tells the sender they reached the
+//! device it meant, and not whoever answered at its advertised address.
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use stash_crypto::verify_signature;
+use stash_schema::version::{self, Received};
+use stash_schema::{BlobId, ControlEnvelope, DeviceId, DirectFrame, WireEnvelope, direct_ack_signing_bytes};
+use stash_transport::{DirectConnection, DirectError};
+use tokio::sync::Mutex as AsyncMutex;
+
+use crate::Engine;
+use crate::sync::{SyncError, SyncSummary};
+
+/// Blobs go out in pieces this size: attachments have no size cap, frames do.
+const BLOB_CHUNK: usize = 1024 * 1024;
+
+pub fn mailbox_frame(envelope: WireEnvelope) -> Vec<u8> {
+    version::encode(&DirectFrame::Mailbox(envelope))
+}
+
+pub fn control_frame(envelope: ControlEnvelope) -> Vec<u8> {
+    version::encode(&DirectFrame::Control(envelope))
+}
+
+/// Sends `frames` to the device with `recipient_key` at `addr`. `Ok` only once
+/// that device signed for them; anything else means use the relay.
+pub async fn deliver(
+    addr: SocketAddr,
+    recipient_key: &[u8; 32],
+    frames: &[Vec<u8>],
+    timeout: Duration,
+) -> Result<(), SyncError> {
+    let exchange = async {
+        let mut conn = DirectConnection::connect(addr).await?;
+        for frame in frames {
+            conn.send_frame(frame).await?;
+        }
+        conn.finish().await?;
+        conn.recv_frame().await
+    };
+    let answer = tokio::time::timeout(timeout, exchange)
+        .await
+        .map_err(|_| timed_out())??;
+    let signature = match answer.map(|bytes| version::decode::<DirectFrame>(&bytes)) {
+        Some(Received::Message(DirectFrame::Ack(signature))) => signature,
+        Some(Received::Incompatible(e)) => return Err(SyncError::Incompatible(e)),
+        _ => return Err(SyncError::NoAck),
+    };
+    verify_signature(recipient_key, &direct_ack_signing_bytes(frames), &signature).map_err(|_| SyncError::NoAck)
+}
+
+/// Asks the peer at `addr` for an encrypted blob. `Ok(None)` if it doesn't
+/// have it. Unauthenticated: the blob key in the item catches a wrong blob.
+/// `idle` bounds the wait for each piece, not the whole transfer.
+pub async fn fetch_blob(addr: SocketAddr, blob_id: &BlobId, idle: Duration) -> Result<Option<Vec<u8>>, SyncError> {
+    let mut conn = tokio::time::timeout(idle, DirectConnection::connect(addr))
+        .await
+        .map_err(|_| timed_out())??;
+    conn.send_frame(&version::encode(&DirectFrame::BlobRequest(*blob_id)))
+        .await?;
+    conn.finish().await?;
+    let mut blob = Vec::new();
+    loop {
+        let frame = tokio::time::timeout(idle, conn.recv_frame())
+            .await
+            .map_err(|_| timed_out())??;
+        match frame.map(|bytes| version::decode::<DirectFrame>(&bytes)) {
+            Some(Received::Message(DirectFrame::BlobChunk(chunk))) => blob.extend_from_slice(&chunk),
+            Some(Received::Message(DirectFrame::BlobEnd { found })) => return Ok(found.then_some(blob)),
+            Some(Received::Incompatible(e)) => return Err(SyncError::Incompatible(e)),
+            _ => return Err(SyncError::NoAck),
+        }
+    }
+}
+
+/// What one accepted connection brought.
+#[derive(Debug, Default)]
+pub struct Served {
+    pub summary: SyncSummary,
+    /// Senders of the envelopes that applied, to mark them seen on the LAN.
+    pub senders: Vec<DeviceId>,
+}
+
+/// Answers one accepted connection: applies its frames and signs for them, or
+/// sends the blob it asked for. A frame that doesn't apply, say from an epoch
+/// this device hasn't caught up to, gets no ack, so the sender uses the relay.
+/// Reads every frame before locking the engine; the peer decides when it
+/// closes, so this gives up after `timeout`.
+pub async fn serve(
+    conn: &mut DirectConnection,
+    engine: &AsyncMutex<Engine>,
+    now_ms: u64,
+    timeout: Duration,
+) -> Result<Served, SyncError> {
+    let frames = tokio::time::timeout(timeout, recv_all(conn))
+        .await
+        .map_err(|_| timed_out())??;
+
+    if let [only] = frames.as_slice()
+        && let Received::Message(DirectFrame::BlobRequest(blob_id)) = version::decode::<DirectFrame>(only)
+    {
+        let blob = engine.lock().await.attachment_ciphertext(&blob_id).ok().flatten();
+        send_blob(conn, blob).await?;
+        return Ok(Served::default());
+    }
+
+    let mut engine = engine.lock().await;
+    let mut served = Served::default();
+    for bytes in &frames {
+        let (sender, applied) = match version::decode::<DirectFrame>(bytes) {
+            Received::Message(DirectFrame::Mailbox(envelope)) => {
+                (envelope.sender_id, engine.open_from_mailbox(now_ms, &envelope).is_ok())
+            }
+            Received::Message(DirectFrame::Control(envelope)) => {
+                (envelope.sender_id, engine.open_from_control(now_ms, &envelope).is_ok())
+            }
+            Received::Incompatible(_) => {
+                served.summary.incompatible += 1;
+                continue;
+            }
+            _ => {
+                served.summary.rejected += 1;
+                continue;
+            }
+        };
+        if applied {
+            served.summary.applied += 1;
+            if !served.senders.contains(&sender) {
+                served.senders.push(sender);
+            }
+        } else {
+            served.summary.rejected += 1;
+        }
+    }
+    let all_applied = served.summary.applied == frames.len();
+    let signature = all_applied.then(|| engine.sign_direct_ack(&frames));
+    drop(engine);
+
+    if let Some(signature) = signature {
+        conn.send_frame(&version::encode(&DirectFrame::Ack(signature))).await?;
+    }
+    conn.finish().await?;
+    Ok(served)
+}
+
+async fn send_blob(conn: &mut DirectConnection, blob: Option<Vec<u8>>) -> Result<(), SyncError> {
+    let found = blob.is_some();
+    for chunk in blob.as_deref().unwrap_or_default().chunks(BLOB_CHUNK) {
+        conn.send_frame(&version::encode(&DirectFrame::BlobChunk(chunk.to_vec())))
+            .await?;
+    }
+    conn.send_frame(&version::encode(&DirectFrame::BlobEnd { found }))
+        .await?;
+    conn.finish().await?;
+    Ok(())
+}
+
+async fn recv_all(conn: &mut DirectConnection) -> Result<Vec<Vec<u8>>, DirectError> {
+    let mut frames = Vec::new();
+    while let Some(bytes) = conn.recv_frame().await? {
+        frames.push(bytes);
+    }
+    Ok(frames)
+}
+
+fn timed_out() -> SyncError {
+    SyncError::Direct(DirectError::Io(std::io::ErrorKind::TimedOut.into()))
+}
+
+#[cfg(test)]
+#[path = "direct_tests.rs"]
+mod tests;

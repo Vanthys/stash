@@ -124,8 +124,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   const Align(
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      'Needed to sync between devices. Leave blank to use Stash on this device only — or, when '
-                      "joining an existing stash, to take the relay from the other device's pairing code.",
+                      'Lets devices sync from anywhere. Leave blank to sync only with devices on the same '
+                      "network, or, when joining, to take the relay from the other device's pairing code.",
                       style: TextStyle(fontSize: 12),
                     ),
                   ),

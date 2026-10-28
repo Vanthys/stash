@@ -19,9 +19,14 @@ rediscover in the code.
   gives the relay a stable per-device timing signal, which defeats the
   per-epoch `mailbox_token` rotation (technical.md §9.2/§9.6). Revisit with
   jittered polling, or once direct sync reduces relay use.
-- **LAN-direct sync is only half wired.** `sync_start` can accept direct
-  connections, but nothing sends over `send_to_peer`, and there's no mDNS
-  to find a peer. Two devices on one LAN still sync through the relay.
+- **LAN discovery needs multicast.** Devices find each other over mDNS,
+  which some networks (guest Wi-Fi, client isolation) block. They then sync
+  through the relay, or not at all without one. Apple targets will also need
+  the multicast entitlement and a local network usage description.
+- **LAN catch-up resends everything.** When a device shows up on the
+  network, each peer sends it every item, removal and group name, not just
+  what it lacks. Fine for a personal stash; a state-vector exchange would
+  scale better.
 - **The relay mailbox is in memory, by design.** The relay stays
   disposable. Devices resend (`resync_all`) instead of the relay
   guaranteeing storage.
@@ -36,8 +41,6 @@ rediscover in the code.
 Roughly in priority order.
 
 ### 1. Direct sync
-- **Wire up LAN-direct:** send to peers directly when possible, and add mDNS
-  discovery (`core/transport`'s `TODO: mDNS`).
 - **Beyond LAN:** NAT traversal (STUN/TURN/hole punching). A TURN fallback
   is another relay, so this means reaching the relay less, not removing it.
   It only helps when both devices are online at once.
@@ -64,8 +67,8 @@ Roughly in priority order.
   reason.
 - **No relay is a valid permanent setup**, not a fallback.
   `MailboxClient::disabled()` fails every call with `NoRelayConfigured`, so
-  call sites need no special case. A multi-device group without a relay
-  can't sync until direct sync lands, and onboarding says so.
+  call sites need no special case. A group without a relay syncs whenever
+  its devices share a network.
 - **Encryption at rest is application-level AEAD**, on every platform: the
   item log, epoch store and thumbnails are sealed under a per-install
   `StorageKey` kept in the system keyring. Membership stays plaintext, since

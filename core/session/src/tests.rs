@@ -592,7 +592,7 @@ async fn background_sync_with_a_wrong_passphrase_emits_a_sync_error() {
     let (session, _dir) = open_session(Start::Genesis, Some(&relay_url), Some("wrong")).await;
 
     let mut events = session.subscribe();
-    session.start_sync(None).await.unwrap();
+    session.start_sync().await.unwrap();
     let message = next_event(&mut events, |e| match e {
         SessionEvent::SyncError(message) => Some(message),
         _ => None,
@@ -607,7 +607,7 @@ async fn start_then_stop_sync_does_not_error() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;
     let (session, _dir) = new_session(&relay_url).await;
 
-    session.start_sync(None).await.unwrap();
+    session.start_sync().await.unwrap();
     session.stop_sync().await;
 }
 
@@ -916,7 +916,7 @@ async fn background_sync_reports_a_peers_item() {
     // Before starting: the loop polls once right away, then every 15 s.
     let added = add_text(&a, "polled").await;
     let mut events = b.subscribe();
-    b.start_sync(None).await.unwrap();
+    b.start_sync().await.unwrap();
 
     let upsert = next_event(&mut events, |e| match e {
         SessionEvent::ItemUpsert(s) if s.item.item_id == added.item.item_id => Some(s),
@@ -1002,7 +1002,7 @@ async fn set_relay_restarts_a_running_background_sync_on_the_new_relay() {
     let (b, _b_dir) = open_session(Start::Unpaired, None, None).await;
     let accepted = a.accept_pairing(&b.pairing_request().await).await.unwrap();
     b.apply_pair_response(&accepted.response_bytes).await.unwrap();
-    b.start_sync(None).await.unwrap();
+    b.start_sync().await.unwrap();
 
     let added = add_text(&a, "waiting on the relay").await;
     let mut events = b.subscribe();
@@ -1092,7 +1092,7 @@ async fn background_sync_resends_a_note_added_while_the_relay_was_down() {
 
     let mut events = a.subscribe();
     a.set_relay(Some(relay(&relay_url, None))).await.unwrap();
-    a.start_sync(None).await.unwrap();
+    a.start_sync().await.unwrap();
     synced_upsert(&mut events, id(&added)).await;
     a.stop_sync().await;
 
@@ -1137,7 +1137,7 @@ async fn a_removal_made_while_the_relay_was_down_reaches_the_group_later() {
     a.remove_member(c_id).await.unwrap();
 
     a.set_relay(Some(relay(&relay_url, None))).await.unwrap();
-    a.start_sync(None).await.unwrap();
+    a.start_sync().await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             d.sync_now().await.unwrap();
@@ -1230,3 +1230,6 @@ async fn sync_now_retries_pending_sync_items() {
     assert_eq!(b_items.len(), 1);
     assert_eq!(id(&b_items[0]), id(&added));
 }
+
+#[path = "lan_tests.rs"]
+mod lan;

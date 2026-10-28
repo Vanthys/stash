@@ -22,6 +22,7 @@ use stash_search::{GroupKey, Query, SearchIndex};
 use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, StorageError, StorageKey};
 
 pub mod background;
+pub mod direct;
 pub mod sync;
 
 /// Fixed nonce is safe because every attachment gets a fresh single-use key.
@@ -189,6 +190,12 @@ impl std::fmt::Display for EngineError {
 }
 
 impl std::error::Error for EngineError {}
+
+/// A mailbox envelope and the member it's for.
+pub type SealedFor = (DeviceId, MailboxToken, WireEnvelope);
+
+/// A control envelope and the member it's for.
+pub type ControlFor = (DeviceId, stash_schema::ControlEnvelope);
 
 /// A change to the group that a remote op made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,13 +454,23 @@ impl Engine {
         )?)
     }
 
-    /// New device's half: adopts the responder's members and its epoch.
+    /// Signs for the frames of a LAN connection, see `direct::serve`.
+    pub fn sign_direct_ack(&self, frames: &[Vec<u8>]) -> [u8; 64] {
+        self.identity.sign(&stash_schema::direct_ack_signing_bytes(frames))
+    }
+
+    /// An active member's signing key, to check what it signs.
+    pub fn member_key(&self, device_id: &DeviceId) -> Option<[u8; 32]> {
+        self.membership.get(device_id).map(|d| d.ed25519_public)
+    }
+
     /// Whether `apply_pair_response` would accept `response`, without applying it.
     pub fn check_pair_response(&self, response: &PairResponse) -> Result<(), EngineError> {
         crdt_apply_pair_response(&self.identity, response)?;
         Ok(())
     }
 
+    /// New device's half: adopts the responder's members and its epoch.
     pub fn apply_pair_response(&mut self, response: &PairResponse) -> Result<(), EngineError> {
         let (sender_join, epoch_state) = crdt_apply_pair_response(&self.identity, response)?;
         self.apply_membership_op(&sender_join)?;
@@ -785,6 +802,10 @@ impl Engine {
         self.items.group_name_ops()
     }
 
+    pub fn remove_ops(&self) -> impl Iterator<Item = ItemOp> + '_ {
+        self.items.remove_ops()
+    }
+
     /// Encrypts `plaintext` under a fresh key into the blob store, for `add_item`.
     pub fn store_attachment(
         &self,
@@ -930,12 +951,16 @@ impl Engine {
     }
 
     /// Mailboxes are per-device, so a broadcast is one envelope per member.
-    pub fn seal_for_all_members(&self, entry: &LogEntry) -> Result<Vec<(MailboxToken, WireEnvelope)>, EngineError> {
+    /// Each comes with its recipient, so it can go over the LAN instead.
+    pub fn seal_for_all_members(&self, entry: &LogEntry) -> Result<Vec<SealedFor>, EngineError> {
         let me = self.identity.device_id();
         self.membership
             .active_members()
             .filter(|member| member.device_id != me)
-            .map(|member| self.seal_for(member.device_id, entry))
+            .map(|member| {
+                let (token, envelope) = self.seal_for(member.device_id, entry)?;
+                Ok((member.device_id, token, envelope))
+            })
             .collect()
     }
 
@@ -968,15 +993,12 @@ impl Engine {
     }
 
     /// Used to double-deliver `EpochRotate` as a durable breadcrumb.
-    pub fn seal_for_control_all_members(
-        &self,
-        entry: &LogEntry,
-    ) -> Result<Vec<stash_schema::ControlEnvelope>, EngineError> {
+    pub fn seal_for_control_all_members(&self, entry: &LogEntry) -> Result<Vec<ControlFor>, EngineError> {
         let me = self.identity.device_id();
         self.membership
             .active_members()
             .filter(|member| member.device_id != me)
-            .map(|member| self.seal_for_control(member.device_id, entry))
+            .map(|member| Ok((member.device_id, self.seal_for_control(member.device_id, entry)?)))
             .collect()
     }
 

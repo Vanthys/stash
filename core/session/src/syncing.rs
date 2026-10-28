@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use stash_schema::ItemId;
-use stash_transport::DirectListener;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::{Session, SessionError, SessionEvent, SyncPath, now_ms};
@@ -12,17 +11,11 @@ use stash_engine::sync::{self, SyncSummary};
 const POLL_INTERVAL: Duration = Duration::from_secs(15);
 
 impl Session {
-    /// Starts background sync, replacing any running loop. `direct_listen_addr`
-    /// also accepts LAN peers.
-    pub async fn start_sync(self: &Arc<Self>, direct_listen_addr: Option<String>) -> Result<(), SessionError> {
+    /// Starts polling the relay, replacing any running loop. LAN peers are
+    /// served by `start_lan`.
+    pub async fn start_sync(self: &Arc<Self>) -> Result<(), SessionError> {
         let mut running = self.background.lock().await;
-        // Frees the LAN listener's address before binding it again.
-        *running = None;
-        let listener = match &direct_listen_addr {
-            Some(addr) => Some(DirectListener::bind(addr.as_str()).await?),
-            None => None,
-        };
-        let background = BackgroundSync::spawn(Arc::clone(&self.engine), self.relay(), listener, POLL_INTERVAL);
+        let background = BackgroundSync::spawn(Arc::clone(&self.engine), self.relay(), POLL_INTERVAL);
 
         let mut ticks = background.subscribe();
         // Weak: the session owns the loop, which would otherwise keep it alive.
@@ -43,7 +36,6 @@ impl Session {
                         (SyncPath::Relay, s)
                     }
                     SyncTick::ControlPolled(s) => (SyncPath::Relay, s),
-                    SyncTick::DirectReceived(s) => (SyncPath::Direct, s),
                     SyncTick::PollFailed(message) => {
                         session.emit(SessionEvent::SyncError(message));
                         continue;
@@ -56,7 +48,7 @@ impl Session {
             }
         });
 
-        *running = Some((background, direct_listen_addr));
+        *running = Some(background);
         Ok(())
     }
 

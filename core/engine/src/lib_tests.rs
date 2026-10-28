@@ -204,9 +204,9 @@ fn accepting_a_pair_request_broadcasts_the_new_member_like_any_join() {
         "every other member gets notified, including the new device itself"
     );
     let third_token = existing.current_epoch().unwrap().mailbox_token(&third.device_id());
-    let (_token, envelope) = sealed
+    let (_, _token, envelope) = sealed
         .iter()
-        .find(|(token, _)| *token == third_token)
+        .find(|(_, token, _)| *token == third_token)
         .expect("third's mailbox token must be among the recipients");
     third.open_from_mailbox(now(), envelope).unwrap();
 
@@ -323,7 +323,7 @@ fn seal_for_all_members_excludes_self_and_targets_every_peer() {
     let sealed = a.seal_for_all_members(&LogEntry::Item(op)).unwrap();
 
     assert_eq!(sealed.len(), 2, "one envelope per other member, none for self");
-    let recipients: Vec<MailboxToken> = sealed.iter().map(|(token, _)| *token).collect();
+    let recipients: Vec<MailboxToken> = sealed.iter().map(|(_, token, _)| *token).collect();
     assert!(recipients.contains(&a.current_epoch().unwrap().mailbox_token(&b.device_id())));
     assert!(recipients.contains(&a.current_epoch().unwrap().mailbox_token(&c.device_id())));
 }

@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Debug/profile manifests already have this, so only release builds break without it. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Finding devices on the same network (mDNS) needs multicast. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
     <!-- QR scanning in pairing. Optional so camera-less devices can install. -->
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>

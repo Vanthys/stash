@@ -1,6 +1,6 @@
-//! Background inbound sync: periodic mailbox and control-channel polling,
-//! plus accepting direct LAN connections. Broadcasting local changes is the
-//! caller's job.
+//! Background inbound sync from the relay: periodic mailbox and
+//! control-channel polling. Broadcasting local changes is the caller's job,
+//! and LAN peers are served by the session's LAN service.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use tokio::task::JoinHandle;
 
-use stash_transport::{DirectListener, MailboxClient, TransportError};
+use stash_transport::{MailboxClient, TransportError};
 
 use crate::Engine;
 use crate::sync::{self, SyncError, SyncSummary};
@@ -20,14 +20,10 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// How long an accepted LAN peer may take to send everything and close.
-const DIRECT_RECV_TIMEOUT: Duration = Duration::from_secs(30);
-
 #[derive(Debug, Clone)]
 pub enum SyncTick {
     MailboxPolled(SyncSummary),
     ControlPolled(SyncSummary),
-    DirectReceived(SyncSummary),
     /// Any poll error except `NoRelayConfigured`.
     PollFailed(String),
 }
@@ -35,17 +31,11 @@ pub enum SyncTick {
 /// Dropping it stops the spawned tasks.
 pub struct BackgroundSync {
     poll_handle: JoinHandle<()>,
-    accept_handle: Option<JoinHandle<()>>,
     ticks: broadcast::Sender<SyncTick>,
 }
 
 impl BackgroundSync {
-    pub fn spawn(
-        engine: Arc<AsyncMutex<Engine>>,
-        mailbox_client: MailboxClient,
-        direct_listener: Option<DirectListener>,
-        poll_interval: Duration,
-    ) -> Self {
+    pub fn spawn(engine: Arc<AsyncMutex<Engine>>, mailbox_client: MailboxClient, poll_interval: Duration) -> Self {
         let (ticks, _) = broadcast::channel(64);
 
         let poll_handle = {
@@ -82,37 +72,7 @@ impl BackgroundSync {
             })
         };
 
-        let accept_handle = direct_listener.map(|listener| {
-            let engine = Arc::clone(&engine);
-            let ticks = ticks.clone();
-            tokio::spawn(async move {
-                loop {
-                    let (mut conn, _peer_addr) = match listener.accept().await {
-                        Ok(accepted) => accepted,
-                        Err(e) => {
-                            log::warn!("direct listener accept failed, stopping accept loop: {e}");
-                            break;
-                        }
-                    };
-                    let engine = Arc::clone(&engine);
-                    let ticks = ticks.clone();
-                    tokio::spawn(async move {
-                        match sync::recv_over_direct_shared(&mut conn, &engine, now_ms(), DIRECT_RECV_TIMEOUT).await {
-                            Ok(summary) => {
-                                let _ = ticks.send(SyncTick::DirectReceived(summary));
-                            }
-                            Err(e) => log::warn!("direct connection handling failed: {e}"),
-                        }
-                    });
-                }
-            })
-        });
-
-        Self {
-            poll_handle,
-            accept_handle,
-            ticks,
-        }
+        Self { poll_handle, ticks }
     }
 
     /// Ticks sent before subscribing are missed.
@@ -124,9 +84,6 @@ impl BackgroundSync {
 impl Drop for BackgroundSync {
     fn drop(&mut self) {
         self.poll_handle.abort();
-        if let Some(handle) = &self.accept_handle {
-            handle.abort();
-        }
     }
 }
 
@@ -177,7 +134,7 @@ mod tests {
             guard.epoch = a.current_epoch().cloned();
         }
 
-        let background = BackgroundSync::spawn(Arc::clone(&b), client.clone(), None, Duration::from_millis(20));
+        let background = BackgroundSync::spawn(Arc::clone(&b), client.clone(), Duration::from_millis(20));
         let mut ticks = background.subscribe();
 
         let op = a
@@ -196,77 +153,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn background_sync_accepts_a_direct_connection() {
-        let (client, _dir) = spawn_test_relay().await;
-
-        let mut a = Engine::new_genesis(DeviceIdentity::generate());
-        let b = Engine::new_genesis(DeviceIdentity::generate());
-        a.apply_membership_op(&b.own_join_op()).unwrap();
-        let b_device_id = b.device_id();
-
-        let b = Arc::new(AsyncMutex::new(b));
-        {
-            let mut guard = b.lock().await;
-            guard.apply_membership_op(&a.own_join_op()).unwrap();
-            guard.epoch = a.current_epoch().cloned();
-        }
-
-        let listener = DirectListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let background = BackgroundSync::spawn(Arc::clone(&b), client, Some(listener), Duration::from_secs(3600));
-        let mut ticks = background.subscribe();
-
-        let op = a
-            .add_item(1_700_000_000_000, "via direct accept", Vec::new(), None)
-            .unwrap();
-        let item_id = match &op {
-            ItemOp::Add(item) => item.item_id,
-            _ => unreachable!(),
-        };
-        let mut conn = stash_transport::DirectConnection::connect(addr).await.unwrap();
-        sync::send_over_direct(&mut conn, &a, b_device_id, &LogEntry::Item(op))
-            .await
-            .unwrap();
-        drop(conn); // close the write side so the accepted connection's read loop can finish
-
-        recv_matching(
-            &mut ticks,
-            |t| matches!(t, SyncTick::DirectReceived(s) if s.applied > 0),
-        )
-        .await;
-
-        let guard = b.lock().await;
-        assert_eq!(guard.get_item(&item_id).unwrap().text, "via direct accept");
-    }
-
-    #[tokio::test]
-    async fn a_direct_peer_that_stays_open_does_not_hold_the_engine() {
-        let b = Arc::new(AsyncMutex::new(Engine::new_genesis(DeviceIdentity::generate())));
-        let listener = DirectListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let _background = BackgroundSync::spawn(
-            Arc::clone(&b),
-            MailboxClient::disabled(),
-            Some(listener),
-            Duration::from_secs(3600),
-        );
-
-        let _open = stash_transport::DirectConnection::connect(addr).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        assert!(
-            timeout(Duration::from_secs(1), b.lock()).await.is_ok(),
-            "an idle LAN peer must not block every other engine call"
-        );
-    }
-
-    #[tokio::test]
     async fn dropping_background_sync_stops_further_polling() {
         let (client, _dir) = spawn_test_relay().await;
         let b = Engine::new_genesis(DeviceIdentity::generate());
         let b = Arc::new(AsyncMutex::new(b));
 
-        let background = BackgroundSync::spawn(Arc::clone(&b), client, None, Duration::from_millis(10));
+        let background = BackgroundSync::spawn(Arc::clone(&b), client, Duration::from_millis(10));
         let mut ticks = background.subscribe();
         recv_matching(&mut ticks, |t| matches!(t, SyncTick::MailboxPolled(_))).await;
 
@@ -283,12 +175,7 @@ mod tests {
         let b = Engine::new_genesis(DeviceIdentity::generate());
         let b = Arc::new(AsyncMutex::new(b));
 
-        let background = BackgroundSync::spawn(
-            Arc::clone(&b),
-            MailboxClient::disabled(),
-            None,
-            Duration::from_millis(10),
-        );
+        let background = BackgroundSync::spawn(Arc::clone(&b), MailboxClient::disabled(), Duration::from_millis(10));
         let mut ticks = background.subscribe();
 
         let outcome = timeout(Duration::from_millis(100), ticks.recv()).await;

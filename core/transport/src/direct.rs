@@ -71,6 +71,12 @@ impl DirectConnection {
         Ok(())
     }
 
+    /// Closes the write side, so the peer sees the end of the frames and can answer.
+    pub async fn finish(&mut self) -> Result<(), DirectError> {
+        self.0.shutdown().await?;
+        Ok(())
+    }
+
     /// `Ok(None)` means the peer closed cleanly at a frame boundary.
     pub async fn recv_frame(&mut self) -> Result<Option<Vec<u8>>, DirectError> {
         let mut len_bytes = [0u8; 4];

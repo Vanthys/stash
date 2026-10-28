@@ -1,7 +1,9 @@
 package com.vanthys.stash
 
 import android.content.ComponentName
+import android.content.Context
 import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -11,6 +13,10 @@ class MainActivity : FlutterActivity() {
     // once the app is in the background: swapping launcher entries while it
     // is in front can close it.
     private var pendingIcon: String? = null
+
+    // Held while LAN sync runs (lib/src/core/services/multicast_lock.dart):
+    // without it Android drops the multicast packets mDNS uses.
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -24,6 +30,30 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "stash/multicast")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "acquire" -> {
+                        val lock = multicastLock ?: (applicationContext
+                            .getSystemService(Context.WIFI_SERVICE) as WifiManager)
+                            .createMulticastLock("stash-lan")
+                            .apply { setReferenceCounted(false) }
+                        lock.acquire()
+                        multicastLock = lock
+                        result.success(null)
+                    }
+                    "release" -> {
+                        multicastLock?.release()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    override fun onDestroy() {
+        multicastLock?.release()
+        super.onDestroy()
     }
 
     override fun onStop() {

@@ -161,6 +161,21 @@ impl EpochState {
         stash_crypto::hkdf_derive(&self.secret, b"stash-mailbox")
     }
 
+    /// Proves holding the epoch secret on the LAN. Separate label again.
+    pub fn lan_key(&self) -> [u8; 32] {
+        stash_crypto::hkdf_derive(&self.secret, b"stash-lan")
+    }
+
+    /// What `device_id` advertises over mDNS during `hour` (Unix time / 3600).
+    /// Members can match it to the device; anyone else sees random bytes that
+    /// change every hour and every epoch.
+    pub fn presence_token(&self, device_id: &DeviceId, hour: u64) -> [u8; 32] {
+        stash_crypto::hmac_sha256_parts(
+            &self.lan_key(),
+            &[b"presence:", device_id, &self.epoch.to_be_bytes(), &hour.to_be_bytes()],
+        )
+    }
+
     /// Per-epoch address; any member can compute it, the relay can't link it to a device.
     pub fn mailbox_token(&self, device_id: &DeviceId) -> stash_schema::MailboxToken {
         let mut data = Vec::with_capacity(8 + 32 + 8);
@@ -281,6 +296,23 @@ pub fn apply_catchup_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_tokens_change_with_device_hour_and_epoch() {
+        let epoch = EpochState {
+            epoch: 1,
+            secret: [7u8; 32],
+        };
+        let next = EpochState {
+            epoch: 2,
+            secret: [8u8; 32],
+        };
+        let token = epoch.presence_token(&[1u8; 32], 10);
+        assert_eq!(token, epoch.presence_token(&[1u8; 32], 10));
+        assert_ne!(token, epoch.presence_token(&[2u8; 32], 10));
+        assert_ne!(token, epoch.presence_token(&[1u8; 32], 11));
+        assert_ne!(token, next.presence_token(&[1u8; 32], 10));
+    }
 
     #[test]
     fn epoch_key_derivations_are_deterministic_and_distinct() {

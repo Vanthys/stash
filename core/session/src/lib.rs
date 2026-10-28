@@ -6,6 +6,7 @@
 mod actions;
 mod attachments;
 mod items;
+mod lan;
 mod members;
 mod pairing;
 mod syncing;
@@ -23,6 +24,7 @@ use stash_engine::background::BackgroundSync;
 use stash_engine::sync::{self, SyncError};
 use stash_engine::{AttachmentError, EditError, Engine, EngineError, MembershipChange, OpenError};
 
+pub use lan::LanStatus;
 pub use pairing::PairAccepted;
 
 // The types this API is written in, so callers need no other stash crate.
@@ -36,13 +38,13 @@ pub use stash_search::{
 pub use stash_storage::StorageKey;
 
 /// One envelope per member, sealed under the engine lock for `Session::push`.
-type Sealed = Vec<(stash_schema::MailboxToken, stash_schema::WireEnvelope)>;
+type Sealed = Vec<stash_engine::SealedFor>;
 
-/// A sealed membership message, for `Session::send_membership`.
+/// Sealed messages for `Session::deliver`.
 #[derive(Clone)]
 enum Outbound {
     Mailbox(Sealed),
-    Control(Vec<stash_schema::ControlEnvelope>),
+    Control(Vec<stash_engine::ControlFor>),
 }
 
 impl Outbound {
@@ -167,6 +169,8 @@ pub enum SessionEvent {
     },
     /// A background poll failed.
     SyncError(String),
+    /// A member became reachable on the LAN, or stopped being.
+    NearbyChanged,
     /// Another member removed this device. Sent once.
     RemovedFromGroup,
 }
@@ -268,8 +272,14 @@ pub struct Session {
     /// Swapped by `set_relay`.
     connection: RwLock<Connection>,
     events: Events,
-    /// With the address it listens on for LAN peers, if any.
-    background: AsyncMutex<Option<(BackgroundSync, Option<String>)>>,
+    /// Relay polling, while on.
+    background: AsyncMutex<Option<BackgroundSync>>,
+    /// The LAN listener and mDNS, while on.
+    lan: AsyncMutex<Option<lan::Lan>>,
+    /// Members reachable on the LAN right now.
+    peers: StdMutex<HashMap<DeviceId, lan::Peer>>,
+    /// When each member was last reached or heard from on the LAN.
+    lan_seen: StdMutex<HashMap<DeviceId, u64>>,
     /// Items whose last local add or edit failed to broadcast.
     pending_sync: StdMutex<HashSet<ItemId>>,
     /// Items with a `sync_item` run in progress.
@@ -305,6 +315,9 @@ impl Session {
             connection: RwLock::new(Connection { relay, client }),
             events: Events::default(),
             background: AsyncMutex::new(None),
+            lan: AsyncMutex::new(None),
+            peers: StdMutex::default(),
+            lan_seen: StdMutex::default(),
             pending_sync: StdMutex::default(),
             syncing: StdMutex::default(),
             staged: StdMutex::default(),
@@ -333,9 +346,8 @@ impl Session {
         *self.connection.write().unwrap() = Connection { relay, client };
         // Blobs went to the old relay.
         self.uploaded.lock().unwrap().clear();
-        let running = self.background.lock().await.as_ref().map(|(_, addr)| addr.clone());
-        if let Some(listen_addr) = running {
-            self.start_sync(listen_addr).await?;
+        if self.background.lock().await.is_some() {
+            self.start_sync().await?;
         }
         Ok(())
     }
@@ -358,7 +370,7 @@ impl Session {
     /// Takes no engine, so callers release the lock before the network calls.
     async fn push(&self, sealed: Result<Sealed, EngineError>, what: &str) -> bool {
         let pushed = match sealed {
-            Ok(sealed) => sync::push_sealed(&self.relay(), sealed).await,
+            Ok(sealed) => self.deliver(Outbound::Mailbox(sealed)).await,
             Err(e) => Err(e.into()),
         };
         if let Err(e) = &pushed {
@@ -378,7 +390,7 @@ impl Session {
                 return false;
             }
         };
-        if let Err(e) = outbound.clone().send(&self.relay()).await {
+        if let Err(e) = self.deliver(outbound.clone()).await {
             log::warn!("failed to send {what}, will retry: {e}");
             self.unsent.lock().unwrap().push((outbound, what.to_string()));
             return false;
@@ -391,7 +403,7 @@ impl Session {
         let unsent = std::mem::take(&mut *self.unsent.lock().unwrap());
         let mut pending = unsent.into_iter();
         while let Some((outbound, what)) = pending.next() {
-            if let Err(e) = outbound.clone().send(&self.relay()).await {
+            if let Err(e) = self.deliver(outbound.clone()).await {
                 log::warn!("failed to resend {what}: {e}");
                 let mut unsent = self.unsent.lock().unwrap();
                 // Ahead of any that failed meanwhile, to keep the order.
