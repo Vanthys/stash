@@ -35,14 +35,7 @@ impl Session {
     /// over the relay.
     pub async fn accept_pairing(&self, request_bytes: &[u8]) -> Result<PairAccepted, SessionError> {
         let request: MembershipOp = unwrap_pairing(version::decode(request_bytes))?;
-        let (response, sealed) = {
-            let mut engine = self.engine.lock().await;
-            let response = engine.accept_pair_request(&request)?;
-            let sealed = engine.seal_for_all_members(&LogEntry::Membership(request.clone()));
-            (response, sealed)
-        };
-        self.send_membership(sealed.map(Outbound::Mailbox), "new member join")
-            .await;
+        let response = self.admit(&request).await?;
 
         let mut device_id = None;
         let mut relay_error = None;
@@ -52,13 +45,29 @@ impl Session {
                 log::warn!("failed to deliver pair response via relay (manual QR/paste still works): {e}");
                 relay_error = Some(e.to_string());
             }
-            self.emit(SessionEvent::MemberJoined(device.device_id));
         }
         Ok(PairAccepted {
             device_id,
             response_bytes: version::encode(&response),
             relay_error,
         })
+    }
+
+    /// Admits the new device and broadcasts its join. The response still has
+    /// to reach it.
+    pub(crate) async fn admit(&self, request: &MembershipOp) -> Result<PairResponse, SessionError> {
+        let (response, sealed) = {
+            let mut engine = self.engine.lock().await;
+            let response = engine.accept_pair_request(request)?;
+            let sealed = engine.seal_for_all_members(&LogEntry::Membership(request.clone()));
+            (response, sealed)
+        };
+        self.send_membership(sealed.map(Outbound::Mailbox), "new member join")
+            .await;
+        if let MembershipOp::Join { device, .. } = request {
+            self.emit(SessionEvent::MemberJoined(device.device_id));
+        }
+        Ok(response)
     }
 
     /// The new device's side: joins the group in the response.

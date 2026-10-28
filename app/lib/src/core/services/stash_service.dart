@@ -11,12 +11,14 @@ import 'app_log.dart';
 import 'devices_model.dart';
 import 'identity_store.dart';
 import 'items_model.dart';
+import 'nearby_model.dart';
 import 'sync_model.dart';
 import 'transfer_progress.dart';
 
 export 'devices_model.dart';
 export 'item_query.dart';
 export 'items_model.dart';
+export 'nearby_model.dart';
 export 'stash_types.dart';
 export 'sync_model.dart';
 export 'transfer_progress.dart';
@@ -41,6 +43,7 @@ class StashService extends ChangeNotifier {
     items = ItemsModel(this);
     sync = SyncModel(this);
     devices = DevicesModel(this, _identityStore);
+    nearby = NearbyModel(this);
   }
 
   final IdentityStore _identityStore = IdentityStore();
@@ -48,6 +51,7 @@ class StashService extends ChangeNotifier {
   late final ItemsModel items;
   late final SyncModel sync;
   late final DevicesModel devices;
+  late final NearbyModel nearby;
 
   static const _joinPendingKey = 'stash.join_pending';
 
@@ -267,6 +271,7 @@ class StashService extends ChangeNotifier {
     items.detach();
     sync.detach();
     devices.detach();
+    nearby.detach();
   }
 
   Future<void> _attach(StashHandle handle, {bool joining = false}) async {
@@ -314,6 +319,21 @@ class StashService extends ChangeNotifier {
         sync.onCompleted(path, summary);
       case StashEvent_NearbyChanged():
         unawaited(devices.refresh());
+      case StashEvent_NearbyPairablesChanged():
+        nearby.onPairablesChanged();
+      case StashEvent_NearbyCode(:final code, :final peerName):
+        nearby.onCode(code, peerName);
+      case StashEvent_NearbyWaiting():
+        nearby.onWaiting();
+      case StashEvent_NearbyJoined(:final relayUrl, :final relayPassphrase):
+        nearby.onJoined();
+        unawaited(_finishNearbyJoin(relayUrl, relayPassphrase));
+      case StashEvent_NearbyAdmitted(:final field0):
+        final name = nearby.peerName;
+        nearby.onAdmitted();
+        unawaited(devices.trackAdmitted(field0.deviceId, suggestedName: name));
+      case StashEvent_NearbyFailed(:final reason, :final message):
+        nearby.onFailed(reason, message);
       case StashEvent_RemovedFromGroup():
         AppLog.instance.warning('this device was removed from the stash');
         removedFromGroup = true;
@@ -343,6 +363,20 @@ class StashService extends ChangeNotifier {
     if (relayUrl != null) await _saveRelay(relayUrl, relayPassphrase);
     await devices.refresh();
     if (lifecycle == StashLifecycle.joining) await _completeJoin();
+  }
+
+  /// The session already joined and moved to the inviter's relay, if it had one.
+  Future<void> _finishNearbyJoin(
+    String? relayUrl,
+    String? relayPassphrase,
+  ) async {
+    try {
+      if (relayUrl != null) await _saveRelay(relayUrl, relayPassphrase);
+      await devices.refresh();
+      if (lifecycle == StashLifecycle.joining) await _completeJoin();
+    } catch (e) {
+      AppLog.instance.error('finishing a nearby join: $e');
+    }
   }
 
   /// Turns on background sync, otherwise a freshly joined device receives nothing.

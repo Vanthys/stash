@@ -53,6 +53,11 @@ impl Session {
         request_bytes: &[u8],
     ) -> Result<PairAccepted, SessionError> {
         let accepted = self.accept_pairing(request_bytes).await?;
+        self.resync_for_new_member();
+        Ok(accepted)
+    }
+
+    pub(crate) fn resync_for_new_member(self: &Arc<Self>) {
         if self.has_relay() {
             let session = Arc::clone(self);
             tokio::spawn(async move {
@@ -61,7 +66,6 @@ impl Session {
                 }
             });
         }
-        Ok(accepted)
     }
 
     /// The new device's side, start to finish: joins the group in the
@@ -69,6 +73,11 @@ impl Session {
     /// on different relays can't sync, and then tells the group.
     pub async fn join(self: &Arc<Self>, response_bytes: &[u8], relay: Option<Relay>) -> Result<(), SessionError> {
         self.apply_pair_response(response_bytes).await?;
+        self.finish_join(relay).await
+    }
+
+    /// `join` after the response applied.
+    pub(crate) async fn finish_join(self: &Arc<Self>, relay: Option<Relay>) -> Result<(), SessionError> {
         if relay.is_some() {
             self.set_relay(relay).await?;
         }

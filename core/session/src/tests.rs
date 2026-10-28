@@ -1233,3 +1233,6 @@ async fn sync_now_retries_pending_sync_items() {
 
 #[path = "lan_tests.rs"]
 mod lan;
+
+#[path = "nearby_tests.rs"]
+mod nearby;

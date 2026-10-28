@@ -96,6 +96,18 @@ class DevicesModel extends ChangeNotifier {
     return result;
   }
 
+  /// A device admitted through nearby pairing: pending until it announces
+  /// itself, named as it suggested unless it already has a name.
+  Future<void> trackAdmitted(String deviceId, {String? suggestedName}) async {
+    final suggested = suggestedName?.trim() ?? '';
+    if (nicknameFor(deviceId) == null && suggested.isNotEmpty) {
+      await setNickname(deviceId, suggested);
+    }
+    await _pending.add(deviceId);
+    _watchPending(restart: true);
+    await refresh();
+  }
+
   /// False if the other devices couldn't be told yet; that's retried with
   /// the next sync.
   Future<bool> removeMember(String deviceId) =>

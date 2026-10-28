@@ -8,6 +8,7 @@ mod attachments;
 mod items;
 mod lan;
 mod members;
+mod nearby;
 mod pairing;
 mod syncing;
 
@@ -25,6 +26,7 @@ use stash_engine::sync::{self, SyncError};
 use stash_engine::{AttachmentError, EditError, Engine, EngineError, MembershipChange, OpenError};
 
 pub use lan::LanStatus;
+pub use nearby::{NearbyEvent, PairFailure, Pairable};
 pub use pairing::PairAccepted;
 
 // The types this API is written in, so callers need no other stash crate.
@@ -173,6 +175,8 @@ pub enum SessionEvent {
     NearbyChanged,
     /// Another member removed this device. Sent once.
     RemovedFromGroup,
+    /// How a nearby pairing goes.
+    Nearby(NearbyEvent),
 }
 
 #[derive(Debug)]
@@ -195,6 +199,8 @@ pub enum SessionError {
     Incompatible(VersionError),
     /// Pairing bytes that don't decode.
     NotAPairingCode,
+    /// Nearby pairing can't start.
+    Nearby(String),
 }
 
 impl std::fmt::Display for SessionError {
@@ -217,6 +223,7 @@ impl std::fmt::Display for SessionError {
             ),
             SessionError::Incompatible(e) => write!(f, "{e}"),
             SessionError::NotAPairingCode => write!(f, "not a stash pairing code"),
+            SessionError::Nearby(e) => write!(f, "{e}"),
         }
     }
 }
@@ -292,6 +299,8 @@ pub struct Session {
     unsent: StdMutex<Vec<(Outbound, String)>>,
     /// Set once `SessionEvent::RemovedFromGroup` was sent.
     removal_reported: StdMutex<bool>,
+    /// Nearby pairing, while a pairing screen is open.
+    nearby: StdMutex<nearby::Nearby>,
     thumbnails: ThumbnailStore,
 }
 
@@ -324,6 +333,7 @@ impl Session {
             uploaded: StdMutex::default(),
             unsent: StdMutex::default(),
             removal_reported: StdMutex::default(),
+            nearby: StdMutex::default(),
             thumbnails,
         })
     }

@@ -46,4 +46,49 @@ impl StashHandle {
     pub async fn own_device_id(&self) -> String {
         id_string(&self.session.device_id().await)
     }
+
+    /// While joining: shows this device as `name` on the invite screen of
+    /// devices on the same network. How a pairing goes arrives as
+    /// `StashEvent::Nearby*` events.
+    pub async fn nearby_listen(&self, name: String) -> Result<(), ApiError> {
+        Ok(self.session.nearby_listen(name).await?)
+    }
+
+    pub async fn nearby_listen_stop(&self) {
+        self.session.nearby_listen_stop();
+    }
+
+    /// On the invite screen: looks for devices waiting to join. The list is
+    /// `nearby_pairables`, and `StashEvent::NearbyPairablesChanged` says when
+    /// to read it again.
+    pub async fn nearby_browse(&self) -> Result<(), ApiError> {
+        Ok(self.session.nearby_browse()?)
+    }
+
+    pub async fn nearby_browse_stop(&self) {
+        self.session.nearby_browse_stop();
+    }
+
+    pub async fn nearby_pairables(&self) -> Vec<PairableView> {
+        self.session
+            .nearby_pairables()
+            .into_iter()
+            .map(|p| PairableView { id: p.id, name: p.name })
+            .collect()
+    }
+
+    /// Starts pairing with a device from `nearby_pairables`.
+    pub async fn nearby_pair(&self, id: String) -> Result<(), ApiError> {
+        Ok(self.session.nearby_pair(&id)?)
+    }
+
+    /// The user saw the same code on both devices.
+    pub async fn nearby_confirm(&self) {
+        self.session.nearby_confirm();
+    }
+
+    /// Cancels the pairing in progress. The other device is told.
+    pub async fn nearby_cancel(&self) {
+        self.session.nearby_cancel();
+    }
 }

@@ -4,7 +4,8 @@
 
 use std::net::SocketAddr;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
 
 /// Guards against a peer claiming a huge length to force a large allocation.
@@ -62,13 +63,7 @@ impl DirectConnection {
     }
 
     pub async fn send_frame(&mut self, bytes: &[u8]) -> Result<(), DirectError> {
-        // The receiver would refuse it anyway.
-        if bytes.len() > MAX_FRAME_LEN {
-            return Err(DirectError::FrameTooLarge(bytes.len()));
-        }
-        self.0.write_all(&(bytes.len() as u32).to_be_bytes()).await?;
-        self.0.write_all(bytes).await?;
-        Ok(())
+        write_frame(&mut self.0, bytes).await
     }
 
     /// Closes the write side, so the peer sees the end of the frames and can answer.
@@ -79,22 +74,60 @@ impl DirectConnection {
 
     /// `Ok(None)` means the peer closed cleanly at a frame boundary.
     pub async fn recv_frame(&mut self) -> Result<Option<Vec<u8>>, DirectError> {
-        let mut len_bytes = [0u8; 4];
-        match self.0.read_exact(&mut len_bytes).await {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-            Err(e) => return Err(e.into()),
-        }
-
-        let len = u32::from_be_bytes(len_bytes) as usize;
-        if len > MAX_FRAME_LEN {
-            return Err(DirectError::FrameTooLarge(len));
-        }
-
-        let mut buf = vec![0u8; len];
-        self.0.read_exact(&mut buf).await?;
-        Ok(Some(buf))
+        read_frame(&mut self.0).await
     }
+
+    /// For an exchange that reads and writes at the same time, e.g. to see
+    /// the peer give up while waiting on the user.
+    pub fn split(self) -> (FrameReader, FrameWriter) {
+        let (read, write) = self.0.into_split();
+        (FrameReader(read), FrameWriter(write))
+    }
+}
+
+pub struct FrameReader(OwnedReadHalf);
+
+impl FrameReader {
+    /// Like `DirectConnection::recv_frame`.
+    pub async fn recv_frame(&mut self) -> Result<Option<Vec<u8>>, DirectError> {
+        read_frame(&mut self.0).await
+    }
+}
+
+pub struct FrameWriter(OwnedWriteHalf);
+
+impl FrameWriter {
+    pub async fn send_frame(&mut self, bytes: &[u8]) -> Result<(), DirectError> {
+        write_frame(&mut self.0, bytes).await
+    }
+}
+
+async fn write_frame(stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Result<(), DirectError> {
+    // The receiver would refuse it anyway.
+    if bytes.len() > MAX_FRAME_LEN {
+        return Err(DirectError::FrameTooLarge(bytes.len()));
+    }
+    stream.write_all(&(bytes.len() as u32).to_be_bytes()).await?;
+    stream.write_all(bytes).await?;
+    Ok(())
+}
+
+async fn read_frame(stream: &mut (impl AsyncRead + Unpin)) -> Result<Option<Vec<u8>>, DirectError> {
+    let mut len_bytes = [0u8; 4];
+    match stream.read_exact(&mut len_bytes).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+
+    let len = u32::from_be_bytes(len_bytes) as usize;
+    if len > MAX_FRAME_LEN {
+        return Err(DirectError::FrameTooLarge(len));
+    }
+
+    let mut buf = vec![0u8; len];
+    stream.read_exact(&mut buf).await?;
+    Ok(Some(buf))
 }
 
 #[cfg(test)]
@@ -129,6 +162,18 @@ mod tests {
         let (a, mut b) = connected_pair().await;
         drop(a);
         assert!(b.recv_frame().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn split_halves_carry_frames_both_ways() {
+        let (a, mut b) = connected_pair().await;
+        let (mut reader, mut writer) = a.split();
+        writer.send_frame(b"ping").await.unwrap();
+        assert_eq!(b.recv_frame().await.unwrap().unwrap(), b"ping");
+        b.send_frame(b"pong").await.unwrap();
+        assert_eq!(reader.recv_frame().await.unwrap().unwrap(), b"pong");
+        drop(b);
+        assert!(reader.recv_frame().await.unwrap().is_none());
     }
 
     #[tokio::test]

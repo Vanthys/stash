@@ -1,6 +1,8 @@
 use super::id_string;
 use flutter_rust_bridge::frb;
-use stash_session::{Attachment, DeviceId, ItemSnapshot, LanStatus, SessionEvent, SyncSummary};
+use stash_session::{
+    Attachment, DeviceId, ItemSnapshot, LanStatus, NearbyEvent, PairFailure, SessionEvent, SyncSummary,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemView {
@@ -224,6 +226,48 @@ pub enum StashEvent {
     RemovedFromGroup,
     /// A member became reachable on the network, or stopped being. Reload the devices.
     NearbyChanged,
+    /// The devices waiting to join changed. Reload `nearby_pairables`.
+    NearbyPairablesChanged,
+    /// Both devices show `code`, a 6-digit number, and wait for their user.
+    /// `peer_name` is the name the joining device suggests, on the inviter.
+    NearbyCode {
+        code: u32,
+        peer_name: Option<String>,
+    },
+    /// This device's user confirmed; the other's hasn't yet.
+    NearbyWaiting,
+    /// This device joined. The session already moved to the inviter's relay,
+    /// if it had one; save it.
+    NearbyJoined {
+        relay_url: Option<String>,
+        relay_passphrase: Option<String>,
+    },
+    /// The inviter admitted the device.
+    NearbyAdmitted(DeviceView),
+    NearbyFailed {
+        reason: NearbyFailure,
+        /// Only for `NearbyFailure::Error`.
+        message: Option<String>,
+    },
+}
+
+/// Why a nearby pairing ended without one. Cancelling on this device reports nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NearbyFailure {
+    /// The other device cancelled, or went away.
+    Cancelled,
+    TimedOut,
+    /// The joining device is pairing with another device already.
+    Busy,
+    Error,
+}
+
+/// A device waiting to join, on the invite screen.
+#[derive(Debug, Clone)]
+pub struct PairableView {
+    pub id: String,
+    /// The name it suggests. Unverified: anyone can advertise any name.
+    pub name: String,
 }
 
 impl StashEvent {
@@ -260,6 +304,29 @@ impl StashEvent {
             SessionEvent::SyncError(message) => Self::SyncError { message },
             SessionEvent::RemovedFromGroup => Self::RemovedFromGroup,
             SessionEvent::NearbyChanged => Self::NearbyChanged,
+            SessionEvent::Nearby(event) => Self::from_nearby(event, me),
+        }
+    }
+
+    fn from_nearby(event: NearbyEvent, me: DeviceId) -> Self {
+        match event {
+            NearbyEvent::PairablesChanged => Self::NearbyPairablesChanged,
+            NearbyEvent::Code { code, peer_name } => Self::NearbyCode { code, peer_name },
+            NearbyEvent::WaitingForPeer => Self::NearbyWaiting,
+            NearbyEvent::Joined { relay } => Self::NearbyJoined {
+                relay_url: relay.as_ref().map(|r| r.url.clone()),
+                relay_passphrase: relay.and_then(|r| r.passphrase),
+            },
+            NearbyEvent::Admitted(device_id) => Self::NearbyAdmitted(DeviceView::new(device_id, me)),
+            NearbyEvent::Failed(failure) => {
+                let (reason, message) = match failure {
+                    PairFailure::Cancelled => (NearbyFailure::Cancelled, None),
+                    PairFailure::TimedOut => (NearbyFailure::TimedOut, None),
+                    PairFailure::Busy => (NearbyFailure::Busy, None),
+                    PairFailure::Error(message) => (NearbyFailure::Error, Some(message)),
+                };
+                Self::NearbyFailed { reason, message }
+            }
         }
     }
 }
