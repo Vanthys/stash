@@ -2,7 +2,8 @@ name: stash
 description: "End-to-end encrypted personal sync for notes, links and files."
 publish_to: 'none'
 
-version: 0.1.0+1
+# Bumped by release-please; the build number comes from `just build-app`.
+version: 0.1.0 # x-release-please-version
 
 environment:
   sdk: ^3.13.2
