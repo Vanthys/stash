@@ -15,8 +15,8 @@ use stash_crdt::{
 use stash_crypto::{CryptoError, DeviceIdentity};
 use stash_schema::{
     Attachment, BlobId, DeviceId, DevicePublicIdentity, EpochCatchupRequest, EpochCatchupResponse, EpochRotate,
-    GroupId, ItemId, ItemOp, LogEntry, MAX_INLINE_TEXT, MailboxToken, MembershipOp, PairResponse, StashItem,
-    WireEnvelope,
+    GroupId, ItemId, ItemOp, LogEntry, MAX_INLINE_TEXT, MailboxToken, MembershipOp, PairResponse, SealedBytes,
+    StashItem, WireEnvelope,
 };
 use stash_search::{GroupKey, Query, SearchIndex};
 use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, StorageError, StorageKey};
@@ -452,6 +452,33 @@ impl Engine {
             &self.membership,
             request,
         )?)
+    }
+
+    /// Encrypts `plaintext` for `recipient` alone, e.g. the relay settings for
+    /// a device joining nearby.
+    pub fn seal_for_device(
+        &self,
+        recipient: &DevicePublicIdentity,
+        plaintext: &[u8],
+    ) -> Result<SealedBytes, EngineError> {
+        let (nonce, ciphertext) = self
+            .identity
+            .wrap_bytes(&recipient.x25519_public, plaintext)
+            .map_err(PairingError::Crypto)?;
+        Ok(SealedBytes { nonce, ciphertext })
+    }
+
+    /// Opens what `sender` sealed with `seal_for_device`. Success also shows
+    /// it came from `sender`.
+    pub fn open_from_device(
+        &self,
+        sender: &DevicePublicIdentity,
+        sealed: &SealedBytes,
+    ) -> Result<Vec<u8>, EngineError> {
+        Ok(self
+            .identity
+            .unwrap_bytes(&sender.x25519_public, &sealed.nonce, &sealed.ciphertext)
+            .map_err(PairingError::Crypto)?)
     }
 
     /// Signs for the frames of a LAN connection, see `direct::serve`.

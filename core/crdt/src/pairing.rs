@@ -2,8 +2,8 @@
 //! self-signed `MembershipOp::Join`. Trust comes from the human completing the
 //! out-of-band exchange (QR, NFC), not from any pre-shared key.
 
-use stash_crypto::{CryptoError, DeviceIdentity, hmac_sha256, verify_signature};
-use stash_schema::{DeviceId, EpochWrap, MailboxToken, MembershipOp, PairResponse};
+use stash_crypto::{CryptoError, DeviceIdentity, hmac_sha256, hmac_sha256_parts, verify_signature};
+use stash_schema::{DeviceId, DevicePublicIdentity, EpochWrap, MailboxToken, MembershipOp, PairResponse};
 
 use crate::rotation::{EpochState, MembershipSet, self_signed_join};
 
@@ -41,6 +41,43 @@ impl std::fmt::Display for PairingError {
 
 impl std::error::Error for PairingError {}
 
+/// The device in a pairing `Join`, once its self-signature checks out.
+pub fn verified_join(join: &MembershipOp) -> Result<&DevicePublicIdentity, PairingError> {
+    let MembershipOp::Join { device, signature } = join else {
+        return Err(PairingError::InvalidRequest);
+    };
+    verify_signature(&device.ed25519_public, &device.signing_bytes(), signature)
+        .map_err(|_| PairingError::InvalidRequest)?;
+    Ok(device)
+}
+
+/// What the inviter of a nearby pairing sends before it sees the joiner's
+/// nonce. It can't change its join or nonce afterwards, so it can't pick them
+/// to make `short_code` come out the same as on a device it's impersonating.
+pub fn pair_commitment(inviter: &DevicePublicIdentity, nonce: &[u8; 32]) -> [u8; 32] {
+    hmac_sha256_parts(b"stash-pair-commit", &[&inviter.signing_bytes(), nonce])
+}
+
+/// The 6-digit code both users compare. Equal codes mean both devices saw the
+/// same two identities, with a one-in-a-million chance of a lucky guess.
+pub fn short_code(
+    inviter: &DevicePublicIdentity,
+    joiner: &DevicePublicIdentity,
+    inviter_nonce: &[u8; 32],
+    joiner_nonce: &[u8; 32],
+) -> u32 {
+    let digest = hmac_sha256_parts(
+        b"stash-pair-code",
+        &[
+            &inviter.signing_bytes(),
+            &joiner.signing_bytes(),
+            inviter_nonce,
+            joiner_nonce,
+        ],
+    );
+    u32::from_be_bytes(digest[..4].try_into().unwrap()) % 1_000_000
+}
+
 /// Existing device's half. Does not touch membership: the caller applies
 /// `request` like any other `Join`. The response carries `membership`'s
 /// history so the new device learns every member, not just this one.
@@ -50,12 +87,7 @@ pub fn accept_pair_request(
     membership: &MembershipSet,
     request: &MembershipOp,
 ) -> Result<PairResponse, PairingError> {
-    let MembershipOp::Join { device, signature } = request else {
-        return Err(PairingError::InvalidRequest);
-    };
-    verify_signature(&device.ed25519_public, &device.signing_bytes(), signature)
-        .map_err(|_| PairingError::InvalidRequest)?;
-
+    let device = verified_join(request)?;
     let (nonce, ciphertext) = identity.wrap_secret(&device.x25519_public, &epoch.secret)?;
     let wrap = EpochWrap {
         recipient: device.device_id,
@@ -80,19 +112,7 @@ pub fn apply_pair_response(
     identity: &DeviceIdentity,
     response: &PairResponse,
 ) -> Result<(MembershipOp, EpochState), PairingError> {
-    let MembershipOp::Join {
-        device: sender_device,
-        signature: sender_join_sig,
-    } = &response.sender_join
-    else {
-        return Err(PairingError::InvalidRequest);
-    };
-    verify_signature(
-        &sender_device.ed25519_public,
-        &sender_device.signing_bytes(),
-        sender_join_sig,
-    )
-    .map_err(|_| PairingError::InvalidRequest)?;
+    let sender_device = verified_join(&response.sender_join)?;
     verify_signature(
         &sender_device.ed25519_public,
         &response.signing_bytes(),
@@ -194,6 +214,48 @@ mod tests {
             apply_pair_response(&requester, &response),
             Err(PairingError::BadSignature)
         ));
+    }
+
+    fn device(identity: &DeviceIdentity) -> DevicePublicIdentity {
+        verified_join(&self_signed_join(identity)).unwrap().clone()
+    }
+
+    #[test]
+    fn both_sides_get_the_same_short_code() {
+        let (inviter, joiner) = (device(&DeviceIdentity::generate()), device(&DeviceIdentity::generate()));
+        let code = short_code(&inviter, &joiner, &[1; 32], &[2; 32]);
+        assert_eq!(code, short_code(&inviter, &joiner, &[1; 32], &[2; 32]));
+        assert!(code < 1_000_000);
+    }
+
+    #[test]
+    fn the_short_code_depends_on_both_devices_and_both_nonces() {
+        let (inviter, joiner) = (device(&DeviceIdentity::generate()), device(&DeviceIdentity::generate()));
+        let other = device(&DeviceIdentity::generate());
+        let code = short_code(&inviter, &joiner, &[1; 32], &[2; 32]);
+        // Each differs with odds of one in a million; these keys are fixed by the test run.
+        assert_ne!(code, short_code(&other, &joiner, &[1; 32], &[2; 32]));
+        assert_ne!(code, short_code(&inviter, &other, &[1; 32], &[2; 32]));
+        assert_ne!(code, short_code(&inviter, &joiner, &[3; 32], &[2; 32]));
+        assert_ne!(code, short_code(&inviter, &joiner, &[1; 32], &[3; 32]));
+    }
+
+    #[test]
+    fn a_commitment_binds_the_device_and_the_nonce() {
+        let (inviter, other) = (device(&DeviceIdentity::generate()), device(&DeviceIdentity::generate()));
+        let commitment = pair_commitment(&inviter, &[1; 32]);
+        assert_eq!(commitment, pair_commitment(&inviter, &[1; 32]));
+        assert_ne!(commitment, pair_commitment(&other, &[1; 32]));
+        assert_ne!(commitment, pair_commitment(&inviter, &[2; 32]));
+    }
+
+    #[test]
+    fn a_join_with_a_bad_signature_is_not_verified() {
+        let mut join = self_signed_join(&DeviceIdentity::generate());
+        if let MembershipOp::Join { signature, .. } = &mut join {
+            signature[0] ^= 1;
+        }
+        assert!(matches!(verified_join(&join), Err(PairingError::InvalidRequest)));
     }
 
     #[test]

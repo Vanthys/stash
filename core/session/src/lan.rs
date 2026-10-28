@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use stash_engine::direct;
 use stash_engine::sync::{SyncError, SyncSummary};
-use stash_schema::{BlobId, DeviceId, ItemOp, LogEntry};
+use stash_schema::{BlobId, DeviceId, ItemOp, LogEntry, hex};
 use stash_transport::{DirectListener, LanPresence, Presence};
 use tokio::task::JoinHandle;
 
@@ -378,7 +378,8 @@ async fn presence_loop(session: Weak<Session>, mut presence: LanPresence) {
                 let Some(seen) = seen else { return };
                 let Some(session) = session.upgrade() else { return };
                 match seen {
-                    Presence::Seen { name, addrs, token } => {
+                    Presence::Seen { name, addrs, value } => {
+                        let Some(token) = hex::decode(&value) else { continue };
                         let Some(device_id) = session.member_for_token(&token).await else { continue };
                         // IPv4 first: it needs no interface scope.
                         let Some(addr) = addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied() else {

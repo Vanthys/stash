@@ -11,6 +11,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
+import 'nearby_pairing.dart';
 import 'pair_envelope.dart';
 import 'qr_scanner_page.dart';
 
@@ -124,6 +125,31 @@ class _PairingCode extends StatelessWidget {
           label: const Text('Copy code'),
         ),
       ],
+    );
+  }
+}
+
+/// Between the nearby section and the code-based ways to pair.
+class _OrUseACode extends StatelessWidget {
+  const _OrUseACode();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 24),
+      child: Row(
+        children: [
+          const Expanded(child: Divider()),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Text(
+              'Or use a code',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+          ),
+          const Expanded(child: Divider()),
+        ],
+      ),
     );
   }
 }
@@ -394,6 +420,10 @@ class _InviteTabState extends State<_InviteTab> {
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
+          if (widget.retryRequest == null && result == null) ...[
+            const NearbyInviteSection(),
+            const _OrUseACode(),
+          ],
           if (widget.retryRequest == null)
             _PasteField(
               label: 'Code from the new device',
@@ -454,6 +484,7 @@ class _JoinTabState extends State<_JoinTab> {
   static const _giveUpAfter = Duration(minutes: 10);
 
   String? _requestCode;
+  String? _deviceName;
   String? _loadError;
   bool _done = false;
 
@@ -492,6 +523,7 @@ class _JoinTabState extends State<_JoinTab> {
       final deviceName = await suggestedDeviceName();
       if (!mounted) return;
       setState(() {
+        _deviceName = deviceName;
         _requestCode = PairEnvelope(
           kind: PairEnvelopeKind.request,
           bytes: bytes,
@@ -588,6 +620,10 @@ class _JoinTabState extends State<_JoinTab> {
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
+          if (_deviceName != null) ...[
+            NearbyJoinSection(name: _deviceName!),
+            const _OrUseACode(),
+          ],
           if (_requestCode == null)
             const CircularProgressIndicator()
           else

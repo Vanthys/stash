@@ -172,6 +172,15 @@ Routing is per recipient: each envelope goes to a member over the LAN when it's 
 * **Delivery ack:** anyone can replay an advert with their own address. So a connection is one exchange: the sender writes its frames and closes its side, and the receiver applies them and, only if every one applied, answers with an Ed25519 signature over all of them. A frame it can't open yet, for example from an epoch it hasn't caught up to, gets no ack, so the envelope also waits in the relay mailbox. The sender counts the delivery only if the intended member signed it, and otherwise uses the relay and passes over the peer for 30 seconds. The ack is signed, not keyed to the epoch, so it also works between devices on different epochs, which is when rotations and catch-up messages travel.
 * **Catch-up:** when a member appears on the network, each side resends its unsent membership messages, every item, removal and group name, and its unsynced items. The full set goes over the LAN only, never to the relay: anything the member missed is already in its mailbox. A member whose delivery failed is caught up again once its cooldown runs out, or when it's found again.
 * **Blobs:** a device opening an attachment it doesn't have asks nearby members first (`BlobRequest`, answered in 1 MiB chunks), then the relay. The blob store is content-addressed, so wrong bytes never land under the requested id.
+* **Nearby pairing** (`core/session/src/nearby.rs`): a device on the join screen advertises a separate service, `_stash-pair._tcp`, with the name it suggests (unverified) and its own listener. A member on the invite screen browses for it and connects. On that one connection (`PairFrame`):
+  1. The inviter sends a commitment `HMAC("stash-pair-commit", inviter_join ‖ nonce_i)`.
+  2. The joiner answers with its join and `nonce_j`.
+  3. The inviter reveals its join and `nonce_i`, which the joiner checks against the commitment.
+  4. Both show `HMAC("stash-pair-code", inviter_join ‖ joiner_join ‖ nonce_i ‖ nonce_j)` as a 6-digit code. The commitment keeps an impersonator from choosing keys after seeing the other side's nonce until the codes collide, so it gets one guess in a million.
+  5. The joiner's user confirms (`Confirm`), the inviter's user confirms, and only then does the inviter admit the device and send `Accept`: the pair response, plus its relay URL and passphrase encrypted to the joiner's X25519 key.
+  6. The joiner applies the response only if it comes from the join it saw revealed, then answers `Done`.
+
+  A cancel or a closed connection at any step admits nothing. Each side gives the users two minutes, and a joiner that's already pairing answers `Busy`.
 
 ---
 
@@ -179,7 +188,7 @@ Routing is per recipient: each envelope goes to a member over the LAN when it's 
 
 | Classification | Opcode | Description |
 | --- | --- | --- |
-| **Membership** | `PAIR_REQUEST` / `_RESPONSE` | Out-of-band QR/code handshake establishing shared group secrets. |
+| **Membership** | `PAIR_REQUEST` / `_RESPONSE` | Out-of-band QR/code handshake establishing shared group secrets, or the same over a direct connection with a compared 6-digit code (nearby pairing, section 6). |
 |  | `EPOCH_ROTATE` | Broadcasts a fresh epoch secret after a membership change, individually wrapped (X25519 ECDH) per remaining device. Double-delivered — regular channel *and* every recipient's stable control token. See sections 9 and 9.6. |
 |  | `EPOCH_CATCHUP_REQUEST` / `_RESPONSE` | Lets a device that missed a rotation (offline, or newly joined) request a fresh per-device wrap of the *current* epoch secret from any active peer. Travels exclusively over the control channel — see section 9.6. |
 | **Sync Log** | `LOG_PUSH` | Pushes a batch of signed item mutations (adds/edits/deletions). |

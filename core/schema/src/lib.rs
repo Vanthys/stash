@@ -551,6 +551,52 @@ pub enum DirectFrame {
     Ack(#[serde(with = "BigArray")] [u8; 64]),
 }
 
+/// One frame of a nearby pairing (technical.md section 6), in this order over
+/// one connection the inviter opens: `Commit`, `Hello`, `Reveal`, then
+/// `Confirm` from the joiner, `Accept` and `Done`. Either side may send
+/// `Cancel`, or just close, instead of its next frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PairFrame {
+    /// The inviter's `pair_commitment` to its join and nonce.
+    Commit([u8; 32]),
+    /// The joiner's request and nonce.
+    Hello {
+        join: MembershipOp,
+        nonce: [u8; 32],
+    },
+    /// What the inviter committed to.
+    Reveal {
+        join: MembershipOp,
+        nonce: [u8; 32],
+    },
+    /// The joiner's user saw the same code.
+    Confirm,
+    Cancel,
+    /// Admitted. `relay` is a `PairRelay` encrypted to the joiner.
+    Accept {
+        response: PairResponse,
+        relay: Option<SealedBytes>,
+    },
+    /// The joiner applied the response.
+    Done,
+    /// The joiner is pairing with another device already.
+    Busy,
+}
+
+/// Pairwise-encrypted bytes, see `DeviceIdentity::wrap_bytes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedBytes {
+    pub nonce: [u8; 12],
+    pub ciphertext: Vec<u8>,
+}
+
+/// The inviter's relay, which the joiner moves to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairRelay {
+    pub url: String,
+    pub passphrase: Option<String>,
+}
+
 #[cfg(test)]
 mod signed_type_wire_tests {
     use super::*;
@@ -749,6 +795,32 @@ mod golden_tests {
         golden(
             &DirectFrame::Ack([2u8; 64]),
             "0502020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202",
+        );
+    }
+
+    #[test]
+    fn pair_frames() {
+        golden(
+            &PairFrame::Commit([1u8; 32]),
+            "000101010101010101010101010101010101010101010101010101010101010101",
+        );
+        golden(&PairFrame::Confirm, "03");
+        golden(&PairFrame::Cancel, "04");
+        golden(&PairFrame::Done, "06");
+        golden(&PairFrame::Busy, "07");
+        golden(
+            &PairRelay {
+                url: "u".to_string(),
+                passphrase: Some("p".to_string()),
+            },
+            "0175010170",
+        );
+        golden(
+            &SealedBytes {
+                nonce: [1u8; 12],
+                ciphertext: vec![2u8],
+            },
+            "0101010101010101010101010102",
         );
     }
 

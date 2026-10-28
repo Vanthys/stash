@@ -16,4 +16,7 @@ List<SingleChildWidget> stashProviders(StashService Function() create) => [
   ListenableProvider<DevicesModel>(
     create: (context) => context.read<StashService>().devices,
   ),
+  ListenableProvider<NearbyModel>(
+    create: (context) => context.read<StashService>().nearby,
+  ),
 ];

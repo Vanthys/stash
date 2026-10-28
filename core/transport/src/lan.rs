@@ -1,6 +1,7 @@
-//! LAN presence over mDNS (technical.md section 6). A device advertises only
-//! an opaque token next to its port; telling which member it belongs to is
-//! the caller's job, since that takes the epoch secret.
+//! LAN presence over mDNS (technical.md section 6). A member
+//! advertises only an opaque token next to its port; telling which member it
+//! belongs to is the caller's job, since that takes the epoch secret. A device
+//! waiting to join advertises a separate service with the name it suggests.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -8,8 +9,12 @@ use mdns_sd::{Receiver, ServiceDaemon, ServiceEvent, ServiceInfo};
 use stash_schema::hex;
 
 pub const SERVICE_TYPE: &str = "_stash._tcp.local.";
+pub const PAIR_SERVICE_TYPE: &str = "_stash-pair._tcp.local.";
 
+/// The TXT key of the presence token, hex.
 const TOKEN_KEY: &str = "t";
+/// The TXT key of a joining device's suggested name.
+const NAME_KEY: &str = "n";
 
 #[derive(Debug)]
 pub struct LanError(mdns_sd::Error);
@@ -35,7 +40,8 @@ pub enum Presence {
         /// The advert's mDNS name, to match a later `Gone`.
         name: String,
         addrs: Vec<SocketAddr>,
-        token: Vec<u8>,
+        /// The presence token, or the suggested name of a joining device.
+        value: String,
     },
     Gone {
         name: String,
@@ -46,6 +52,8 @@ pub enum Presence {
 /// the advert and stops the mDNS daemon.
 pub struct LanPresence {
     daemon: ServiceDaemon,
+    service_type: &'static str,
+    key: &'static str,
     /// Random per run, so the name links nothing across runs.
     instance: String,
     port: u16,
@@ -53,10 +61,22 @@ pub struct LanPresence {
 }
 
 impl LanPresence {
+    /// Members, for sync.
     pub fn start(port: u16) -> Result<Self, LanError> {
+        Self::start_service(SERVICE_TYPE, TOKEN_KEY, port)
+    }
+
+    /// Devices waiting to join, for nearby pairing.
+    pub fn start_pairing(port: u16) -> Result<Self, LanError> {
+        Self::start_service(PAIR_SERVICE_TYPE, NAME_KEY, port)
+    }
+
+    fn start_service(service_type: &'static str, key: &'static str, port: u16) -> Result<Self, LanError> {
         let instance = format!("stash-{}", hex::encode(&stash_crypto::random_secret()[..8]));
         Ok(Self {
             daemon: ServiceDaemon::new()?,
+            service_type,
+            key,
             instance,
             port,
             advertised: None,
@@ -65,9 +85,23 @@ impl LanPresence {
 
     /// Advertises `token`, replacing the previous advert.
     pub fn advertise(&mut self, token: &[u8; 32]) -> Result<(), LanError> {
-        let properties = [(TOKEN_KEY, hex::encode(token))];
+        self.advertise_value(&hex::encode(token))
+    }
+
+    /// Advertises the name a joining device suggests for itself.
+    pub fn advertise_name(&mut self, name: &str) -> Result<(), LanError> {
+        // A TXT entry holds 255 bytes, key included.
+        let mut end = name.len().min(200);
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.advertise_value(&name[..end])
+    }
+
+    fn advertise_value(&mut self, value: &str) -> Result<(), LanError> {
+        let properties = [(self.key, value)];
         let info = ServiceInfo::new(
-            SERVICE_TYPE,
+            self.service_type,
             &self.instance,
             &format!("{}.local.", self.instance),
             (),
@@ -90,8 +124,9 @@ impl LanPresence {
 
     pub fn browse(&self) -> Result<Browser, LanError> {
         Ok(Browser {
-            events: self.daemon.browse(SERVICE_TYPE)?,
-            own: format!("{}.{SERVICE_TYPE}", self.instance),
+            events: self.daemon.browse(self.service_type)?,
+            own: format!("{}.{}", self.instance, self.service_type),
+            key: self.key,
         })
     }
 }
@@ -106,6 +141,7 @@ impl Drop for LanPresence {
 pub struct Browser {
     events: Receiver<ServiceEvent>,
     own: String,
+    key: &'static str,
 }
 
 impl Browser {
@@ -115,7 +151,7 @@ impl Browser {
         loop {
             let presence = match self.events.recv_async().await.ok()? {
                 ServiceEvent::ServiceResolved(service) => {
-                    let Some(token) = service.get_property_val_str(TOKEN_KEY).and_then(hex::decode) else {
+                    let Some(value) = service.get_property_val_str(self.key).map(str::to_string) else {
                         continue;
                     };
                     let addrs = service
@@ -128,7 +164,7 @@ impl Browser {
                     Presence::Seen {
                         name: service.fullname.clone(),
                         addrs,
-                        token,
+                        value,
                     }
                 }
                 ServiceEvent::ServiceRemoved(_, name) => Presence::Gone { name },
@@ -160,8 +196,8 @@ mod tests {
 
         let seen = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if let Some(Presence::Seen { token, addrs, .. }) = browser.next().await
-                    && token == [9u8; 32]
+                if let Some(Presence::Seen { value, addrs, .. }) = browser.next().await
+                    && value == hex::encode(&[9u8; 32])
                 {
                     return addrs;
                 }
@@ -170,5 +206,33 @@ mod tests {
         .await
         .expect("the advert should arrive");
         assert!(seen.iter().all(|addr| addr.port() == 4242));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn a_joining_device_is_seen_with_its_name() {
+        let mut joiner = LanPresence::start_pairing(4244).unwrap();
+        let inviter = LanPresence::start_pairing(4245).unwrap();
+        // Members don't see it.
+        let member = LanPresence::start(4246).unwrap();
+        let members = member.browse().unwrap();
+        let browser = inviter.browse().unwrap();
+        joiner.advertise_name("Laptop").unwrap();
+
+        let name = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(Presence::Seen { value, .. }) = browser.next().await {
+                    return value;
+                }
+            }
+        })
+        .await
+        .expect("the advert should arrive");
+        assert_eq!(name, "Laptop");
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), members.next())
+                .await
+                .is_err()
+        );
     }
 }
