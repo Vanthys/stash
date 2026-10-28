@@ -501,6 +501,13 @@ pub struct WireEnvelope {
     pub signature: [u8; 64],
 }
 
+/// What a `DirectFrame::Ack` signs: every frame the receiver got, length-prefixed.
+pub fn direct_ack_signing_bytes(frames: &[Vec<u8>]) -> Vec<u8> {
+    let mut buf = b"stash-direct-ack".to_vec();
+    buf.extend_from_slice(&framing::encode_frames(frames));
+    buf
+}
+
 impl WireEnvelope {
     pub fn signing_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -523,6 +530,25 @@ pub struct ControlEnvelope {
     pub sender_id: DeviceId,
     pub nonce: [u8; 12],
     pub ciphertext: Vec<u8>,
+}
+
+/// One frame of a LAN connection (technical.md section 6). The sender writes
+/// its frames and closes its side; the receiver answers with an `Ack`, or with
+/// a blob for a `BlobRequest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DirectFrame {
+    Mailbox(WireEnvelope),
+    Control(ControlEnvelope),
+    /// Asks for the encrypted blob. The answer is `BlobChunk`s and a `BlobEnd`.
+    BlobRequest(BlobId),
+    BlobChunk(Vec<u8>),
+    BlobEnd {
+        found: bool,
+    },
+    /// The receiver's signature over `direct_ack_signing_bytes` of the frames
+    /// it got, so the sender knows they reached that device and not whoever
+    /// answered at its address.
+    Ack(#[serde(with = "BigArray")] [u8; 64]),
 }
 
 #[cfg(test)]
@@ -711,6 +737,19 @@ mod golden_tests {
             named_at: 3,
         });
         golden(&entry, "000201010101010101010101010101010101047472697003");
+    }
+
+    #[test]
+    fn direct_frames() {
+        golden(
+            &DirectFrame::BlobRequest([1u8; 32]),
+            "020101010101010101010101010101010101010101010101010101010101010101",
+        );
+        golden(&DirectFrame::BlobEnd { found: true }, "0401");
+        golden(
+            &DirectFrame::Ack([2u8; 64]),
+            "0502020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202",
+        );
     }
 
     #[test]

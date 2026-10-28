@@ -85,7 +85,11 @@ class _SettingsPageState extends State<SettingsPage> {
               };
         return '$mode · ${theme.useSystemColors ? 'system colors' : '${theme.accent.label} accent'}';
       case _Group.sync:
-        if (!service.hasRelay) return 'No relay · items stay on this device';
+        if (!service.hasRelay) {
+          return service.sync.lanSyncOn
+              ? 'No relay · syncs on this network'
+              : 'No relay · items stay on this device';
+        }
         if (service.sync.syncError != null) {
           return 'Relay problem · tap for details';
         }
@@ -298,8 +302,10 @@ class _RelayStatus extends StatelessWidget {
     if (!service.hasRelay) {
       icon = Icons.cloud_off_outlined;
       title = 'No relay configured';
-      detail =
-          'Items stay on this device and nothing syncs. Tap to add a relay.';
+      detail = service.sync.lanSyncOn
+          ? 'Devices sync when they share a network. Tap to add a relay for '
+                'syncing from anywhere.'
+          : 'Items stay on this device and nothing syncs. Tap to add a relay.';
       background = scheme.surfaceContainerHighest;
       foreground = scheme.onSurface;
     } else if (service.sync.syncError != null) {
@@ -396,6 +402,24 @@ class _SyncSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        SwitchListTile(
+          title: const Text('Sync on this network'),
+          subtitle: const Text(
+            'Find your devices on the same Wi-Fi and sync with them directly, '
+            'without the relay',
+          ),
+          value: service.lanSyncOn,
+          onChanged: (on) async {
+            try {
+              await service.setLanSync(on);
+            } catch (e) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text('$e')));
+              }
+            }
+          },
+        ),
         SwitchListTile(
           title: const Text('Background sync'),
           subtitle: const Text(

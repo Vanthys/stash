@@ -5,6 +5,7 @@ import '../../core/widgets/text_prompt_dialog.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
+import '../../core/utils/relative_time.dart';
 import '../pairing/pairing_page.dart';
 import 'readvert.dart';
 
@@ -68,11 +69,13 @@ class _DeviceTile extends StatelessWidget {
         member.isSelf ? 'This device' : (nickname ?? 'Device $_fingerprint'),
       ),
       subtitle: Text(
-        !pending
+        pending
+            ? (service.isWatchingPending
+                  ? 'Waiting to connect · $_fingerprint'
+                  : 'Not connected yet · $_fingerprint')
+            : member.isSelf
             ? _fingerprint
-            : service.isWatchingPending
-            ? 'Waiting to connect · $_fingerprint'
-            : 'Not connected yet · $_fingerprint',
+            : '${_reach(context)} · $_fingerprint',
       ),
       onTap: member.isSelf ? null : () => _editNickname(context),
       trailing: member.isSelf
@@ -98,6 +101,17 @@ class _DeviceTile extends StatelessWidget {
               ],
             ),
     );
+  }
+
+  /// How this device is reached: on the network, or else through the relay.
+  String _reach(BuildContext context) {
+    if (member.nearby) return 'On this network';
+    final seen = member.lastSeenMs;
+    final hasRelay = context.read<StashService>().hasRelay;
+    final via = hasRelay ? 'Via relay' : 'Not on this network';
+    if (seen == null) return via;
+    final when = formatRelative(DateTime.fromMillisecondsSinceEpoch(seen));
+    return '$via · on this network $when';
   }
 
   /// Nicknames are local only and never broadcast.

@@ -1,0 +1,156 @@
+use std::sync::Arc;
+
+use super::*;
+use stash_crypto::DeviceIdentity;
+use stash_schema::{ItemOp, LogEntry};
+use stash_transport::DirectListener;
+
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+fn now() -> u64 {
+    1_700_000_000_000
+}
+
+/// Two members on the same epoch, without pairing.
+fn group(a: Engine, b: Engine) -> (Engine, Engine) {
+    let (mut a, mut b) = (a, b);
+    a.apply_membership_op(&b.own_join_op()).unwrap();
+    b.apply_membership_op(&a.own_join_op()).unwrap();
+    b.epoch = a.current_epoch().cloned();
+    (a, b)
+}
+
+/// Serves every connection to the returned address with `engine`.
+async fn serving(engine: Arc<AsyncMutex<Engine>>) -> SocketAddr {
+    let listener = DirectListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut conn, _)) = listener.accept().await {
+            let engine = Arc::clone(&engine);
+            tokio::spawn(async move { serve(&mut conn, &engine, now(), TIMEOUT).await });
+        }
+    });
+    addr
+}
+
+fn item_frame(from: &mut Engine, to: DeviceId, text: &str) -> (Vec<u8>, stash_schema::ItemId) {
+    let op = from.add_item(now(), text, Vec::new(), None).unwrap();
+    let ItemOp::Add(item) = &op else { unreachable!() };
+    let item_id = item.item_id;
+    let (_token, envelope) = from.seal_for(to, &LogEntry::Item(op)).unwrap();
+    (mailbox_frame(envelope), item_id)
+}
+
+#[tokio::test]
+async fn a_delivery_is_applied_and_signed_for_by_the_recipient() {
+    let (mut a, b) = group(
+        Engine::new_genesis(DeviceIdentity::generate()),
+        Engine::new_genesis(DeviceIdentity::generate()),
+    );
+    let b_id = b.device_id();
+    let b_key = a.member_key(&b_id).unwrap();
+    let b = Arc::new(AsyncMutex::new(b));
+    let addr = serving(Arc::clone(&b)).await;
+
+    let (frame, item_id) = item_frame(&mut a, b_id, "over the LAN");
+    deliver(addr, &b_key, &[frame], TIMEOUT).await.unwrap();
+    assert_eq!(b.lock().await.get_item(&item_id).unwrap().text, "over the LAN");
+}
+
+#[tokio::test]
+async fn an_ack_from_another_device_is_not_a_delivery() {
+    let (mut a, b) = group(
+        Engine::new_genesis(DeviceIdentity::generate()),
+        Engine::new_genesis(DeviceIdentity::generate()),
+    );
+    let b_id = b.device_id();
+    let b_key = a.member_key(&b_id).unwrap();
+    // Someone else answers at the address B advertised.
+    let stranger = Arc::new(AsyncMutex::new(Engine::new_genesis(DeviceIdentity::generate())));
+    let addr = serving(stranger).await;
+
+    let (frame, _) = item_frame(&mut a, b_id, "misdirected");
+    assert!(matches!(
+        deliver(addr, &b_key, &[frame], TIMEOUT).await,
+        Err(SyncError::NoAck)
+    ));
+}
+
+#[tokio::test]
+async fn a_frame_that_does_not_apply_gets_no_ack() {
+    let (mut a, b) = group(
+        Engine::new_genesis(DeviceIdentity::generate()),
+        Engine::new_genesis(DeviceIdentity::generate()),
+    );
+    let b_id = b.device_id();
+    let b_key = a.member_key(&b_id).unwrap();
+    // B doesn't know this sender, so it can't open what it sealed.
+    let mut stranger = Engine::new_genesis(DeviceIdentity::generate());
+    stranger.apply_membership_op(&b.own_join_op()).unwrap();
+    let b = Arc::new(AsyncMutex::new(b));
+    let addr = serving(Arc::clone(&b)).await;
+
+    let (good, item_id) = item_frame(&mut a, b_id, "applies");
+    let (bad, _) = item_frame(&mut stranger, b_id, "doesn't");
+    assert!(matches!(
+        deliver(addr, &b_key, &[good, bad], TIMEOUT).await,
+        Err(SyncError::NoAck)
+    ));
+    assert!(
+        b.lock().await.get_item(&item_id).is_some(),
+        "what applied stays applied"
+    );
+}
+
+#[tokio::test]
+async fn a_peer_that_never_answers_is_not_a_delivery() {
+    let (mut a, b) = group(
+        Engine::new_genesis(DeviceIdentity::generate()),
+        Engine::new_genesis(DeviceIdentity::generate()),
+    );
+    let b_id = b.device_id();
+    let b_key = a.member_key(&b_id).unwrap();
+    // Takes the frames and keeps the connection open without answering.
+    let listener = DirectListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut conn, _) = listener.accept().await.unwrap();
+        while let Ok(Some(_)) = conn.recv_frame().await {}
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    });
+
+    let (frame, _) = item_frame(&mut a, b_id, "into the void");
+    let result = deliver(addr, &b_key, &[frame], Duration::from_millis(300)).await;
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn a_blob_is_fetched_in_pieces_and_a_missing_one_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = Engine::new_genesis_with_storage(DeviceIdentity::generate(), dir.path(), [7u8; 32]).unwrap();
+    // Over one chunk, to cover reassembly.
+    let plaintext = vec![42u8; BLOB_CHUNK + 10];
+    let attachment = b
+        .store_attachment("big.bin", "application/octet-stream", &plaintext, None)
+        .unwrap();
+    let ciphertext = b.attachment_ciphertext(&attachment.blob_id).unwrap().unwrap();
+    let addr = serving(Arc::new(AsyncMutex::new(b))).await;
+
+    let fetched = fetch_blob(addr, &attachment.blob_id, TIMEOUT).await.unwrap();
+    assert_eq!(fetched, Some(ciphertext));
+    assert_eq!(fetch_blob(addr, &[0u8; 32], TIMEOUT).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_peer_that_stays_open_does_not_hold_the_engine() {
+    let b = Arc::new(AsyncMutex::new(Engine::new_genesis(DeviceIdentity::generate())));
+    let addr = serving(Arc::clone(&b)).await;
+
+    let _open = DirectConnection::connect(addr).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), b.lock()).await.is_ok(),
+        "an idle LAN peer must not block every other engine call"
+    );
+}

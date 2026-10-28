@@ -1,13 +1,22 @@
 use super::*;
 
 impl StashHandle {
-    /// Starts background sync, replacing any running loop. `direct_listen_addr` also accepts LAN peers.
-    pub async fn sync_start(&self, direct_listen_addr: Option<String>) -> Result<(), ApiError> {
-        Ok(self.session.start_sync(direct_listen_addr).await?)
+    /// Starts polling the relay, replacing any running loop.
+    pub async fn sync_start(&self) -> Result<(), ApiError> {
+        Ok(self.session.start_sync().await?)
     }
 
     pub async fn sync_stop(&self) {
         self.session.stop_sync().await;
+    }
+
+    /// Starts syncing with devices on the same network, found over mDNS.
+    pub async fn lan_start(&self) -> Result<(), ApiError> {
+        Ok(self.session.start_lan().await?)
+    }
+
+    pub async fn lan_stop(&self) {
+        self.session.stop_lan().await;
     }
 
     /// Switches relays without reopening. `None` means no relay. A running

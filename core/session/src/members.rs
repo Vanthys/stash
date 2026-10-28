@@ -57,8 +57,8 @@ impl Session {
         let control = engine.seal_for_control_all_members(&entry)?;
         drop(engine);
 
-        Outbound::Mailbox(sealed).send(&self.relay()).await?;
-        Outbound::Control(control).send(&self.relay()).await?;
+        self.deliver(Outbound::Mailbox(sealed)).await?;
+        self.deliver(Outbound::Control(control)).await?;
         Ok(())
     }
 

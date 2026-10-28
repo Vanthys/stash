@@ -72,6 +72,7 @@ class _HomePageState extends State<HomePage> {
       (s) => s.removedFromGroup,
     );
     final syncError = context.select<SyncModel, String?>((s) => s.syncError);
+    final lanSyncOn = context.select<SyncModel, bool>((s) => s.lanSyncOn);
     final syncing = context.select<SyncModel, bool>((s) => s.syncing);
     final hasItems = items.items.isNotEmpty;
     return PopScope(
@@ -104,10 +105,11 @@ class _HomePageState extends State<HomePage> {
                     isError: true,
                     onAction: () => _confirmReset(context),
                   )
-                else if (!hasRelay)
+                // Without a relay, syncing on the network is a full setup.
+                else if (!hasRelay && !lanSyncOn)
                   _StatusBanner(
                     icon: Icons.cloud_off_outlined,
-                    text: 'No relay configured — items stay on this device and nothing syncs.',
+                    text: 'No relay and network sync is off — items stay on this device.',
                     actionLabel: 'Set up relay',
                     onAction: () => Navigator.of(context).push(
                       MaterialPageRoute(

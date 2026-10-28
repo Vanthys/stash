@@ -1,20 +1,17 @@
-//! Runs `Engine`'s seal/open over the relay mailbox and direct LAN TCP.
-//! Callers decide when and with whom to sync.
+//! Runs `Engine`'s seal/open over the relay mailbox; `direct` does the same
+//! over the LAN. Callers decide when and with whom to sync.
 //!
 //! `EpochRotate` is delivered twice: on the regular mailbox and on each
 //! member's stable control token. A device that missed a rotation can't read
 //! the regular copy, since it's sealed under the epoch it lacks. Catch-up
 //! requests and responses use the control channel for the same reason.
 
-use std::net::SocketAddr;
-use std::time::Duration;
-
 use stash_schema::version::{self, Received, VersionError};
-use stash_schema::{ControlEnvelope, DeviceId, LogEntry, MailboxToken, WireEnvelope};
-use stash_transport::{DirectConnection, DirectError, MailboxClient, TransportError};
+use stash_schema::{DeviceId, LogEntry, WireEnvelope};
+use stash_transport::{DirectError, MailboxClient, TransportError};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::{Engine, EngineError};
+use crate::{ControlFor, Engine, EngineError, SealedFor};
 
 #[derive(Debug)]
 pub enum SyncError {
@@ -23,6 +20,8 @@ pub enum SyncError {
     Direct(DirectError),
     /// The other device speaks another protocol version.
     Incompatible(VersionError),
+    /// A LAN peer didn't sign for what it was sent, so it may not have it.
+    NoAck,
 }
 
 impl From<EngineError> for SyncError {
@@ -50,6 +49,7 @@ impl std::fmt::Display for SyncError {
             SyncError::Transport(e) => write!(f, "{e}"),
             SyncError::Direct(e) => write!(f, "{e}"),
             SyncError::Incompatible(e) => write!(f, "{e}"),
+            SyncError::NoAck => write!(f, "the LAN peer didn't confirm the delivery"),
         }
     }
 }
@@ -121,8 +121,8 @@ pub async fn broadcast(engine: &Engine, client: &MailboxClient, entry: &LogEntry
 
 /// Pushes the output of `Engine::seal_for_all_members`. Needs no engine, so
 /// callers can release the engine lock before the network calls.
-pub async fn push_sealed(client: &MailboxClient, sealed: Vec<(MailboxToken, WireEnvelope)>) -> Result<(), SyncError> {
-    for (token, envelope) in sealed {
+pub async fn push_sealed(client: &MailboxClient, sealed: Vec<SealedFor>) -> Result<(), SyncError> {
+    for (_, token, envelope) in sealed {
         let bytes = version::encode(&envelope);
         client.push(&token, bytes).await?;
     }
@@ -130,8 +130,8 @@ pub async fn push_sealed(client: &MailboxClient, sealed: Vec<(MailboxToken, Wire
 }
 
 /// Pushes control envelopes, see `push_sealed`.
-pub async fn push_control(client: &MailboxClient, sealed: Vec<ControlEnvelope>) -> Result<(), SyncError> {
-    for envelope in sealed {
+pub async fn push_control(client: &MailboxClient, sealed: Vec<ControlFor>) -> Result<(), SyncError> {
+    for (_, envelope) in sealed {
         let bytes = version::encode(&envelope);
         client.push(&envelope.control_token, bytes).await?;
     }
@@ -158,13 +158,13 @@ pub fn seal_removal_notice(
     removed: DeviceId,
     leave: &stash_schema::MembershipOp,
     rotate: &stash_schema::EpochRotate,
-) -> Result<Vec<ControlEnvelope>, EngineError> {
+) -> Result<Vec<ControlFor>, EngineError> {
     [
         LogEntry::Membership(leave.clone()),
         LogEntry::EpochRotate(rotate.clone()),
     ]
     .iter()
-    .map(|entry| engine.seal_for_control(removed, entry))
+    .map(|entry| Ok((removed, engine.seal_for_control(removed, entry)?)))
     .collect()
 }
 
@@ -224,87 +224,6 @@ pub async fn poll_pair_responses(
         Some(e) if responses.is_empty() => Err(SyncError::Incompatible(e)),
         _ => Ok(responses),
     }
-}
-
-pub async fn send_over_direct(
-    conn: &mut DirectConnection,
-    engine: &Engine,
-    recipient: DeviceId,
-    entry: &LogEntry,
-) -> Result<(), SyncError> {
-    let (_token, envelope) = engine.seal_for(recipient, entry)?;
-    let bytes = version::encode(&envelope);
-    conn.send_frame(&bytes).await?;
-    Ok(())
-}
-
-/// Applies frames until the peer closes its write side.
-pub async fn recv_over_direct(
-    conn: &mut DirectConnection,
-    engine: &mut Engine,
-    now_ms: u64,
-) -> Result<SyncSummary, SyncError> {
-    let frames = recv_frames(conn).await?;
-    Ok(apply_mailbox_frames(engine, now_ms, frames))
-}
-
-/// `recv_over_direct` for a shared engine: reads every frame first and locks
-/// only to apply them. The peer decides when it closes, so this gives up
-/// after `timeout`.
-pub async fn recv_over_direct_shared(
-    conn: &mut DirectConnection,
-    engine: &AsyncMutex<Engine>,
-    now_ms: u64,
-    timeout: Duration,
-) -> Result<SyncSummary, SyncError> {
-    let frames = tokio::time::timeout(timeout, recv_frames(conn))
-        .await
-        .map_err(|_| DirectError::Io(std::io::ErrorKind::TimedOut.into()))??;
-    Ok(apply_mailbox_frames(&mut *engine.lock().await, now_ms, frames))
-}
-
-async fn recv_frames(conn: &mut DirectConnection) -> Result<Vec<Vec<u8>>, SyncError> {
-    let mut frames = Vec::new();
-    while let Some(bytes) = conn.recv_frame().await? {
-        frames.push(bytes);
-    }
-    Ok(frames)
-}
-
-/// Informational only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SendPath {
-    Direct,
-    Relay,
-}
-
-/// Tries direct LAN first if `known_addr` is set, falling back to the relay
-/// on any failure or timeout. Errors only if the relay also fails.
-pub async fn send_to_peer(
-    engine: &Engine,
-    recipient: DeviceId,
-    entry: &LogEntry,
-    known_addr: Option<SocketAddr>,
-    mailbox_client: &MailboxClient,
-    direct_timeout: Duration,
-) -> Result<SendPath, SyncError> {
-    if let Some(addr) = known_addr {
-        let attempt = async {
-            let mut conn = DirectConnection::connect(addr).await?;
-            send_over_direct(&mut conn, engine, recipient, entry).await
-        };
-        if tokio::time::timeout(direct_timeout, attempt)
-            .await
-            .is_ok_and(|r| r.is_ok())
-        {
-            return Ok(SendPath::Direct);
-        }
-    }
-
-    let (token, envelope) = engine.seal_for(recipient, entry)?;
-    let bytes = version::encode(&envelope);
-    mailbox_client.push(&token, bytes).await?;
-    Ok(SendPath::Relay)
 }
 
 #[cfg(test)]

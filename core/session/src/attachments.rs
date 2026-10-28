@@ -37,11 +37,15 @@ impl Session {
             };
             match engine.attachment_plaintext(&attachment) {
                 Ok(plaintext) => return Ok(Some(plaintext)),
-                // Metadata synced but the blob didn't. Fetch it from the relay on demand.
+                // Metadata synced but the blob didn't. Fetch it on demand,
+                // from a device on the LAN if one has it, else the relay.
                 Err(AttachmentError::BlobMissing) => attachment,
                 Err(e) => return Err(e.into()),
             }
         };
+        if self.fetch_blob_nearby(&blob_id).await {
+            return Ok(Some(self.engine.lock().await.attachment_plaintext(&attachment)?));
+        }
         let events = self.events.clone();
         let ciphertext = self
             .relay()
