@@ -22,9 +22,7 @@ Future<void> _open(WidgetTester tester, {required bool lanSyncOn}) async {
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('with LAN sync off, searching waits to be asked', (
-    tester,
-  ) async {
+  testWidgets('with LAN sync off, searching waits to be asked', (tester) async {
     await _open(tester, lanSyncOn: false);
     expect(find.text('Find nearby devices'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
