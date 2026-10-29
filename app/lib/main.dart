@@ -17,7 +17,6 @@ import 'src/core/utils/looks_like_url.dart';
 import 'src/core/widgets/title_bar.dart';
 import 'src/features/home/home_page.dart';
 import 'src/features/onboarding/onboarding_page.dart';
-import 'src/features/pairing/pairing_page.dart';
 import 'src/rust/frb_generated.dart';
 
 Future<void> main() async {
@@ -127,12 +126,14 @@ class _RootState extends State<_Root> {
             );
           },
         );
-      case StashLifecycle.needsOnboarding:
+      // One page for all of onboarding, so its steps survive the lifecycle
+      // changes in between.
+      case StashLifecycle.needsOnboarding || StashLifecycle.joining:
         return const OnboardingPage();
-      case StashLifecycle.joining:
-        return const PairingPage(joiningFresh: true);
       case StashLifecycle.ready:
-        return const HomePage();
+        return service.addingFirstDevice
+            ? const OnboardingPage()
+            : const HomePage();
     }
   }
 }

@@ -78,6 +78,7 @@ impl Session {
 
     /// `join` after the response applied.
     pub(crate) async fn finish_join(self: &Arc<Self>, relay: Option<Relay>) -> Result<(), SessionError> {
+        self.membership_changed();
         if relay.is_some() {
             self.set_relay(relay).await?;
         }

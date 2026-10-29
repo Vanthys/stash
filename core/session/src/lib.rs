@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use stash_schema::version::VersionError;
 use stash_storage::{StorageError, ThumbnailStore};
 use stash_transport::{DirectError, MailboxClient, TransportError};
-use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 
 use stash_engine::background::BackgroundSync;
 use stash_engine::sync::{self, SyncError};
@@ -301,6 +301,8 @@ pub struct Session {
     removal_reported: StdMutex<bool>,
     /// Nearby pairing, while a pairing screen is open.
     nearby: StdMutex<nearby::Nearby>,
+    /// Wakes the LAN presence loop when membership or the epoch changes.
+    presence_recheck: Arc<Notify>,
     thumbnails: ThumbnailStore,
 }
 
@@ -334,6 +336,7 @@ impl Session {
             unsent: StdMutex::default(),
             removal_reported: StdMutex::default(),
             nearby: StdMutex::default(),
+            presence_recheck: Arc::default(),
             thumbnails,
         })
     }
@@ -446,7 +449,11 @@ impl Session {
     async fn report_inbound(&self) {
         let mut engine = self.engine.lock().await;
         let mut out = Vec::new();
-        for change in engine.take_membership_changes() {
+        let changes = engine.take_membership_changes();
+        if !changes.is_empty() {
+            self.membership_changed();
+        }
+        for change in changes {
             out.push(match change {
                 MembershipChange::Joined(device_id) => SessionEvent::MemberJoined(device_id),
                 MembershipChange::Left(device_id) => SessionEvent::MemberLeft(device_id),

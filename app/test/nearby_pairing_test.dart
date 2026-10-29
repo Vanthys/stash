@@ -1,0 +1,38 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:stash/src/core/services/stash_providers.dart';
+import 'package:stash/src/core/services/stash_service.dart';
+import 'package:stash/src/features/pairing/nearby_pairing.dart';
+
+Future<void> _open(WidgetTester tester, {required bool lanSyncOn}) async {
+  final service = StashService();
+  service.sync.lanSyncOn = lanSyncOn;
+  await tester.pumpWidget(
+    MultiProvider(
+      providers: stashProviders(() => service),
+      child: MaterialApp(
+        home: Scaffold(body: NearbyInviteSection(onAdmitted: (_) {})),
+      ),
+    ),
+  );
+}
+
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('with LAN sync off, searching waits to be asked', (
+    tester,
+  ) async {
+    await _open(tester, lanSyncOn: false);
+    expect(find.text('Find nearby devices'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('with LAN sync on, it searches right away', (tester) async {
+    await _open(tester, lanSyncOn: true);
+    expect(find.text('Find nearby devices'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+  });
+}

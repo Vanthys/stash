@@ -19,47 +19,26 @@ import 'qr_scanner_page.dart';
 bool get _cameraScanAvailable =>
     !kIsWeb && (Platform.isAndroid || Platform.isIOS || Platform.isMacOS);
 
-class PairingPage extends StatefulWidget {
-  /// Shown as the root screen while joining; the lifecycle drives navigation, not push/pop.
-  final bool joiningFresh;
-
+/// Invites a device into this stash. Joining happens in onboarding.
+class PairingPage extends StatelessWidget {
   /// A pending device's request code, accepted again to show a fresh response.
   final String? retryRequest;
 
-  const PairingPage({super.key, this.joiningFresh = false, this.retryRequest});
-
-  @override
-  State<PairingPage> createState() => _PairingPageState();
-}
-
-class _PairingPageState extends State<PairingPage> {
-  Future<void> _cancelJoin(BuildContext context) =>
-      context.read<StashService>().cancelJoinAttempt();
+  const PairingPage({super.key, this.retryRequest});
 
   @override
   Widget build(BuildContext context) {
-    // Joining replaces the group, so a set-up device can only invite.
-    if (!widget.joiningFresh) {
-      return Scaffold(
-        appBar: StashAppBar(title: const Text('Invite a device')),
-        body: _InviteTab(retryRequest: widget.retryRequest),
-      );
-    }
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _cancelJoin(context);
-      },
-      child: Scaffold(
-        appBar: StashAppBar(
-          title: const Text('Join a stash'),
-          leading: IconButton(
-            icon: const Icon(Icons.arrow_back),
-            tooltip: 'Cancel',
-            onPressed: () => _cancelJoin(context),
-          ),
-        ),
-        body: const _JoinTab(),
+    return Scaffold(
+      appBar: StashAppBar(title: const Text('Invite a device')),
+      body: InvitePanel(
+        retryRequest: retryRequest,
+        onJoined: (name) {
+          final messenger = ScaffoldMessenger.of(context);
+          Navigator.of(context).pop();
+          messenger.showSnackBar(
+            SnackBar(content: Text('$name joined the stash.')),
+          );
+        },
       ),
     );
   }
@@ -301,16 +280,20 @@ class _PasteFieldState extends State<_PasteField> {
   }
 }
 
-class _InviteTab extends StatefulWidget {
+/// Nearby devices waiting to join, and the code-based ways to invite one.
+class InvitePanel extends StatefulWidget {
   final String? retryRequest;
 
-  const _InviteTab({this.retryRequest});
+  /// Once the device joined, with the name it goes by. Called once.
+  final void Function(String name) onJoined;
+
+  const InvitePanel({super.key, this.retryRequest, required this.onJoined});
 
   @override
-  State<_InviteTab> createState() => _InviteTabState();
+  State<InvitePanel> createState() => _InvitePanelState();
 }
 
-class _InviteTabState extends State<_InviteTab> {
+class _InvitePanelState extends State<InvitePanel> {
   final _name = TextEditingController();
   String? _deviceId;
   String? _responseCode;
@@ -363,10 +346,9 @@ class _InviteTabState extends State<_InviteTab> {
       return;
     }
     _finished = true;
-    final name = _name.text.trim().isEmpty ? 'New device' : _name.text.trim();
-    final messenger = ScaffoldMessenger.of(context);
-    Navigator.of(context).pop();
-    messenger.showSnackBar(SnackBar(content: Text('$name joined the stash.')));
+    widget.onJoined(
+      _name.text.trim().isEmpty ? 'New device' : _name.text.trim(),
+    );
   }
 
   Future<void> _accept(StashService service, PairEnvelope request) async {
@@ -421,7 +403,13 @@ class _InviteTabState extends State<_InviteTab> {
       child: Column(
         children: [
           if (widget.retryRequest == null && result == null) ...[
-            const NearbyInviteSection(),
+            NearbyInviteSection(
+              onAdmitted: (name) {
+                if (_finished) return;
+                _finished = true;
+                widget.onJoined(name);
+              },
+            ),
             const _OrUseACode(),
           ],
           if (widget.retryRequest == null)
@@ -471,14 +459,16 @@ class _InviteTabState extends State<_InviteTab> {
   }
 }
 
-class _JoinTab extends StatefulWidget {
-  const _JoinTab();
+/// This device's side of joining: nearby, or by code. The lifecycle moves
+/// on once it joined.
+class JoinPanel extends StatefulWidget {
+  const JoinPanel({super.key});
 
   @override
-  State<_JoinTab> createState() => _JoinTabState();
+  State<JoinPanel> createState() => _JoinPanelState();
 }
 
-class _JoinTabState extends State<_JoinTab> {
+class _JoinPanelState extends State<JoinPanel> {
   static const _firstPollDelay = Duration(seconds: 2);
   static const _maxPollDelay = Duration(seconds: 15);
   static const _giveUpAfter = Duration(minutes: 10);

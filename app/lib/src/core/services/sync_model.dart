@@ -94,6 +94,16 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     await prefs.remove(_lanSyncKey);
   }
 
+  /// For a new stash, before it attaches: nothing carries over from the last.
+  Future<void> startFresh({
+    required bool lanSync,
+    required bool backgroundSync,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_lanSyncKey, lanSync);
+    await prefs.setBool(_backgroundSyncKey, backgroundSync);
+  }
+
   void onError(String message) {
     // From a poll that was still running when the app was paused.
     if (_pausedInBackground) return;

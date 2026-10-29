@@ -88,7 +88,7 @@ stash/
         │   └── features/            # Feature-first UI
         │       ├── home/            # Item grid, cards & viewer
         │       ├── compose/         # Text / Link / File composer
-        │       ├── onboarding/      # First launch: relay setup, create / join
+        │       ├── onboarding/      # First launch, step by step: create or join, network and relay, first device
         │       ├── pairing/         # Pairing codes (QR), scanning, envelopes
         │       ├── devices/         # Group members & re-announce
         │       └── settings/        # Appearance, sync, relay, reset
