@@ -1,19 +1,21 @@
 //! LAN sync (technical.md section 6): the listener, mDNS presence, the peers
 //! found with it, and `deliver`, which sends each envelope over the LAN when
-//! its recipient is nearby and signs for it, and through the relay otherwise.
+//! its recipient is nearby and signs for it, through the relay if it reads
+//! that, and holds it for the recipient otherwise.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use stash_engine::direct;
 use stash_engine::sync::{SyncError, SyncSummary};
-use stash_schema::{BlobId, DeviceId, ItemOp, LogEntry, hex};
+use stash_schema::{BlobId, DeviceId, ItemId, ItemOp, LogEntry, RelayUse, hex};
 use stash_transport::{DirectListener, LanPresence, Presence};
 use tokio::task::JoinHandle;
 
-use super::{Outbound, Session, SessionError, SessionEvent, SyncPath, now_ms};
+use super::{Held, HeldSend, ItemSnapshot, Outbound, Session, SessionError, SessionEvent, SyncPath, now_ms};
 
 /// How long a nearby peer gets to sign for a delivery before the relay is used.
 const DELIVER_TIMEOUT: Duration = Duration::from_secs(3);
@@ -27,21 +29,58 @@ const ADVERTISE_EVERY: Duration = Duration::from_secs(60);
 /// How long a peer that didn't sign for a delivery is passed over. It stays
 /// known: mDNS may not report it again for a long time.
 const FAILED_PEER_COOLDOWN_MS: u64 = 30_000;
+/// A catch-up goes out in deliveries of about this size, each signed for
+/// within `DELIVER_TIMEOUT`, so a large stash doesn't time out.
+const CATCH_UP_CHUNK_BYTES: usize = 256 * 1024;
+/// Sends held for one member past this drop the oldest. A LAN catch-up still
+/// brings it everything.
+const MAX_HELD_SENDS: usize = 1000;
 
 /// A member reachable on the LAN right now.
 #[derive(Debug, Clone)]
 pub(crate) struct Peer {
-    addr: SocketAddr,
+    /// Every address it advertised, IPv4 first. A desktop also advertises
+    /// VPN, WSL or Docker interfaces. The one that last worked goes first.
+    addrs: Vec<SocketAddr>,
     /// The mDNS advert it was found by, to drop it when that goes away.
     advert: Option<String>,
     /// When a delivery to it last failed, if it hasn't succeeded since.
     failed_at_ms: Option<u64>,
+    /// Which time it was found, so a delivery that started before it was
+    /// found again, say at a new port, doesn't count against it.
+    found: u64,
+}
+
+static FINDS: AtomicU64 = AtomicU64::new(0);
+
+/// How `deliver_to` went.
+enum Delivery {
+    Sent,
+    /// To send once the member can get it. Whether it was left on the relay.
+    Held {
+        on_relay: bool,
+    },
 }
 
 impl Peer {
     fn cooling_down(&self) -> bool {
         self.failed_at_ms
             .is_some_and(|failed| now_ms().saturating_sub(failed) < FAILED_PEER_COOLDOWN_MS)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(addrs: Vec<SocketAddr>) -> Self {
+        Self {
+            addrs,
+            advert: None,
+            failed_at_ms: None,
+            found: FINDS.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    /// Ends a cooldown, for a sync the user asked for.
+    pub(crate) fn retry_now(&mut self) {
+        self.failed_at_ms = None;
     }
 }
 
@@ -68,16 +107,19 @@ pub struct LanStatus {
 }
 
 impl Session {
-    /// Starts listening for LAN peers and finding them over mDNS. Restarts a
-    /// running service.
+    /// Starts listening for LAN peers and finding them over mDNS, and tells
+    /// the members. Restarts a running service.
     pub async fn start_lan(self: &Arc<Self>) -> Result<(), SessionError> {
-        self.start_lan_with(true).await
+        self.start_lan_with(true).await?;
+        self.announce_transports_soon();
+        Ok(())
     }
 
-    pub async fn stop_lan(&self) {
+    pub async fn stop_lan(self: &Arc<Self>) {
         *self.lan.lock().await = None;
         self.peers.lock().unwrap().clear();
         self.emit(SessionEvent::NearbyChanged);
+        self.announce_transports_soon();
     }
 
     /// `discovery` off leaves only the listener, for tests that add peers by hand.
@@ -115,14 +157,26 @@ impl Session {
         }
     }
 
-    /// Records a member reachable at `addr`. A member that wasn't nearby
+    /// Records a member reachable at `addrs`. A member that wasn't nearby
     /// before, or that a delivery failed to, is caught up on what it may have
     /// missed.
-    pub(crate) fn peer_found(self: &Arc<Self>, device_id: DeviceId, addr: SocketAddr, advert: Option<String>) {
+    pub(crate) fn peer_found(
+        self: &Arc<Self>,
+        device_id: DeviceId,
+        mut addrs: Vec<SocketAddr>,
+        advert: Option<String>,
+    ) {
+        if addrs.is_empty() {
+            return;
+        }
+        // IPv4 first: it needs no interface scope.
+        addrs.sort_by_key(|addr| !addr.is_ipv4());
+        let first = addrs[0];
         let peer = Peer {
-            addr,
+            addrs,
             advert,
             failed_at_ms: None,
+            found: FINDS.fetch_add(1, Ordering::Relaxed),
         };
         // A failed peer is caught up once its cooldown runs out, so finding it
         // again, which clears the failure, takes that over.
@@ -132,7 +186,7 @@ impl Session {
         };
         self.mark_seen(device_id);
         if appeared {
-            log::info!("LAN peer found at {addr}");
+            log::info!("LAN peer found at {first}");
             self.emit(SessionEvent::NearbyChanged);
             let session = Arc::clone(self);
             tokio::spawn(async move { session.catch_up(device_id).await });
@@ -163,41 +217,77 @@ impl Session {
         self.lan_seen.lock().unwrap().insert(device_id, now_ms());
     }
 
-    /// Sends what `device_id` may have missed while it wasn't reachable:
-    /// membership messages that didn't go out, every item, removal and group
-    /// name, and the items that failed to sync. The full set goes over the LAN
-    /// only: whatever the device missed is already in its relay mailbox.
+    /// Sends what `device_id` may have missed while it wasn't reachable, then
+    /// retries what failed to go out.
     async fn catch_up(self: &Arc<Self>, device_id: DeviceId) {
-        self.resend_membership().await;
-        let frames = {
-            let engine = self.engine.lock().await;
-            let ops = engine
-                .active_items()
-                .map(|item| ItemOp::Add(item.clone()))
-                .chain(engine.remove_ops())
-                .chain(engine.group_name_ops())
-                .collect::<Vec<_>>();
-            ops.into_iter()
-                .filter_map(|op| {
-                    let (_token, envelope) = engine.seal_for(device_id, &LogEntry::Item(op)).ok()?;
-                    Some(direct::mailbox_frame(envelope))
-                })
-                .collect::<Vec<_>>()
-        };
-        // Sent even when empty: the signed ack still shows the peer is there.
-        if !self.deliver_direct(device_id, &frames).await {
+        if !self.send_catch_up(device_id).await {
             log::info!("catching up a LAN peer failed, retrying later");
         }
+        self.resend_membership().await;
         let unsynced: Vec<_> = self.pending_sync.lock().unwrap().iter().copied().collect();
         for item_id in unsynced {
             self.sync_item(item_id).await;
         }
     }
 
-    /// Sends each envelope to its recipient over the LAN if it's nearby and
-    /// signs for it, and through the relay otherwise. Errors if a recipient
-    /// got nothing, with the first error.
-    pub(crate) async fn deliver(&self, outbound: Outbound) -> Result<(), SyncError> {
+    /// Sends `device_id`, over the LAN only, this device's transports, every
+    /// membership op and the current epoch, which bring it back if it missed a
+    /// rotation, then every item, removal and group name. That covers what
+    /// was held for it, so a full catch-up releases those. Whether it signed
+    /// for all of it.
+    pub(crate) async fn send_catch_up(&self, device_id: DeviceId) -> bool {
+        let transports = self.own_transports().await;
+        let frames = {
+            let engine = self.engine.lock().await;
+            let mut control = vec![LogEntry::Transports(transports)];
+            control.extend(engine.membership_history().into_iter().map(LogEntry::Membership));
+            if let Ok(response) = engine.catchup_response_for(device_id) {
+                control.push(LogEntry::EpochCatchupResponse(response));
+            }
+            let control = control
+                .iter()
+                .filter_map(|entry| engine.seal_for_control(device_id, entry).ok())
+                .map(direct::control_frame);
+            let items = engine
+                .active_items()
+                .map(|item| ItemOp::Add(item.clone()))
+                .chain(engine.remove_ops())
+                .chain(engine.group_name_ops())
+                .filter_map(|op| {
+                    let (_token, envelope) = engine.seal_for(device_id, &LogEntry::Item(op)).ok()?;
+                    Some(direct::mailbox_frame(envelope))
+                });
+            control.chain(items).collect::<Vec<_>>()
+        };
+        // What's held up to now is covered by these frames; what's held later isn't.
+        let held = self.held.lock().unwrap().remove(&device_id);
+        for chunk in chunks(&frames, CATCH_UP_CHUNK_BYTES) {
+            if !self.deliver_direct(device_id, chunk).await {
+                if let Some(held) = held {
+                    self.hold_again(device_id, held);
+                }
+                return false;
+            }
+        }
+        if let Some(held) = held {
+            self.released(held.items().collect());
+        }
+        true
+    }
+
+    /// Sends each envelope to its recipient, see `deliver_to`, and holds it
+    /// for a recipient that can't get it now. Returns those. Errors if a
+    /// recipient that reads the relay got nothing, with the first error.
+    pub(crate) async fn deliver(&self, outbound: Outbound) -> Result<Vec<DeviceId>, SyncError> {
+        self.deliver_item(outbound, None).await
+    }
+
+    /// `deliver` for the changes to `item`, which don't count as synced while held.
+    pub(crate) async fn deliver_item(
+        &self,
+        outbound: Outbound,
+        item: Option<ItemId>,
+    ) -> Result<Vec<DeviceId>, SyncError> {
         // Each recipient's LAN frames, and the same envelopes for the relay.
         let mut by_recipient: HashMap<DeviceId, (Vec<Vec<u8>>, Outbound)> = HashMap::new();
         match outbound {
@@ -225,47 +315,217 @@ impl Session {
             }
         }
         let mut first_error = None;
+        let mut held = Vec::new();
         for (recipient, (frames, relay)) in by_recipient {
-            if self.deliver_direct(recipient, &frames).await {
-                continue;
-            }
-            if let Err(e) = relay.send(&self.relay()).await {
-                first_error.get_or_insert(e);
+            match self.deliver_to(recipient, &frames, &relay, false).await {
+                Ok(Delivery::Sent) => {}
+                Ok(Delivery::Held { on_relay }) => {
+                    self.hold(
+                        recipient,
+                        HeldSend {
+                            frames,
+                            relay,
+                            on_relay,
+                            item,
+                        },
+                    );
+                    held.push(recipient);
+                }
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
             }
         }
-        first_error.map_or(Ok(()), Err)
+        first_error.map_or(Ok(held), Err)
     }
 
-    /// Whether `recipient` is nearby and signed for `frames`. A peer that
-    /// doesn't is passed over for a while, see `FAILED_PEER_COOLDOWN_MS`.
+    /// Sends to `recipient` over the LAN if it's nearby and signs, and through
+    /// the relay if it polls it. Held if neither: the relay would be a dead
+    /// end, and a rotation left there could strand it on an old epoch. A
+    /// member that has a relay but doesn't poll still gets it there, for when
+    /// it syncs by hand, once: `on_relay` says whether it has. Once it polls,
+    /// it's sent there again, since the relay drops messages after a day.
+    async fn deliver_to(
+        &self,
+        recipient: DeviceId,
+        frames: &[Vec<u8>],
+        relay: &Outbound,
+        on_relay: bool,
+    ) -> Result<Delivery, SyncError> {
+        let held = Delivery::Held { on_relay };
+        if self.deliver_direct(recipient, frames).await {
+            return Ok(Delivery::Sent);
+        }
+        if !self.has_relay() {
+            return Ok(held);
+        }
+        // A member that never said how it syncs, say on an older version, is
+        // taken to poll, as every one did before.
+        let relay_use = self.engine.lock().await.member_transports(&recipient).map(|t| t.relay);
+        match relay_use {
+            None | Some(RelayUse::Polling) => relay.clone().send(&self.relay()).await.map(|()| Delivery::Sent),
+            Some(RelayUse::Configured) if !on_relay => match relay.clone().send(&self.relay()).await {
+                Ok(()) => Ok(Delivery::Held { on_relay: true }),
+                Err(e) => {
+                    log::info!("leaving a change on the relay for a member failed: {e}");
+                    Ok(held)
+                }
+            },
+            Some(RelayUse::Configured | RelayUse::None) => Ok(held),
+        }
+    }
+
+    fn hold(&self, recipient: DeviceId, send: HeldSend) {
+        let mut held = self.held.lock().unwrap();
+        let held = held.entry(recipient).or_default();
+        held.sends.push_back(send);
+        if held.sends.len() > MAX_HELD_SENDS
+            && let Some(dropped) = held.sends.pop_front()
+        {
+            held.dropped.extend(dropped.item);
+            log::warn!("too much held for a member, dropped the oldest");
+        }
+    }
+
+    /// Puts back what was taken out of `held`, ahead of anything held since.
+    fn hold_again(&self, recipient: DeviceId, mut earlier: Held) {
+        let mut held = self.held.lock().unwrap();
+        let entry = held.entry(recipient).or_default();
+        earlier.sends.append(&mut entry.sends);
+        while earlier.sends.len() > MAX_HELD_SENDS {
+            let dropped = earlier.sends.pop_front().and_then(|send| send.item);
+            earlier.dropped.extend(dropped);
+        }
+        entry.sends = earlier.sends;
+        entry.dropped.extend(earlier.dropped);
+    }
+
+    /// Tells the app about the items no member waits for any more.
+    fn released(&self, items: HashSet<ItemId>) {
+        let synced: Vec<ItemId> = items.into_iter().filter(|id| self.is_synced(id)).collect();
+        if synced.is_empty() {
+            return;
+        }
+        // Callers may hold the engine lock.
+        let engine = Arc::clone(&self.engine);
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            let engine = engine.lock().await;
+            for item_id in synced {
+                if let Some(item) = engine.item(&item_id) {
+                    events.send(SessionEvent::ItemUpsert(ItemSnapshot::new(&engine, item, true)));
+                }
+            }
+        });
+    }
+
+    /// Sends what was held for `device_id`, in order, as far as it now can.
+    pub(crate) async fn flush_held(&self, device_id: DeviceId) {
+        let Some(mut held) = self.held.lock().unwrap().remove(&device_id) else {
+            return;
+        };
+        // Each is still tried: one held since may now be left on the relay.
+        let mut still_held = VecDeque::new();
+        let mut sent = HashSet::new();
+        for mut send in std::mem::take(&mut held.sends) {
+            match self
+                .deliver_to(device_id, &send.frames, &send.relay, send.on_relay)
+                .await
+            {
+                Ok(Delivery::Sent) => {
+                    sent.extend(send.item);
+                    continue;
+                }
+                Ok(Delivery::Held { on_relay }) => send.on_relay = on_relay,
+                Err(e) => log::info!("sending what was held for a member failed: {e}"),
+            }
+            still_held.push_back(send);
+        }
+        // What was dropped for room waits for a catch-up, which sends every item.
+        held.sends = still_held;
+        if !held.sends.is_empty() || !held.dropped.is_empty() {
+            // Back first, so an item still held for a later send isn't released.
+            self.hold_again(device_id, held);
+        }
+        self.released(sent);
+    }
+
+    /// Drops what was held for a member that left, and the peer.
+    pub(crate) fn forget_member(&self, device_id: DeviceId) {
+        let held = self.held.lock().unwrap().remove(&device_id);
+        if self.peers.lock().unwrap().remove(&device_id).is_some() {
+            self.emit(SessionEvent::NearbyChanged);
+        }
+        if let Some(held) = held {
+            self.released(held.items().collect());
+        }
+    }
+
+    pub(crate) async fn flush_all_held(&self) {
+        let held: Vec<DeviceId> = self.held.lock().unwrap().keys().copied().collect();
+        for device_id in held {
+            self.flush_held(device_id).await;
+        }
+    }
+
+    /// Whether `recipient` is nearby and signed for `frames`, at any of its
+    /// addresses. A peer that doesn't is passed over for a while, see
+    /// `FAILED_PEER_COOLDOWN_MS`.
     async fn deliver_direct(&self, recipient: DeviceId, frames: &[Vec<u8>]) -> bool {
-        let addr = match self.peers.lock().unwrap().get(&recipient) {
-            Some(peer) if !peer.cooling_down() => peer.addr,
+        let (addrs, found) = match self.peers.lock().unwrap().get(&recipient) {
+            Some(peer) if !peer.cooling_down() => (peer.addrs.clone(), peer.found),
             _ => return false,
         };
         let Some(key) = self.engine.lock().await.member_key(&recipient) else {
             return false;
         };
-        let delivered = direct::deliver(addr, &key, frames, DELIVER_TIMEOUT).await;
-        if let Err(e) = &delivered {
-            log::info!("LAN delivery failed, using the relay: {e}");
+        let mut reached = None;
+        for addr in addrs {
+            match direct::deliver(addr, &key, frames, DELIVER_TIMEOUT).await {
+                Ok(()) => {
+                    reached = Some(addr);
+                    break;
+                }
+                Err(e) => log::info!("LAN delivery to {addr} failed: {e}"),
+            }
         }
-        let failed_at_ms = delivered.is_err().then(now_ms);
         let changed = match self.peers.lock().unwrap().get_mut(&recipient) {
-            Some(peer) => {
+            Some(peer) if peer.found == found => {
                 let was_cooling_down = peer.cooling_down();
-                peer.failed_at_ms = failed_at_ms;
+                peer.failed_at_ms = reached.is_none().then(now_ms);
+                if let Some(i) = reached.and_then(|addr| peer.addrs.iter().position(|a| *a == addr)) {
+                    peer.addrs[..=i].rotate_right(1);
+                }
                 was_cooling_down != peer.cooling_down()
             }
-            None => false,
+            _ => false,
         };
         if changed {
             self.emit(SessionEvent::NearbyChanged);
         }
-        if delivered.is_ok() {
+        if reached.is_some() {
             self.mark_seen(recipient);
         }
-        delivered.is_ok()
+        reached.is_some()
+    }
+
+    /// Catches up the peers passed over for now. After a new epoch: a peer
+    /// on the old one couldn't sign for the last catch-up, and may now.
+    pub(crate) async fn retry_passed_over_peers(&self) {
+        let failed: Vec<DeviceId> = self
+            .peers
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .filter(|(_, peer)| peer.failed_at_ms.is_some())
+            .map(|(id, peer)| {
+                peer.retry_now();
+                *id
+            })
+            .collect();
+        for device_id in failed {
+            self.send_catch_up(device_id).await;
+        }
     }
 
     /// Catches up the peers whose cooldown ran out, which also tries them again.
@@ -287,13 +547,14 @@ impl Session {
     /// Asks each nearby peer for the encrypted blob and stores it. The store
     /// is content-addressed, so only bytes that land under `blob_id` count.
     pub(crate) async fn fetch_blob_nearby(&self, blob_id: &BlobId) -> bool {
+        // Every address: the first may be on an interface that doesn't reach.
         let peers: Vec<SocketAddr> = self
             .peers
             .lock()
             .unwrap()
             .values()
             .filter(|peer| !peer.cooling_down())
-            .map(|peer| peer.addr)
+            .flat_map(|peer| peer.addrs.iter().copied())
             .collect();
         for addr in peers {
             match direct::fetch_blob(addr, blob_id, BLOB_IDLE_TIMEOUT).await {
@@ -421,10 +682,7 @@ impl Session {
         let Some(device_id) = self.member_for_token(token).await else {
             return false;
         };
-        // IPv4 first: it needs no interface scope.
-        if let Some(addr) = addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied() {
-            self.peer_found(device_id, addr, Some(name.to_owned()));
-        }
+        self.peer_found(device_id, addrs.to_vec(), Some(name.to_owned()));
         true
     }
 
@@ -449,7 +707,7 @@ impl Session {
 
 impl Session {
     /// `None` while this device has no epoch: it isn't in a group to find.
-    async fn own_presence_token(&self) -> Option<[u8; 32]> {
+    pub(crate) async fn own_presence_token(&self) -> Option<[u8; 32]> {
         let engine = self.engine.lock().await;
         let epoch = engine.current_epoch()?;
         Some(epoch.presence_token(&engine.device_id(), current_hour()))
@@ -457,9 +715,14 @@ impl Session {
 
     /// The other member that `token` belongs to, this hour or one either side:
     /// clocks differ, and a peer may still advertise the last hour's token.
-    async fn member_for_token(&self, token: &[u8]) -> Option<DeviceId> {
+    /// The previous epoch counts too: a member that missed the last rotation
+    /// still advertises under it, and its catch-up brings it the new one.
+    pub(crate) async fn member_for_token(&self, token: &[u8]) -> Option<DeviceId> {
         let engine = self.engine.lock().await;
-        let epoch = engine.current_epoch()?;
+        let epochs: Vec<_> = [engine.current_epoch()?]
+            .into_iter()
+            .chain(engine.previous_epoch())
+            .collect();
         let me = engine.device_id();
         let hour = current_hour();
         engine
@@ -467,13 +730,32 @@ impl Session {
             .map(|member| member.device_id)
             .filter(|id| *id != me)
             .find(|id| {
-                [hour.saturating_sub(1), hour, hour + 1]
-                    .iter()
-                    .any(|h| epoch.presence_token(id, *h) == token)
+                epochs.iter().any(|epoch| {
+                    [hour.saturating_sub(1), hour, hour + 1]
+                        .iter()
+                        .any(|h| epoch.presence_token(id, *h) == token)
+                })
             })
     }
 }
 
 fn current_hour() -> u64 {
     now_ms() / 3_600_000
+}
+
+/// Splits `frames` into runs of about `max_bytes`, each at least one frame.
+/// Always at least one run: even an empty catch-up is sent, since the signed
+/// ack shows the peer is there.
+pub(crate) fn chunks(frames: &[Vec<u8>], max_bytes: usize) -> Vec<&[Vec<u8>]> {
+    let mut chunks = Vec::new();
+    let (mut start, mut size) = (0, 0);
+    for (i, frame) in frames.iter().enumerate() {
+        if i > start && size + frame.len() > max_bytes {
+            chunks.push(&frames[start..i]);
+            (start, size) = (i, 0);
+        }
+        size += frame.len();
+    }
+    chunks.push(&frames[start..]);
+    chunks
 }

@@ -420,23 +420,6 @@ class _SyncSection extends StatelessWidget {
             }
           },
         ),
-        SwitchListTile(
-          title: const Text('Background sync'),
-          subtitle: const Text(
-            'Poll the relay + control channel automatically while the app is open',
-          ),
-          value: service.backgroundSyncOn,
-          onChanged: (on) async {
-            try {
-              await service.setBackgroundSync(on);
-            } catch (e) {
-              if (context.mounted) {
-                ScaffoldMessenger.of(context)
-                    .showSnackBar(SnackBar(content: Text('$e')));
-              }
-            }
-          },
-        ),
         ListTile(
           leading: const Icon(Icons.sync),
           title: const Text('Sync now'),
@@ -465,8 +448,62 @@ class _SyncSection extends StatelessWidget {
                   }
                 },
         ),
+        if (context.watch<StashService>().hasRelay)
+          ExpansionTile(
+            title: const Text('Advanced'),
+            initiallyExpanded: !service.backgroundSyncOn,
+            children: [
+              SwitchListTile(
+                title: const Text('Background sync'),
+                subtitle: const Text(
+                  'Check the relay for changes automatically while the app is open',
+                ),
+                value: service.backgroundSyncOn,
+                onChanged: (on) => _setBackgroundSync(context, service, on),
+              ),
+            ],
+          ),
       ],
     );
+  }
+
+  Future<void> _setBackgroundSync(
+    BuildContext context,
+    SyncModel service,
+    bool on,
+  ) async {
+    if (!on) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Turn off background sync?'),
+          content: const Text(
+            "Your other devices won't count on this one reading the relay. "
+            'It gets their changes when you tap Sync now or when both are on '
+            'the same network, so it can fall behind.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Turn off'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+    try {
+      await service.setBackgroundSync(on);
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$e')));
+      }
+    }
   }
 }
 

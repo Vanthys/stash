@@ -478,6 +478,31 @@ impl PairResponse {
     }
 }
 
+/// How a device reads its relay mailbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RelayUse {
+    None,
+    /// Set up, but only read when the user syncs by hand.
+    Configured,
+    Polling,
+}
+
+/// Where a device looks for changes, so peers don't send them where it never
+/// looks. Signed by the envelope it travels in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transports {
+    pub lan: bool,
+    pub relay: RelayUse,
+    /// The sender's clock. Only a newer one replaces what a peer knows.
+    pub updated_ms: u64,
+}
+
+impl Transports {
+    pub fn reads_relay(&self) -> bool {
+        self.relay == RelayUse::Polling
+    }
+}
+
 /// Plaintext of an envelope's ciphertext.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LogEntry {
@@ -486,6 +511,7 @@ pub enum LogEntry {
     EpochRotate(EpochRotate),
     EpochCatchupRequest(EpochCatchupRequest),
     EpochCatchupResponse(EpochCatchupResponse),
+    Transports(Transports),
 }
 
 /// `ciphertext` is an encoded `LogEntry` sealed under the epoch's content key.

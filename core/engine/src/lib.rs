@@ -2,7 +2,7 @@
 //! log and HLC clock, optionally persisted under a data directory.
 //! The device's private keys are not persisted here; the caller reloads them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use stash_crdt::{
@@ -15,11 +15,11 @@ use stash_crdt::{
 use stash_crypto::{CryptoError, DeviceIdentity};
 use stash_schema::{
     Attachment, BlobId, DeviceId, DevicePublicIdentity, EpochCatchupRequest, EpochCatchupResponse, EpochRotate,
-    GroupId, ItemId, ItemOp, LogEntry, MAX_INLINE_TEXT, MailboxToken, MembershipOp, PairResponse, SealedBytes,
-    StashItem, WireEnvelope,
+    GroupId, ItemId, ItemOp, LogEntry, MAX_INLINE_TEXT, MailboxToken, MembershipOp, PairResponse, RelayUse,
+    SealedBytes, StashItem, Transports, WireEnvelope,
 };
 use stash_search::{GroupKey, Query, SearchIndex};
-use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, StorageError, StorageKey};
+use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, StorageError, StorageKey, TransportsStore};
 
 pub mod background;
 pub mod direct;
@@ -36,6 +36,10 @@ pub struct Engine {
     membership: MembershipSet,
     /// `None` until paired or created via `new_genesis`.
     epoch: Option<EpochState>,
+    /// The epoch before `epoch`, to recognise members that missed the rotation.
+    previous_epoch: Option<EpochState>,
+    /// The newest each member announced.
+    transports: HashMap<DeviceId, Transports>,
     items: ItemLog,
     /// Never persisted; kept in step by `apply_item_op`.
     search: SearchIndex,
@@ -44,6 +48,7 @@ pub struct Engine {
     blob_store: Option<BlobStore>,
     membership_store: Option<MembershipOpStore>,
     epoch_store: Option<EpochStore>,
+    transports_store: Option<TransportsStore>,
     /// Devices we've received a valid message from since process start.
     heard_from: HashSet<DeviceId>,
     /// Left out of a rotation. A removal also shows in `membership`, but
@@ -56,6 +61,8 @@ pub struct Engine {
     /// Rotations this device started after a member left on its own, to
     /// broadcast. See `take_rotations`.
     rotations: Vec<EpochRotate>,
+    /// Members whose transports changed since the last `take_transports_changes`.
+    transports_changes: Vec<DeviceId>,
 }
 
 #[derive(Debug)]
@@ -214,6 +221,7 @@ pub enum InboundEvent {
     /// the current epoch.
     CatchupRequestReceived(EpochCatchupResponse),
     CatchupResponseApplied,
+    TransportsApplied,
 }
 
 impl Engine {
@@ -226,6 +234,8 @@ impl Engine {
 
         Self {
             epoch: None,
+            previous_epoch: None,
+            transports: HashMap::new(),
             identity,
             membership,
             items: ItemLog::new(),
@@ -236,10 +246,12 @@ impl Engine {
             remote_changes: Vec::new(),
             membership_changes: Vec::new(),
             rotations: Vec::new(),
+            transports_changes: Vec::new(),
             item_store: None,
             blob_store: None,
             membership_store: None,
             epoch_store: None,
+            transports_store: None,
         }
     }
 
@@ -264,6 +276,7 @@ impl Engine {
         let item_store = ItemOpStore::open(data_dir.join("items.sqlite3"), storage_key)?;
         let membership_store = MembershipOpStore::open(data_dir.join("membership.sqlite3"))?;
         let epoch_store = EpochStore::open(data_dir.join("epoch.sqlite3"), storage_key)?;
+        let transports_store = TransportsStore::open(data_dir.join("transports.sqlite3"))?;
         let blob_store = BlobStore::open(data_dir.join("blobs"))?;
 
         membership_store.append(&self_signed_join(&self.identity))?;
@@ -274,6 +287,7 @@ impl Engine {
         self.item_store = Some(item_store);
         self.membership_store = Some(membership_store);
         self.epoch_store = Some(epoch_store);
+        self.transports_store = Some(transports_store);
         self.blob_store = Some(blob_store);
         Ok(())
     }
@@ -331,6 +345,12 @@ impl Engine {
 
         let epoch_store = EpochStore::open(data_dir.join("epoch.sqlite3"), storage_key)?;
         let epoch = epoch_store.load()?.map(|(epoch, secret)| EpochState { epoch, secret });
+        let previous_epoch = epoch_store
+            .load_previous()?
+            .map(|(epoch, secret)| EpochState { epoch, secret });
+
+        let transports_store = TransportsStore::open(data_dir.join("transports.sqlite3"))?;
+        let transports = transports_store.all()?.into_iter().collect();
 
         let blob_store = BlobStore::open(data_dir.join("blobs"))?;
         let clock = HlcClock::new(&identity.device_id());
@@ -339,6 +359,8 @@ impl Engine {
             identity,
             membership,
             epoch,
+            previous_epoch,
+            transports,
             items,
             search,
             clock,
@@ -347,10 +369,12 @@ impl Engine {
             remote_changes: Vec::new(),
             membership_changes: Vec::new(),
             rotations: Vec::new(),
+            transports_changes: Vec::new(),
             item_store: Some(item_store),
             blob_store: Some(blob_store),
             membership_store: Some(membership_store),
             epoch_store: Some(epoch_store),
+            transports_store: Some(transports_store),
         })
     }
 
@@ -405,13 +429,24 @@ impl Engine {
         }
     }
 
-    /// Call after every `self.epoch = Some(...)` assignment.
-    fn persist_epoch(&self) {
-        let (Some(store), Some(epoch)) = (&self.epoch_store, &self.epoch) else {
+    /// Moves to `state`, keeping the epoch it replaces as the previous one.
+    fn set_epoch(&mut self, state: EpochState) {
+        if let Some(replaced) = self.epoch.take().filter(|e| e.epoch != state.epoch) {
+            self.previous_epoch = Some(replaced);
+        }
+        self.epoch = Some(state);
+        let Some(store) = &self.epoch_store else {
             return;
         };
-        if let Err(e) = store.save(epoch.epoch, &epoch.secret) {
-            log::error!("failed to persist epoch state: {e}");
+        let current = self.epoch.as_ref().map(|e| store.save(e.epoch, &e.secret));
+        let previous = self
+            .previous_epoch
+            .as_ref()
+            .map(|e| store.save_previous(e.epoch, &e.secret));
+        for result in [current, previous].into_iter().flatten() {
+            if let Err(e) = result {
+                log::error!("failed to persist epoch state: {e}");
+            }
         }
     }
 
@@ -429,6 +464,11 @@ impl Engine {
 
     pub fn own_join_op(&self) -> MembershipOp {
         self_signed_join(&self.identity)
+    }
+
+    /// The epoch before the current one, if this device rotated or caught up.
+    pub fn previous_epoch(&self) -> Option<&EpochState> {
+        self.previous_epoch.as_ref()
     }
 
     pub fn current_epoch(&self) -> Option<&EpochState> {
@@ -507,17 +547,31 @@ impl Engine {
                 log::warn!("skipped a membership op from the pair response: {e}");
             }
         }
-        self.epoch = Some(epoch_state);
-        self.persist_epoch();
+        self.set_epoch(epoch_state);
         Ok(())
     }
 
     // --- Membership -----------------------------------------------------
 
+    /// An op this device already has changes nothing and isn't stored again.
     pub fn apply_membership_op(&mut self, op: &MembershipOp) -> Result<(), RotationError> {
+        let known = match op {
+            MembershipOp::Join { device, .. } => self.is_active_member(&device.device_id),
+            // Its remover may have been removed since, which would fail the check.
+            MembershipOp::Leave { device_id, .. } if self.membership.is_removed(device_id) => return Ok(()),
+            MembershipOp::Leave { .. } => false,
+        };
         self.membership.apply(op)?;
-        self.persist_membership_op(op);
+        if !known {
+            self.persist_membership_op(op);
+        }
         Ok(())
+    }
+
+    /// Every op that built this device's view of the group, in an order that
+    /// applies, to catch up a member that may have missed some.
+    pub fn membership_history(&self) -> Vec<MembershipOp> {
+        self.membership.history()
     }
 
     /// Since process start. Used to notice a freshly paired device announcing itself.
@@ -545,8 +599,7 @@ impl Engine {
         self.membership.apply(&leave)?;
         self.persist_membership_op(&leave);
         let (rotate, new_epoch) = initiate_rotation(&self.identity, &self.membership, target, next_epoch)?;
-        self.epoch = Some(new_epoch);
-        self.persist_epoch();
+        self.set_epoch(new_epoch);
         Ok((leave, rotate))
     }
 
@@ -571,8 +624,7 @@ impl Engine {
         }
         let (rotate, new_epoch) = initiate_rotation(&self.identity, &self.membership, left, current + 1)?;
         self.membership_changes.push(MembershipChange::Epoch(new_epoch.epoch));
-        self.epoch = Some(new_epoch);
-        self.persist_epoch();
+        self.set_epoch(new_epoch);
         self.rotations.push(rotate);
         Ok(())
     }
@@ -592,8 +644,7 @@ impl Engine {
         let outcome = apply_rotation(&self.identity, &self.membership, rotate)?;
         match &outcome {
             RotationOutcome::Included(state) => {
-                self.epoch = Some(state.clone());
-                self.persist_epoch();
+                self.set_epoch(state.clone());
             }
             RotationOutcome::Excluded => self.excluded = true,
             RotationOutcome::Stale => {}
@@ -613,6 +664,15 @@ impl Engine {
         }
     }
 
+    /// The current epoch wrapped for `device_id`, unasked, for a member that
+    /// may have missed a rotation. It ignores one that isn't newer.
+    pub fn catchup_response_for(&self, device_id: DeviceId) -> Result<EpochCatchupResponse, RotationError> {
+        self.handle_catchup_request(&EpochCatchupRequest {
+            requester: device_id,
+            known_epoch: 0,
+        })
+    }
+
     pub fn handle_catchup_request(&self, request: &EpochCatchupRequest) -> Result<EpochCatchupResponse, RotationError> {
         let current = self.epoch.as_ref().ok_or(RotationError::NotActiveMember)?;
         crdt_handle_catchup_request(&self.identity, &self.membership, current, request)
@@ -628,8 +688,7 @@ impl Engine {
             return Ok(());
         }
         let state = crdt_apply_catchup_response(&self.identity, responder_x25519_public, response)?;
-        self.epoch = Some(state);
-        self.persist_epoch();
+        self.set_epoch(state);
         Ok(())
     }
 
@@ -930,6 +989,65 @@ impl Engine {
         changes
     }
 
+    /// What `device_id` last announced. `None` if it never did, say on an older version.
+    pub fn member_transports(&self, device_id: &DeviceId) -> Option<Transports> {
+        self.transports.get(device_id).copied()
+    }
+
+    pub fn take_transports_changes(&mut self) -> Vec<DeviceId> {
+        std::mem::take(&mut self.transports_changes)
+    }
+
+    /// This device's transports to announce. A change is stamped after any
+    /// announced before, even if the clock went back since: members keep the
+    /// newest. Unchanged, it keeps its stamp.
+    pub fn stamp_own_transports(&mut self, lan: bool, relay: RelayUse, now_ms: u64) -> Transports {
+        let own = self.device_id();
+        let last = self.transports.get(&own).copied();
+        if let Some(last) = last.filter(|last| (last.lan, last.relay) == (lan, relay)) {
+            return last;
+        }
+        let last = last.map_or(0, |t| t.updated_ms);
+        let transports = Transports {
+            lan,
+            relay,
+            updated_ms: now_ms.max(last + 1),
+        };
+        self.transports.insert(own, transports);
+        if let Some(store) = &self.transports_store
+            && let Err(e) = store.save(&own, &transports)
+        {
+            log::error!("failed to persist this device's transports: {e}");
+        }
+        transports
+    }
+
+    fn apply_transports(&mut self, sender_id: DeviceId, transports: Transports) {
+        // Late, from a device removed since: nothing to answer or hold for it.
+        if !self.is_active_member(&sender_id) {
+            return;
+        }
+        let newer = self
+            .transports
+            .get(&sender_id)
+            .is_none_or(|known| transports.updated_ms > known.updated_ms);
+        if !newer {
+            return;
+        }
+        let changed = self
+            .transports
+            .insert(sender_id, transports)
+            .is_none_or(|known| (known.lan, known.relay) != (transports.lan, transports.relay));
+        if changed {
+            self.transports_changes.push(sender_id);
+        }
+        if let Some(store) = &self.transports_store
+            && let Err(e) = store.save(&sender_id, &transports)
+        {
+            log::error!("failed to persist a member's transports: {e}");
+        }
+    }
+
     /// Members that remote ops added or removed, and epochs they moved to,
     /// since the last call, in order. Callers tell the UI about them.
     pub fn take_membership_changes(&mut self) -> Vec<MembershipChange> {
@@ -1059,6 +1177,10 @@ impl Engine {
                         device_id, removed_by, ..
                     } => (*device_id, device_id == removed_by),
                 };
+                // Replayed by a catch-up, say. The removal stands.
+                if matches!(op, MembershipOp::Join { .. }) && self.membership.is_removed(&device_id) {
+                    return Ok(InboundEvent::MembershipApplied);
+                }
                 // Ops arrive more than once, so only a change in standing counts.
                 let was_active = self.is_active_member(&device_id);
                 self.apply_membership_op(&op)?;
@@ -1101,6 +1223,10 @@ impl Engine {
                     self.membership_changes.push(MembershipChange::Epoch(epoch));
                 }
                 Ok(InboundEvent::CatchupResponseApplied)
+            }
+            LogEntry::Transports(transports) => {
+                self.apply_transports(sender_id, transports);
+                Ok(InboundEvent::TransportsApplied)
             }
         }
     }

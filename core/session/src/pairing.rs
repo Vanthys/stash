@@ -96,7 +96,8 @@ impl Session {
     /// Tells the group the join completed. Call only after the relay settings
     /// are final, since the pair response may switch relays.
     pub async fn announce_join(&self) -> Result<(), SessionError> {
-        Ok(self.deliver(Outbound::Mailbox(self.seal_own_join().await?)).await?)
+        self.deliver(Outbound::Mailbox(self.seal_own_join().await?)).await?;
+        Ok(())
     }
 
     /// Like `announce_join`, but an announcement the relay didn't take is

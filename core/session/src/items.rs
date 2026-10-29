@@ -88,10 +88,13 @@ impl Session {
             .then(|| engine.seal_for_all_members(&LogEntry::Item(op)));
         drop(engine);
 
-        if let Some(sealed) = sealed {
-            snapshot.synced = self.push(sealed, "new item").await;
-        }
-        self.set_synced(snapshot.item.item_id, snapshot.synced);
+        let item_id = snapshot.item.item_id;
+        let sent = match sealed {
+            Some(sealed) => self.push(sealed, "new item", Some(item_id)).await,
+            None => false,
+        };
+        self.set_synced(item_id, sent);
+        snapshot.synced = self.is_synced(&item_id);
         self.emit(SessionEvent::ItemUpsert(snapshot.clone()));
         Ok(snapshot)
     }
@@ -115,10 +118,12 @@ impl Session {
         let sealed = (!awaits_upload).then(|| engine.seal_for_all_members(&LogEntry::Item(op)));
         drop(engine);
 
-        if let Some(sealed) = sealed {
-            snapshot.synced = self.push(sealed, "item edit").await;
-        }
-        self.set_synced(item_id, snapshot.synced);
+        let sent = match sealed {
+            Some(sealed) => self.push(sealed, "item edit", Some(item_id)).await,
+            None => false,
+        };
+        self.set_synced(item_id, sent);
+        snapshot.synced = self.is_synced(&item_id);
         self.emit(SessionEvent::ItemUpsert(snapshot.clone()));
         Ok(Some(snapshot))
     }
@@ -147,7 +152,7 @@ impl Session {
         for snapshot in snapshots {
             self.emit(SessionEvent::ItemUpsert(snapshot));
         }
-        self.push(sealed, "group name").await;
+        self.push(sealed, "group name", None).await;
     }
 
     /// A group left with a single item dissolves.
@@ -196,16 +201,15 @@ impl Session {
         drop(engine);
 
         let pushed = match sealed {
-            Some(sealed) => self.push(sealed, "item").await,
+            Some(sealed) => self.push(sealed, "item", Some(item_id)).await,
             None => false,
         };
         let engine = self.engine.lock().await;
         // A remove during the push already cleared the item and told the UI.
         let item = engine.item(&item_id)?;
         // An edit during the push wasn't sent, so the retry sends it.
-        let synced = pushed && item.modified_at == sent_version;
-        let snapshot = ItemSnapshot::new(&engine, item, synced);
-        self.set_synced(item_id, synced);
+        self.set_synced(item_id, pushed && item.modified_at == sent_version);
+        let snapshot = self.snapshot(&engine, item);
         drop(engine);
         // Also ends the item's TransferProgress.
         self.emit(SessionEvent::ItemUpsert(snapshot.clone()));
@@ -325,11 +329,15 @@ impl Session {
         }
 
         for (sealed, change) in sealed_ops {
-            let synced = self.push(sealed, "item change").await;
+            let item_id = match &change {
+                Change::Upsert(snapshot) => Some(snapshot.item.item_id),
+                _ => None,
+            };
+            let sent = self.push(sealed, "item change", item_id).await;
             match change {
                 Change::Upsert(mut snapshot) => {
-                    snapshot.synced = synced;
-                    self.set_synced(snapshot.item.item_id, synced);
+                    self.set_synced(snapshot.item.item_id, sent);
+                    snapshot.synced = self.is_synced(&snapshot.item.item_id);
                     self.emit(SessionEvent::ItemUpsert(snapshot));
                 }
                 Change::Removed(item_id) => self.emit(SessionEvent::ItemRemoved(item_id)),

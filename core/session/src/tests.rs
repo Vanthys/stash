@@ -990,9 +990,9 @@ async fn join_moves_to_the_groups_relay_and_announces_itself() {
         a.heard_from(&b.device_id().await).await,
         "the announcement went out on the group's relay"
     );
-    let added = add_text(&a, "after the join").await;
+    add_text(&a, "after the join").await;
     b.sync_now().await.unwrap();
-    assert_eq!(b.items().await, vec![added]);
+    assert_eq!(texts(&b.items().await), ["after the join"]);
 }
 
 #[tokio::test]

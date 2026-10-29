@@ -12,7 +12,7 @@ mod nearby;
 mod pairing;
 mod syncing;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 
@@ -33,7 +33,9 @@ pub use pairing::PairAccepted;
 pub use stash_crdt::{hlc, new_item_id};
 pub use stash_crypto::DeviceIdentity;
 pub use stash_engine::sync::SyncSummary;
-pub use stash_schema::{Attachment, BlobId, DeviceId, GroupId, ItemId, PROTOCOL_VERSION, StashItem};
+pub use stash_schema::{
+    Attachment, BlobId, DeviceId, GroupId, ItemId, PROTOCOL_VERSION, RelayUse, StashItem, Transports,
+};
 pub use stash_search::{
     GroupBy, GroupKey, ItemKind, Query, SortOrder, classify_attachment, classify_file, shared_kind,
 };
@@ -116,13 +118,53 @@ struct Connection {
     client: MailboxClient,
 }
 
+/// What `deliver` couldn't send to one member, because it isn't nearby and
+/// doesn't read the relay. Sent once it can get it. Session-local.
+#[derive(Default)]
+struct Held {
+    /// Oldest first.
+    sends: VecDeque<HeldSend>,
+    /// Items whose send was dropped for room, which only a catch-up brings.
+    dropped: HashSet<ItemId>,
+}
+
+impl Held {
+    /// The items it holds, which don't count as synced meanwhile.
+    fn items(&self) -> impl Iterator<Item = ItemId> + '_ {
+        self.sends
+            .iter()
+            .filter_map(|send| send.item)
+            .chain(self.dropped.iter().copied())
+    }
+}
+
+/// One held `deliver` to a member.
+struct HeldSend {
+    /// Its LAN frames and the same envelopes for the relay.
+    frames: Vec<Vec<u8>>,
+    relay: Outbound,
+    /// Already left on the relay for a member that has one but doesn't
+    /// poll, so it isn't sent there again until the member polls.
+    on_relay: bool,
+    /// The item it carries, if any.
+    item: Option<ItemId>,
+}
+
+/// What `pause` stopped.
+#[derive(Debug, Clone, Copy)]
+struct Paused {
+    lan: bool,
+    polling: bool,
+}
+
 /// An item as the app shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemSnapshot {
     pub item: StashItem,
     pub group_name: Option<String>,
-    /// Whether this device's last add or edit was broadcast. Session-local:
-    /// every item reads as synced after a restart.
+    /// Whether this device's last add or edit reached every member, or the
+    /// relay for those that read it. Session-local: every item reads as
+    /// synced after a restart.
     pub synced: bool,
     pub kind: ItemKind,
 }
@@ -297,6 +339,12 @@ pub struct Session {
     uploaded: StdMutex<HashSet<BlobId>>,
     /// Membership messages the relay didn't take, oldest first. Session-local.
     unsent: StdMutex<Vec<(Outbound, String)>>,
+    /// Per member, see `Held`.
+    held: StdMutex<HashMap<DeviceId, Held>>,
+    /// Set while the app is in the background.
+    paused: AsyncMutex<Option<Paused>>,
+    /// Held while transports are announced, so announcements go out in order.
+    announcing: AsyncMutex<()>,
     /// Set once `SessionEvent::RemovedFromGroup` was sent.
     removal_reported: StdMutex<bool>,
     /// Nearby pairing, while a pairing screen is open.
@@ -334,6 +382,9 @@ impl Session {
             staged: StdMutex::default(),
             uploaded: StdMutex::default(),
             unsent: StdMutex::default(),
+            held: StdMutex::default(),
+            paused: AsyncMutex::new(None),
+            announcing: AsyncMutex::new(()),
             removal_reported: StdMutex::default(),
             nearby: StdMutex::default(),
             presence_recheck: Arc::default(),
@@ -360,8 +411,12 @@ impl Session {
         // Blobs went to the old relay.
         self.uploaded.lock().unwrap().clear();
         if self.background.lock().await.is_some() {
-            self.start_sync().await?;
+            self.run_sync().await;
         }
+        self.announce_transports_soon();
+        // Not waited for either: a relay that doesn't answer would hang this.
+        let session = Arc::clone(self);
+        tokio::spawn(async move { session.flush_all_held().await });
         Ok(())
     }
 
@@ -379,17 +434,22 @@ impl Session {
         self.events.send(event);
     }
 
-    /// Whether `sealed` reached every member. Failures are logged, not returned.
+    /// Whether `sealed` went out without errors: to every member, or held
+    /// for those that can't get it now. Failures are logged, not returned.
+    /// `item` is what it carries, which isn't synced while held.
     /// Takes no engine, so callers release the lock before the network calls.
-    async fn push(&self, sealed: Result<Sealed, EngineError>, what: &str) -> bool {
+    async fn push(&self, sealed: Result<Sealed, EngineError>, what: &str, item: Option<ItemId>) -> bool {
         let pushed = match sealed {
-            Ok(sealed) => self.deliver(Outbound::Mailbox(sealed)).await,
+            Ok(sealed) => self.deliver_item(Outbound::Mailbox(sealed), item).await,
             Err(e) => Err(e.into()),
         };
-        if let Err(e) = &pushed {
-            log::warn!("failed to broadcast {what}: {e}");
+        match pushed {
+            Ok(_) => true,
+            Err(e) => {
+                log::warn!("failed to broadcast {what}: {e}");
+                false
+            }
         }
-        pushed.is_ok()
     }
 
     /// Like `push`, but a message the relay didn't take is kept and sent again
@@ -427,6 +487,8 @@ impl Session {
         }
     }
 
+    /// Whether the item's last broadcast went out without errors, so it
+    /// isn't retried. Held sends are tracked apart, see `push`.
     fn set_synced(&self, item_id: ItemId, synced: bool) {
         let mut pending = self.pending_sync.lock().unwrap();
         if synced {
@@ -438,6 +500,12 @@ impl Session {
 
     fn is_synced(&self, item_id: &ItemId) -> bool {
         !self.pending_sync.lock().unwrap().contains(item_id)
+            && !self
+                .held
+                .lock()
+                .unwrap()
+                .values()
+                .any(|held| held.items().any(|id| id == *item_id))
     }
 
     fn snapshot(&self, engine: &Engine, item: &StashItem) -> ItemSnapshot {
@@ -453,10 +521,14 @@ impl Session {
         if !changes.is_empty() {
             self.membership_changed();
         }
+        let new_epoch = changes.iter().any(|c| matches!(c, MembershipChange::Epoch(_)));
         for change in changes {
             out.push(match change {
                 MembershipChange::Joined(device_id) => SessionEvent::MemberJoined(device_id),
-                MembershipChange::Left(device_id) => SessionEvent::MemberLeft(device_id),
+                MembershipChange::Left(device_id) => {
+                    self.forget_member(device_id);
+                    SessionEvent::MemberLeft(device_id)
+                }
                 MembershipChange::Epoch(epoch) => SessionEvent::EpochChanged(epoch),
             });
         }
@@ -477,11 +549,21 @@ impl Session {
             }
         }
         let rotations = engine.take_rotations();
+        let transports_changed = engine.take_transports_changes();
         drop(engine);
         for event in out {
             self.emit(event);
         }
         self.send_rotations(rotations).await;
+        if new_epoch {
+            self.retry_passed_over_peers().await;
+        }
+        for device_id in transports_changed {
+            // Each hears back, so a new member learns this device's too. It
+            // doesn't answer unless that changed something for it.
+            self.announce_transports(Some(device_id)).await;
+            self.flush_held(device_id).await;
+        }
     }
 }
 

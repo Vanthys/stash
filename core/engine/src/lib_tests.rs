@@ -841,3 +841,120 @@ fn remote_membership_changes_are_reported_once_each() {
     );
     assert!(b.take_membership_changes().is_empty());
 }
+
+#[test]
+fn a_replayed_membership_history_applies_without_changing_anything() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_unpaired(DeviceIdentity::generate());
+    let response = a.accept_pair_request(&b.pair_request()).unwrap();
+    b.apply_pair_response(&response).unwrap();
+    let mut c = Engine::new_unpaired(DeviceIdentity::generate());
+    let response = a.accept_pair_request(&c.pair_request()).unwrap();
+    c.apply_pair_response(&response).unwrap();
+    deliver(&a, &mut b, &LogEntry::Membership(c.own_join_op())).unwrap();
+    let (leave, rotate) = a.remove_device(c.device_id()).unwrap();
+    b.apply_epoch_rotation(&rotate).unwrap();
+    deliver(&a, &mut b, &LogEntry::Membership(leave)).unwrap();
+    b.take_membership_changes();
+
+    // Over the control channel, as a catch-up sends it.
+    for op in a.membership_history() {
+        let envelope = a.seal_for_control(b.device_id(), &LogEntry::Membership(op)).unwrap();
+        b.open_from_control(now(), &envelope).unwrap();
+    }
+    assert_eq!(member_ids(&b), member_ids(&a));
+    assert!(b.take_membership_changes().is_empty());
+}
+
+#[test]
+fn a_member_that_missed_a_rotation_catches_up_unasked_and_keeps_the_old_epoch() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let c = Engine::new_genesis(DeviceIdentity::generate());
+    two_members_and_a_third(&mut a, &mut b, &c);
+    let before = a.current_epoch().cloned();
+
+    a.remove_device(c.device_id()).unwrap();
+    assert_eq!(a.previous_epoch(), before.as_ref());
+    assert_ne!(b.current_epoch(), a.current_epoch(), "B missed the rotation");
+
+    let response = a.catchup_response_for(b.device_id()).unwrap();
+    let envelope = a
+        .seal_for_control(b.device_id(), &LogEntry::EpochCatchupResponse(response))
+        .unwrap();
+    b.open_from_control(now(), &envelope).unwrap();
+    assert_eq!(b.current_epoch(), a.current_epoch());
+    assert_eq!(b.previous_epoch(), before.as_ref());
+}
+
+#[test]
+fn a_removed_devices_late_transports_are_ignored() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let mut c = Engine::new_genesis(DeviceIdentity::generate());
+    two_members_and_a_third(&mut a, &mut b, &c);
+    c.apply_membership_op(&a.own_join_op()).unwrap();
+    let transports = stash_schema::Transports {
+        lan: true,
+        relay: stash_schema::RelayUse::None,
+        updated_ms: 1,
+    };
+    let envelope = c
+        .seal_for_control(a.device_id(), &LogEntry::Transports(transports))
+        .unwrap();
+
+    a.remove_device(c.device_id()).unwrap();
+    let _ = a.open_from_control(now(), &envelope);
+    assert!(a.take_transports_changes().is_empty());
+    assert_eq!(a.member_transports(&c.device_id()), None);
+}
+
+#[test]
+fn the_previous_epoch_and_member_transports_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let identity = DeviceIdentity::generate();
+    let (ed25519_seed, x25519_secret) = identity.to_secret_bytes();
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let c = Engine::new_genesis(DeviceIdentity::generate());
+    let lan_only = stash_schema::Transports {
+        lan: true,
+        relay: stash_schema::RelayUse::None,
+        updated_ms: 2,
+    };
+    let previous = {
+        let mut a = Engine::new_genesis_with_storage(identity, dir.path(), TEST_STORAGE_KEY).unwrap();
+        two_members_and_a_third(&mut a, &mut b, &c);
+        let previous = a.current_epoch().cloned();
+        a.remove_device(c.device_id()).unwrap();
+        let envelope = b
+            .seal_for_control(a.device_id(), &LogEntry::Transports(lan_only))
+            .unwrap();
+        a.open_from_control(now(), &envelope).unwrap();
+        assert_eq!(a.take_transports_changes(), [b.device_id()]);
+
+        // An older announcement, arriving late, changes nothing.
+        let stale = stash_schema::Transports {
+            relay: stash_schema::RelayUse::Polling,
+            updated_ms: 1,
+            ..lan_only
+        };
+        let envelope = b.seal_for_control(a.device_id(), &LogEntry::Transports(stale)).unwrap();
+        a.open_from_control(now(), &envelope).unwrap();
+        assert!(a.take_transports_changes().is_empty());
+
+        let stamped = a.stamp_own_transports(true, stash_schema::RelayUse::None, 1_000);
+        assert_eq!(stamped.updated_ms, 1_000);
+        previous
+    };
+
+    let same_identity = DeviceIdentity::from_secret_bytes(ed25519_seed, x25519_secret);
+    let mut reopened = Engine::open(same_identity, dir.path(), TEST_STORAGE_KEY).unwrap();
+    assert_eq!(reopened.previous_epoch(), previous.as_ref());
+    assert_eq!(reopened.member_transports(&b.device_id()), Some(lan_only));
+    // Unchanged, it keeps its stamp.
+    let stamped = reopened.stamp_own_transports(true, stash_schema::RelayUse::None, 2_000);
+    assert_eq!(stamped.updated_ms, 1_000);
+    // The clock went back, but a change still comes after the last.
+    let stamped = reopened.stamp_own_transports(false, stash_schema::RelayUse::None, 500);
+    assert_eq!(stamped.updated_ms, 1_001);
+}
