@@ -62,6 +62,7 @@ impl Session {
             let sealed = engine.seal_for_all_members(&LogEntry::Membership(request.clone()));
             (response, sealed)
         };
+        self.membership_changed();
         self.send_membership(sealed.map(Outbound::Mailbox), "new member join")
             .await;
         if let MembershipOp::Join { device, .. } = request {

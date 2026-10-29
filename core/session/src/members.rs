@@ -28,6 +28,7 @@ impl Session {
         let notice = sync::seal_removal_notice(&engine, device_id, &leave, &rotate);
         drop(engine);
 
+        self.membership_changed();
         self.emit(SessionEvent::MemberLeft(device_id));
         self.emit(SessionEvent::EpochChanged(rotate.epoch));
         let sent = [

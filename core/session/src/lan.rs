@@ -352,27 +352,26 @@ async fn presence_loop(session: Weak<Session>, mut presence: LanPresence) {
         Ok(browser) => browser,
         Err(e) => return log::warn!("LAN discovery unavailable: {e}"),
     };
+    let Some(recheck) = session.upgrade().map(|s| Arc::clone(&s.presence_recheck)) else {
+        return;
+    };
     let mut refresh = tokio::time::interval(ADVERTISE_EVERY);
     let mut advertised = None;
+    // Adverts no member matched yet, by name. mDNS doesn't report them again,
+    // so they're matched once this device joins or learns of a new member.
+    let mut unmatched: HashMap<String, (Vec<SocketAddr>, Vec<u8>)> = HashMap::new();
     loop {
         tokio::select! {
             _ = refresh.tick() => {
                 let Some(session) = session.upgrade() else { return };
                 session.retry_failed_peers();
-                let token = session.own_presence_token().await;
-                if token != advertised {
-                    let result = match &token {
-                        Some(token) => presence.advertise(token),
-                        None => {
-                            presence.withdraw();
-                            Ok(())
-                        }
-                    };
-                    match result {
-                        Ok(()) => advertised = token,
-                        Err(e) => log::warn!("LAN advert failed: {e}"),
-                    }
-                }
+                session.refresh_advert(&mut presence, &mut advertised).await;
+                session.match_unmatched(&mut unmatched).await;
+            }
+            _ = recheck.notified() => {
+                let Some(session) = session.upgrade() else { return };
+                session.refresh_advert(&mut presence, &mut advertised).await;
+                session.match_unmatched(&mut unmatched).await;
             }
             seen = browser.next() => {
                 let Some(seen) = seen else { return };
@@ -380,17 +379,71 @@ async fn presence_loop(session: Weak<Session>, mut presence: LanPresence) {
                 match seen {
                     Presence::Seen { name, addrs, value } => {
                         let Some(token) = hex::decode(&value) else { continue };
-                        let Some(device_id) = session.member_for_token(&token).await else { continue };
-                        // IPv4 first: it needs no interface scope.
-                        let Some(addr) = addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied() else {
-                            continue;
-                        };
-                        session.peer_found(device_id, addr, Some(name));
+                        // A stale entry would later match with old addresses.
+                        if session.advert_seen(&name, &addrs, &token).await {
+                            unmatched.remove(&name);
+                        } else {
+                            unmatched.insert(name, (addrs, token));
+                        }
                     }
-                    Presence::Gone { name } => session.advert_gone(&name),
+                    Presence::Gone { name } => {
+                        unmatched.remove(&name);
+                        session.advert_gone(&name);
+                    }
                 }
             }
         }
+    }
+}
+
+impl Session {
+    /// Advertises this hour's token for the current epoch, or nothing without one.
+    async fn refresh_advert(&self, presence: &mut LanPresence, advertised: &mut Option<[u8; 32]>) {
+        let token = self.own_presence_token().await;
+        if token == *advertised {
+            return;
+        }
+        let result = match &token {
+            Some(token) => presence.advertise(token),
+            None => {
+                presence.withdraw();
+                Ok(())
+            }
+        };
+        match result {
+            Ok(()) => *advertised = token,
+            Err(e) => log::warn!("LAN advert failed: {e}"),
+        }
+    }
+
+    /// Makes a peer of the member that advertised `token`. False if none did.
+    async fn advert_seen(self: &Arc<Self>, name: &str, addrs: &[SocketAddr], token: &[u8]) -> bool {
+        let Some(device_id) = self.member_for_token(token).await else {
+            return false;
+        };
+        // IPv4 first: it needs no interface scope.
+        if let Some(addr) = addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied() {
+            self.peer_found(device_id, addr, Some(name.to_owned()));
+        }
+        true
+    }
+
+    async fn match_unmatched(self: &Arc<Self>, unmatched: &mut HashMap<String, (Vec<SocketAddr>, Vec<u8>)>) {
+        let mut matched = Vec::new();
+        for (name, (addrs, token)) in unmatched.iter() {
+            if self.advert_seen(name, addrs, token).await {
+                matched.push(name.clone());
+            }
+        }
+        for name in matched {
+            unmatched.remove(&name);
+        }
+    }
+
+    /// Wakes the presence loop, so adverts are matched against the new members
+    /// and epoch, and this device's own advert follows.
+    pub(crate) fn membership_changed(&self) {
+        self.presence_recheck.notify_one();
     }
 }
 

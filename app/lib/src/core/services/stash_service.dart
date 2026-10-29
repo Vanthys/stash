@@ -28,8 +28,9 @@ enum StashLifecycle {
 
   needsOnboarding,
 
-  /// Unpaired stash created to join a group. Persisted so a killed app
-  /// resumes the join instead of leaving a lone stash.
+  /// Unpaired stash created to join a group, next to any stash this device
+  /// had, which it replaces only once the join completes. Persisted so a
+  /// killed app resumes the join.
   joining,
 
   ready,
@@ -48,11 +49,15 @@ class StashService extends ChangeNotifier {
 
   final IdentityStore _identityStore = IdentityStore();
 
+  /// Where the open stash keeps its keys and files. Null while detached.
+  StashSlot? _slot;
+
   late final ItemsModel items;
   late final SyncModel sync;
   late final DevicesModel devices;
   late final NearbyModel nearby;
 
+  /// Set by older versions, which joined in the main slot.
   static const _joinPendingKey = 'stash.join_pending';
 
   StashLifecycle lifecycle = StashLifecycle.loading;
@@ -79,6 +84,14 @@ class StashService extends ChangeNotifier {
   /// Why a stored identity failed to open. Shown on onboarding next to reset.
   String? bootstrapError;
 
+  /// Set while onboarding offers to add a device to the stash it just created.
+  bool addingFirstDevice = false;
+
+  void finishOnboarding() {
+    addingFirstDevice = false;
+    notifyListeners();
+  }
+
   /// One-shot toast for outcomes that land while the causing screen is replaced.
   String? pendingNotice;
 
@@ -91,7 +104,8 @@ class StashService extends ChangeNotifier {
   StreamSubscription<StashEvent>? _eventSub;
   StreamSubscription<RustLogLine>? _rustLogSub;
 
-  Future<String> dataDirPath() => _identityStore.dataDir();
+  Future<String> dataDirPath() async =>
+      (_slot ?? await _identityStore.active()).dataDir();
 
   Future<void> bootstrap() async {
     _rustLogSub ??= rustLogStream().listen(
@@ -109,16 +123,43 @@ class StashService extends ChangeNotifier {
     );
     sync.observeAppLifecycle();
     unawaited(items.purgeTempFiles());
+    await _openStored();
+  }
+
+  /// Opens a join in progress, else this device's stash, else onboarding.
+  Future<void> _openStored() async {
     try {
-      final identity = await _identityStore.read();
+      await _identityStore.recover();
+      final joining = await _identityStore.joining();
+      if (joining != null) {
+        final identity = await joining.read();
+        if (identity != null) {
+          try {
+            final handle = await _openExisting(joining, identity);
+            await _attach(handle, joining, joining: true);
+            return;
+          } catch (e) {
+            AppLog.instance.warning(
+              "couldn't resume joining, dropping the attempt: $e",
+            );
+          }
+        }
+        await _identityStore.cancelJoin();
+      }
+      final active = await _identityStore.active();
+      final identity = await active.read();
       if (identity == null) {
         lifecycle = StashLifecycle.needsOnboarding;
         notifyListeners();
         return;
       }
-      final handle = await _openExisting(identity);
+      final handle = await _openExisting(active, identity);
       final prefs = await SharedPreferences.getInstance();
-      await _attach(handle, joining: prefs.getBool(_joinPendingKey) ?? false);
+      await _attach(
+        handle,
+        active,
+        joining: prefs.getBool(_joinPendingKey) ?? false,
+      );
     } catch (e) {
       debugPrint('StashService.bootstrap: failed to open existing stash: $e');
       bootstrapError = e is PlatformException
@@ -131,30 +172,53 @@ class StashService extends ChangeNotifier {
     }
   }
 
-  Future<StashHandle> _openExisting(StoredIdentity identity) async {
+  Future<StashHandle> _openExisting(
+    StashSlot slot,
+    StoredIdentity identity,
+  ) async {
     return StashHandle.open(
       ed25519Seed: identity.ed25519Seed,
       x25519Secret: identity.x25519Secret,
-      dataDir: await _identityStore.dataDir(),
-      storageKey: await _identityStore.storageKey(),
-      relayUrl: await _identityStore.relayUrl(),
-      relayPassphrase: await _identityStore.relayPassphrase(),
+      dataDir: await slot.dataDir(),
+      storageKey: await slot.storageKey(),
+      relayUrl: await slot.relayUrl(),
+      relayPassphrase: await slot.relayPassphrase(),
     );
   }
 
-  /// A null `relayUrl` means local-only use.
-  Future<void> createNewStash({String? relayUrl, String? relayPassphrase}) =>
-      _bootstrapFresh(
+  /// Replaces any stash this device had. A null `relayUrl` means no relay.
+  /// [addDevice] keeps onboarding open to add a first device.
+  Future<void> createNewStash({
+    String? relayUrl,
+    String? relayPassphrase,
+    bool lanSync = true,
+    bool addDevice = false,
+  }) async {
+    await _identityStore.cancelJoin();
+    // Before attaching, so nothing starts that this stash shouldn't run.
+    await sync.startFresh(lanSync: lanSync, backgroundSync: relayUrl != null);
+    addingFirstDevice = addDevice;
+    try {
+      await _bootstrapFresh(
         StashHandle.createNew,
+        await _identityStore.active(),
         relayUrl: relayUrl,
         relayPassphrase: relayPassphrase,
       );
+    } catch (_) {
+      addingFirstDevice = false;
+      rethrow;
+    }
+  }
 
+  /// Starts a join next to any stash this device had, which stays until the
+  /// join completes.
   Future<void> startUnpairedStash({
     String? relayUrl,
     String? relayPassphrase,
-  }) => _bootstrapFresh(
+  }) async => _bootstrapFresh(
     StashHandle.startUnpaired,
+    await _identityStore.startJoin(),
     relayUrl: relayUrl,
     relayPassphrase: relayPassphrase,
     joining: true,
@@ -169,36 +233,57 @@ class StashService extends ChangeNotifier {
       String? relayUrl,
       String? relayPassphrase,
     })
-    constructor, {
+    constructor,
+    StashSlot slot, {
     String? relayUrl,
     String? relayPassphrase,
     bool joining = false,
   }) async {
+    // A stash still open here would leak its handle and event stream.
+    if (_handle != null) await _detach();
     // Stale files from an earlier attempt would leak in, e.g. an old identity
     // as a ghost member.
-    await _identityStore.wipeAll();
+    await slot.wipe();
     final generated = await StashHandle.generateIdentity();
     final handle = await constructor(
       ed25519Seed: generated.ed25519Seed,
       x25519Secret: generated.x25519Secret,
-      dataDir: await _identityStore.dataDir(),
-      storageKey: await _identityStore.storageKey(),
+      dataDir: await slot.dataDir(),
+      storageKey: await slot.storageKey(),
       relayUrl: relayUrl,
       relayPassphrase: relayPassphrase,
     );
     // Saved only after creation so a failed create leaves nothing to reopen.
-    await _identityStore.save(
+    await slot.save(
       StoredIdentity(generated.ed25519Seed, generated.x25519Secret),
     );
-    await _identityStore.saveRelayUrl(relayUrl);
-    await _identityStore.saveRelayPassphrase(relayPassphrase);
+    await slot.saveRelayUrl(relayUrl);
+    await slot.saveRelayPassphrase(relayPassphrase);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_joinPendingKey, joining);
-    bootstrapError = null;
-    await _attach(handle, joining: joining);
+    await prefs.remove(_joinPendingKey);
+    if (!joining) bootstrapError = null;
+    await _attach(handle, slot, joining: joining);
   }
 
-  Future<void> cancelJoinAttempt() => resetLocalData();
+  /// Drops the join attempt. A stash this device had stays, and opens again.
+  Future<void> cancelJoinAttempt() async {
+    if (await _identityStore.joining() == null) {
+      // An older version's join, in the main slot: nothing else to keep.
+      return resetLocalData();
+    }
+    try {
+      await _detach();
+    } catch (e) {
+      debugPrint('cancelJoinAttempt: detach failed: $e');
+    }
+    await _identityStore.cancelJoin();
+    lifecycle = StashLifecycle.loading;
+    notifyListeners();
+    await _openStored();
+  }
+
+  /// Back from adding a first device: the new stash is still empty.
+  Future<void> discardNewStash() => resetLocalData();
 
   /// Tells the other devices this one is leaving, before [resetLocalData].
   /// Throws if they may not have been told; this device is then still a member.
@@ -227,12 +312,13 @@ class StashService extends ChangeNotifier {
       await sync.clearStored();
       await devices.clearStored();
     });
-    // `wipeAll` deletes secrets first, so the next launch starts clean anyway.
-    await step('wipe', _identityStore.wipeAll);
+    // `wipe` deletes secrets first, so the next launch starts clean anyway.
+    await step('wipe', _identityStore.reset);
     await step('temp files', items.purgeTempFiles);
     bootstrapError = failure == null
         ? null
         : 'Some local files could not be deleted: $failure';
+    addingFirstDevice = false;
     lifecycle = StashLifecycle.needsOnboarding;
     notifyListeners();
   }
@@ -242,6 +328,7 @@ class StashService extends ChangeNotifier {
   Future<void> _detach() async {
     final handle = _handle;
     _handle = null;
+    _slot = null;
     // Not awaited: cancelling this subscription can hang.
     final sub = _eventSub;
     _eventSub = null;
@@ -274,9 +361,14 @@ class StashService extends ChangeNotifier {
     nearby.detach();
   }
 
-  Future<void> _attach(StashHandle handle, {bool joining = false}) async {
+  Future<void> _attach(
+    StashHandle handle,
+    StashSlot slot, {
+    bool joining = false,
+  }) async {
     _handle = handle;
-    relayUrl = await _identityStore.relayUrl();
+    _slot = slot;
+    relayUrl = await slot.relayUrl();
     ownDeviceId = await handle.ownDeviceId();
     removedFromGroup = await handle.isRemoved();
     await Future.wait([items.attach(), devices.attach()]);
@@ -373,18 +465,37 @@ class StashService extends ChangeNotifier {
     try {
       if (relayUrl != null) await _saveRelay(relayUrl, relayPassphrase);
       await devices.refresh();
-      if (lifecycle == StashLifecycle.joining) await _completeJoin();
+      if (lifecycle == StashLifecycle.joining) {
+        await _completeJoin(nearby: true);
+      }
     } catch (e) {
       AppLog.instance.error('finishing a nearby join: $e');
     }
   }
 
-  /// Turns on background sync, otherwise a freshly joined device receives nothing.
-  Future<void> _completeJoin() async {
+  /// Replaces the stash this device had, if any, and sets up sync like the
+  /// inviting device: background sync with its relay, otherwise a freshly
+  /// joined device receives nothing, and LAN sync for a nearby join or
+  /// without a relay.
+  Future<void> _completeJoin({bool nearby = false}) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_joinPendingKey);
+    if (await _identityStore.joining() != null) {
+      await _identityStore.commitJoin();
+      // Devices the old stash was still waiting for.
+      await devices.clearStored();
+      bootstrapError = null;
+    }
     pendingNotice = 'Joined the stash. Existing items will arrive shortly.';
     // Before going ready: the home page takes the notice once, when it opens.
+    final lan = nearby || !hasRelay;
+    if (sync.lanSyncOn != lan) {
+      try {
+        await sync.setLanSync(lan);
+      } catch (e) {
+        AppLog.instance.warning('LAN sync after joining: $e');
+      }
+    }
     if (hasRelay) {
       try {
         await sync.setBackgroundSync(true);
@@ -410,7 +521,7 @@ class StashService extends ChangeNotifier {
 
   // --- Relay ---------------------------------------------------------------
 
-  Future<String?> relayPassphrase() => _identityStore.relayPassphrase();
+  Future<String?> relayPassphrase() async => _slot?.relayPassphrase();
 
   /// Applies right away, without reopening the stash.
   Future<void> setRelay({
@@ -422,8 +533,10 @@ class StashService extends ChangeNotifier {
   }
 
   Future<void> _saveRelay(String? url, String? passphrase) async {
-    await _identityStore.saveRelayUrl(url);
-    await _identityStore.saveRelayPassphrase(passphrase);
+    final slot = _slot;
+    if (slot == null) return;
+    await slot.saveRelayUrl(url);
+    await slot.saveRelayPassphrase(passphrase);
     relayUrl = url;
     notifyListeners();
   }

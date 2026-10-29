@@ -4,10 +4,12 @@ import 'package:provider/provider.dart';
 import '../../core/services/stash_service.dart';
 
 /// On the invite screen: devices on the same network waiting to join, and
-/// the code to compare once one is picked. Closes the screen once the device
-/// is admitted.
+/// the code to compare once one is picked.
 class NearbyInviteSection extends StatefulWidget {
-  const NearbyInviteSection({super.key});
+  /// Once a device is admitted, with the name it suggested.
+  final void Function(String name) onAdmitted;
+
+  const NearbyInviteSection({super.key, required this.onAdmitted});
 
   @override
   State<NearbyInviteSection> createState() => _NearbyInviteSectionState();
@@ -16,10 +18,18 @@ class NearbyInviteSection extends StatefulWidget {
 class _NearbyInviteSectionState extends State<NearbyInviteSection> {
   late final NearbyModel _nearby = context.read<NearbyModel>();
 
+  /// With LAN sync off, only once asked: searching uses the local network.
+  late bool _searching = context.read<SyncModel>().lanSyncOn;
+
   @override
   void initState() {
     super.initState();
     _nearby.addListener(_checkAdmitted);
+    if (_searching) _nearby.browse();
+  }
+
+  void _search() {
+    setState(() => _searching = true);
     _nearby.browse();
   }
 
@@ -33,16 +43,30 @@ class _NearbyInviteSectionState extends State<NearbyInviteSection> {
   void _checkAdmitted() {
     final name = _nearby.takeAdmitted();
     if (name == null || !mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    Navigator.of(context).pop();
-    messenger.showSnackBar(SnackBar(content: Text('$name joined the stash.')));
+    widget.onAdmitted(name);
   }
 
   @override
   Widget build(BuildContext context) {
     final nearby = context.watch<NearbyModel>();
     final Widget body;
-    if (nearby.pairing) {
+    if (!_searching) {
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Syncing on the same network is off. Finding a nearby device '
+            'uses it once, just to pair.',
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _search,
+            icon: const Icon(Icons.wifi_find),
+            label: const Text('Find nearby devices'),
+          ),
+        ],
+      );
+    } else if (nearby.pairing) {
       body = _NearbyCodeCard(
         nearby: nearby,
         title: nearby.peerName == null
@@ -52,7 +76,7 @@ class _NearbyInviteSectionState extends State<NearbyInviteSection> {
     } else if (nearby.pairables.isEmpty) {
       body = const _Searching(
         'Looking for devices on this network. On the new device, choose '
-        'Join a stash.',
+        'Sync with my devices, then Join an existing stash.',
       );
     } else {
       body = Column(
@@ -110,7 +134,8 @@ class _NearbyJoinSectionState extends State<NearbyJoinSection> {
             )
           : _Searching(
               'On a device already in the stash, open Invite a device. This '
-              'one shows up there as "${widget.name}".',
+              'one shows up there as "${widget.name}". While this screen is '
+              'open, other devices on this network can see that name.',
             ),
     );
   }
