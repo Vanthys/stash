@@ -36,6 +36,10 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
   /// polling once right away.
   bool _pausedInBackground = false;
 
+  /// Pauses and resumes run one at a time, in order: a quick round trip to
+  /// the background could otherwise stop LAN sync after it restarted.
+  Future<void> _lifecycle = Future.value();
+
   void observeAppLifecycle() => WidgetsBinding.instance.addObserver(this);
 
   Future<void> attach() async {
@@ -168,21 +172,29 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
     switch (state) {
       case AppLifecycleState.paused:
-        unawaited(_pause());
+        _inOrder(_pause);
       case AppLifecycleState.resumed:
-        unawaited(_resume());
+        _inOrder(_resume);
       default:
         break;
     }
   }
 
+  /// A failed step doesn't stop the ones after it.
+  void _inOrder(Future<void> Function() step) {
+    _lifecycle = _lifecycle.then((_) => step()).catchError((Object e) {
+      AppLog.instance.warning('sync lifecycle: $e');
+    });
+  }
+
+  /// The other devices aren't told: this one still reads the relay on resume.
   Future<void> _pause() async {
     if (!_session.hasHandle || _pausedInBackground) return;
     if (!backgroundSyncOn && !lanSyncOn) return;
     _pausedInBackground = true;
     try {
-      if (backgroundSyncOn) await _session.handle.syncStop();
-      if (lanSyncOn) await _stopLan();
+      await _session.handle.syncPause();
+      if (lanSyncOn) await MulticastLock.release();
     } catch (e) {
       debugPrint('SyncModel._pause: $e');
     }
@@ -194,17 +206,15 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     syncError = null;
     notifyListeners();
     if (!_session.hasHandle) return;
-    if (lanSyncOn && !await _startLan()) {
+    if (lanSyncOn) await MulticastLock.acquire();
+    try {
+      await _session.handle.syncResume();
+    } on ApiError catch (e) {
+      // Only LAN sync can fail to restart.
+      AppLog.instance.warning('LAN sync failed to restart: ${e.message}');
+      await MulticastLock.release();
       lanSyncOn = false;
       notifyListeners();
-    }
-    if (!backgroundSyncOn) return;
-    try {
-      await _session.handle.syncStart();
-    } on ApiError catch (e) {
-      AppLog.instance.warning(
-        'background sync failed to restart: ${e.message}',
-      );
     }
   }
 

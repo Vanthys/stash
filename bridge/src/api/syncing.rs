@@ -19,6 +19,18 @@ impl StashHandle {
         self.session.stop_lan().await;
     }
 
+    /// Stops relay polling and LAN sync while the app is in the background,
+    /// without telling the other devices: they keep using the relay.
+    pub async fn sync_pause(&self) {
+        self.session.pause().await;
+    }
+
+    /// Restarts what `sync_pause` stopped. Errors if LAN sync didn't start
+    /// again; it's off then.
+    pub async fn sync_resume(&self) -> Result<(), ApiError> {
+        Ok(self.session.resume().await?)
+    }
+
     /// Switches relays without reopening. `None` means no relay. A running
     /// background sync restarts on the new one.
     pub async fn set_relay(&self, relay_url: Option<String>, relay_passphrase: Option<String>) -> Result<(), ApiError> {

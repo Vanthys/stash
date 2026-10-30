@@ -1,9 +1,11 @@
 //! Local persistence: SQLite op logs for items and membership, the current
-//! epoch, and a content-addressed blob store. No merge logic; ops are replayed
+//! and previous epoch, what transports each member uses, and a
+//! content-addressed blob store. No merge logic; ops are replayed
 //! through stash-crdt.
 //!
 //! `items`, `epoch` and `thumbnails` are encrypted at rest under a `StorageKey`.
-//! `membership` is public protocol data, and blobs are already ciphertext.
+//! `membership` is public protocol data, `transports` only says how members
+//! sync, and blobs are already ciphertext.
 
 use stash_crypto::CryptoError;
 
@@ -12,12 +14,14 @@ pub mod epoch;
 pub mod items;
 pub mod membership;
 pub mod thumbnails;
+pub mod transports;
 
 pub use blobs::BlobStore;
 pub use epoch::EpochStore;
 pub use items::ItemOpStore;
 pub use membership::MembershipOpStore;
 pub use thumbnails::ThumbnailStore;
+pub use transports::TransportsStore;
 
 /// Local-only at-rest key. Never shared with peers.
 pub type StorageKey = [u8; 32];

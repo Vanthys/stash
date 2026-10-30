@@ -85,6 +85,8 @@ impl Session {
         // The join still completes if this fails: the inviter already counts
         // this device, and the announcement goes out again with the next sync.
         self.announce_join_or_retry().await;
+        // Each member answers with its own.
+        self.announce_transports_soon();
         Ok(())
     }
 }

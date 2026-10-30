@@ -523,13 +523,20 @@ class StashService extends ChangeNotifier {
 
   Future<String?> relayPassphrase() async => _slot?.relayPassphrase();
 
-  /// Applies right away, without reopening the stash.
+  /// Applies right away, without reopening the stash. A new relay is
+  /// polled, which Settings can turn off.
   Future<void> setRelay({
     required String? url,
     required String? passphrase,
   }) async {
+    final hadRelay = hasRelay;
     await handle.setRelay(relayUrl: url, relayPassphrase: passphrase);
     await _saveRelay(url, passphrase);
+    if (url != null && !hadRelay) {
+      await sync.setBackgroundSync(true);
+    } else if (url == null && sync.backgroundSyncOn) {
+      await sync.setBackgroundSync(false);
+    }
   }
 
   Future<void> _saveRelay(String? url, String? passphrase) async {

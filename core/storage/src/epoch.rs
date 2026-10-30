@@ -1,11 +1,15 @@
-//! Single-row store for the current epoch number and secret.
-//! The secret is sealed under the `StorageKey`; the epoch number is plaintext.
+//! The current epoch number and secret, and the one before it. Secrets are
+//! sealed under the `StorageKey`; epoch numbers are plaintext.
 
 use std::sync::Mutex;
 
 use rusqlite::{Connection, params};
 
 use crate::{StorageError, StorageKey};
+
+/// One row each. The previous epoch finds members that missed a rotation.
+const CURRENT: &str = "epoch_state";
+const PREVIOUS: &str = "previous_epoch_state";
 
 pub struct EpochStore {
     conn: Mutex<Connection>,
@@ -24,15 +28,17 @@ impl EpochStore {
     }
 
     fn init(conn: Connection, key: StorageKey) -> Result<Self, StorageError> {
-        crate::ensure_columns(&conn, "epoch_state", &["id", "epoch", "nonce", "ciphertext"])?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS epoch_state (
-                id         INTEGER PRIMARY KEY CHECK (id = 0),
-                epoch      INTEGER NOT NULL,
-                nonce      BLOB NOT NULL,
-                ciphertext BLOB NOT NULL
-            );",
-        )?;
+        for table in [CURRENT, PREVIOUS] {
+            crate::ensure_columns(&conn, table, &["id", "epoch", "nonce", "ciphertext"])?;
+            conn.execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS {table} (
+                    id         INTEGER PRIMARY KEY CHECK (id = 0),
+                    epoch      INTEGER NOT NULL,
+                    nonce      BLOB NOT NULL,
+                    ciphertext BLOB NOT NULL
+                );"
+            ))?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
             key,
@@ -40,23 +46,42 @@ impl EpochStore {
     }
 
     pub fn save(&self, epoch: u64, secret: &[u8; 32]) -> Result<(), StorageError> {
+        self.save_in(CURRENT, epoch, secret)
+    }
+
+    pub fn save_previous(&self, epoch: u64, secret: &[u8; 32]) -> Result<(), StorageError> {
+        self.save_in(PREVIOUS, epoch, secret)
+    }
+
+    /// `None` until the device has paired.
+    pub fn load(&self) -> Result<Option<(u64, [u8; 32])>, StorageError> {
+        self.load_from(CURRENT)
+    }
+
+    /// `None` until the first rotation.
+    pub fn load_previous(&self) -> Result<Option<(u64, [u8; 32])>, StorageError> {
+        self.load_from(PREVIOUS)
+    }
+
+    fn save_in(&self, table: &str, epoch: u64, secret: &[u8; 32]) -> Result<(), StorageError> {
         let (nonce, ciphertext) = crate::seal(&self.key, secret)?;
         self.conn.lock().unwrap().execute(
-            "INSERT INTO epoch_state (id, epoch, nonce, ciphertext) VALUES (0, ?1, ?2, ?3)
-             ON CONFLICT(id) DO UPDATE SET epoch = excluded.epoch, nonce = excluded.nonce, ciphertext = excluded.ciphertext",
+            &format!(
+                "INSERT INTO {table} (id, epoch, nonce, ciphertext) VALUES (0, ?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET epoch = excluded.epoch, nonce = excluded.nonce, ciphertext = excluded.ciphertext"
+            ),
             params![epoch as i64, nonce.to_vec(), ciphertext],
         )?;
         Ok(())
     }
 
-    /// `None` until the device has paired.
-    pub fn load(&self) -> Result<Option<(u64, [u8; 32])>, StorageError> {
+    fn load_from(&self, table: &str) -> Result<Option<(u64, [u8; 32])>, StorageError> {
         let row: Option<(i64, Vec<u8>, Vec<u8>)> = self
             .conn
             .lock()
             .unwrap()
             .query_row(
-                "SELECT epoch, nonce, ciphertext FROM epoch_state WHERE id = 0",
+                &format!("SELECT epoch, nonce, ciphertext FROM {table} WHERE id = 0"),
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -93,6 +118,16 @@ mod tests {
         let store = EpochStore::open_in_memory(KEY).unwrap();
         store.save(3, &[7u8; 32]).unwrap();
         assert_eq!(store.load().unwrap(), Some((3, [7u8; 32])));
+    }
+
+    #[test]
+    fn the_previous_epoch_is_kept_apart() {
+        let store = EpochStore::open_in_memory(KEY).unwrap();
+        assert_eq!(store.load_previous().unwrap(), None);
+        store.save(2, &[2u8; 32]).unwrap();
+        store.save_previous(1, &[1u8; 32]).unwrap();
+        assert_eq!(store.load().unwrap(), Some((2, [2u8; 32])));
+        assert_eq!(store.load_previous().unwrap(), Some((1, [1u8; 32])));
     }
 
     #[test]
