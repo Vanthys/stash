@@ -64,6 +64,13 @@ class ItemsModel extends ChangeNotifier {
   final Map<String, ValueNotifier<TransferProgressInfo?>> _transferProgress =
       {};
 
+  /// Ticks when a missing attachment may have become reachable: after a sync,
+  /// or when nearby devices change. Thumbnails that failed to fetch retry then.
+  Listenable get attachmentSourcesChanged => _attachmentSources;
+  final ValueNotifier<int> _attachmentSources = ValueNotifier(0);
+
+  void onAttachmentSourcesChanged() => _attachmentSources.value++;
+
   Future<void> attach() async {
     await _attachments.init();
     await _loadView();
@@ -384,6 +391,7 @@ class ItemsModel extends ChangeNotifier {
   void dispose() {
     _queryDebounce?.cancel();
     _purgeTimer?.cancel();
+    _attachmentSources.dispose();
     super.dispose();
   }
 }

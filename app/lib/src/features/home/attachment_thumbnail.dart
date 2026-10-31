@@ -37,6 +37,11 @@ class AttachmentThumbnail extends StatefulWidget {
 class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
   Future<Uint8List?>? _thumbnail;
   Future<Uint8List>? _preview;
+  Listenable? _sources;
+
+  /// The last attempt threw, e.g. because the file isn't on this device yet
+  /// and no device that has it was reachable.
+  bool _failed = false;
 
   AttachmentView get _attachment => widget.attachment;
 
@@ -46,12 +51,37 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
     final preview = _attachment.preview;
     if (preview != null) _preview = renderPreview(preview);
     if (!hasThumbnail(_attachment)) return;
+    final items = context.read<ItemsModel>();
+    _sources = items.attachmentSourcesChanged..addListener(_retry);
+    _load(items);
+  }
+
+  @override
+  void dispose() {
+    _sources?.removeListener(_retry);
+    super.dispose();
+  }
+
+  void _load(ItemsModel items) {
+    _failed = false;
     // A card scrolled away before its turn drops its job.
-    _thumbnail = context.read<ItemsModel>().thumbnail(
+    final thumbnail = items.thumbnail(
       widget.itemId,
       _attachment,
       cancelled: () => !mounted,
     );
+    _thumbnail = thumbnail;
+    thumbnail.then(
+      (_) {},
+      onError: (Object _) {
+        if (_thumbnail == thumbnail) _failed = true;
+      },
+    );
+  }
+
+  void _retry() {
+    if (!_failed || !mounted) return;
+    setState(() => _load(context.read<ItemsModel>()));
   }
 
   @override
