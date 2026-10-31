@@ -409,8 +409,10 @@ class StashService extends ChangeNotifier {
         sync.onError(message);
       case StashEvent_SyncCompleted(:final path, :final summary):
         sync.onCompleted(path, summary);
+        items.onAttachmentSourcesChanged();
       case StashEvent_NearbyChanged():
         unawaited(devices.refresh());
+        items.onAttachmentSourcesChanged();
       case StashEvent_NearbyPairablesChanged():
         nearby.onPairablesChanged();
       case StashEvent_NearbyCode(:final code, :final peerName):
