@@ -213,7 +213,16 @@ class StashSlot {
       await _secrets.delete(key);
     }
     final dir = await _dir();
-    if (await dir.exists()) await dir.delete(recursive: true);
+    // Windows can't delete open files, and a just-disposed handle closes its
+    // databases a moment later.
+    for (var attempt = 1; await dir.exists(); attempt++) {
+      try {
+        await dir.delete(recursive: true);
+      } on FileSystemException {
+        if (attempt == 5) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 200 * attempt));
+      }
+    }
   }
 
   Future<bool> isOccupied() async =>
