@@ -15,7 +15,10 @@ pub use control::{ControlError, control_token, open_control_entry, seal_control_
 pub use envelope::{EnvelopeError, open_log_entry, seal_log_entry};
 pub use hlc::HlcClock;
 pub use items::{ItemLog, new_item_id};
-pub use pairing::{PairingError, accept_pair_request, apply_pair_response, pair_response_token};
+pub use pairing::{
+    PairingError, accept_pair_request, apply_pair_response, pair_commitment, pair_response_token, short_code,
+    verified_join,
+};
 pub use rotation::{
     EpochState, MembershipSet, RotationError, RotationOutcome, apply_catchup_response, apply_rotation,
     handle_catchup_request, initiate_rotation, self_signed_join, signed_leave,

@@ -1,16 +1,16 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/widgets/text_prompt_dialog.dart';
+import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
-import '../../rust_api.dart';
+import '../../core/utils/relative_time.dart';
 import '../pairing/pairing_page.dart';
 import 'readvert.dart';
 
 class DevicesPage extends StatelessWidget {
-  /// Shown inside the wide Settings layout, which provides the title.
+  /// Shown inside the wide Settings layout
   final bool embedded;
 
   const DevicesPage({super.key, this.embedded = false});
@@ -19,7 +19,7 @@ class DevicesPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final service = context.watch<DevicesModel>();
     return Scaffold(
-      appBar: embedded ? null : AppBar(title: const Text('Devices')),
+      appBar: embedded ? null : StashAppBar(title: const Text('Devices')),
       backgroundColor: embedded ? Colors.transparent : null,
       body: ListView(
         children: [
@@ -29,7 +29,9 @@ class DevicesPage extends StatelessWidget {
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PairingPage())),
+        onPressed: () =>
+            Navigator.of(context)
+                .push(MaterialPageRoute(builder: (_) => const PairingPage())),
         icon: const Icon(Icons.add),
         label: const Text('Invite device'),
       ),
@@ -43,37 +45,84 @@ class _DeviceTile extends StatelessWidget {
   const _DeviceTile({required this.member});
 
   String get _fingerprint {
-    final hex = base64Encode(member.deviceId).replaceAll(RegExp('[^A-Za-z0-9]'), '');
+    final hex = member.deviceId.replaceAll(RegExp('[^A-Za-z0-9]'), '');
     return hex.substring(0, hex.length < 12 ? hex.length : 12);
   }
 
   @override
   Widget build(BuildContext context) {
     final service = context.watch<DevicesModel>();
-    final nickname = member.isSelf ? null : service.nicknameFor(member.deviceId);
+    final nickname = member.isSelf
+        ? null
+        : service.nicknameFor(member.deviceId);
     final pending = !member.isSelf && service.isPendingMember(member.deviceId);
+    final retryRequest = pending
+        ? service.pendingRequestFor(member.deviceId)
+        : null;
     final scheme = Theme.of(context).colorScheme;
     return ListTile(
-      leading: Icon(pending ? Icons.hourglass_empty : Icons.devices_other, color: pending ? scheme.tertiary : null),
-      title: Text(member.isSelf ? 'This device' : (nickname ?? 'Device $_fingerprint')),
-      subtitle: Text(pending ? 'Waiting to connect · $_fingerprint' : _fingerprint),
+      leading: Icon(
+        pending ? Icons.hourglass_empty : Icons.devices_other,
+        color: pending ? scheme.tertiary : null,
+      ),
+      title: Text(
+        member.isSelf ? 'This device' : (nickname ?? 'Device $_fingerprint'),
+      ),
+      subtitle: Text(
+        pending
+            ? (service.isWatchingPending
+                  ? 'Waiting to connect · $_fingerprint'
+                  : 'Not connected yet · $_fingerprint')
+            : member.isSelf
+            ? _fingerprint
+            : '${_reach(context)} · $_fingerprint',
+      ),
       onTap: member.isSelf ? null : () => _editNickname(context),
       trailing: member.isSelf
           ? null
-          : IconButton(
-              icon: const Icon(Icons.person_remove_outlined),
-              tooltip: 'Remove device',
-              onPressed: () => _confirmRemove(context),
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (retryRequest != null)
+                  IconButton(
+                    icon: const Icon(Icons.qr_code),
+                    tooltip: 'Show pairing code again',
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => PairingPage(retryRequest: retryRequest),
+                      ),
+                    ),
+                  ),
+                IconButton(
+                  icon: const Icon(Icons.person_remove_outlined),
+                  tooltip: 'Remove device',
+                  onPressed: () => _confirmRemove(context),
+                ),
+              ],
             ),
     );
+  }
+
+  /// How this device is reached: on the network, or else through the relay.
+  String _reach(BuildContext context) {
+    if (member.nearby) return 'On this network';
+    final seen = member.lastSeenMs;
+    final hasRelay = context.read<StashService>().hasRelay;
+    final via = hasRelay ? 'Via relay' : 'Not on this network';
+    if (seen == null) return via;
+    final when = formatRelative(DateTime.fromMillisecondsSinceEpoch(seen));
+    return '$via · on this network $when';
   }
 
   /// Nicknames are local only and never broadcast.
   Future<void> _editNickname(BuildContext context) async {
     final service = context.read<DevicesModel>();
-    final result = await showDialog<String>(
-      context: context,
-      builder: (_) => _NicknameDialog(initial: service.nicknameFor(member.deviceId), hint: 'Device $_fingerprint'),
+    final result = await showTextPrompt(
+      context,
+      title: 'Nickname this device',
+      confirmLabel: 'Save',
+      initial: service.nicknameFor(member.deviceId),
+      hint: 'Device $_fingerprint',
     );
     if (result != null) {
       await service.setNickname(member.deviceId, result);
@@ -92,57 +141,36 @@ class _DeviceTile extends StatelessWidget {
               : 'This device will lose access to the group. The group\'s encryption key rotates immediately.',
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Remove')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove'),
+          ),
         ],
       ),
     );
-    if (confirmed == true) {
-      try {
-        await service.removeMember(member.deviceId);
-      } catch (e) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to remove device: ${describeError(e)}')));
-        }
+    if (confirmed != true || !context.mounted) return;
+    // The removal drops this tile from the list before it returns.
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final told = await service.removeMember(member.deviceId);
+      if (!told) {
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text(
+              "Removed. Your other devices couldn't be told yet; "
+              'they will be with the next sync.',
+            ),
+          ),
+        );
       }
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Failed to remove device: ${describeError(e)}')),
+      );
     }
-  }
-}
-
-/// Owns its controller so it outlives the dialog's exit animation.
-class _NicknameDialog extends StatefulWidget {
-  final String? initial;
-  final String hint;
-
-  const _NicknameDialog({required this.initial, required this.hint});
-
-  @override
-  State<_NicknameDialog> createState() => _NicknameDialogState();
-}
-
-class _NicknameDialogState extends State<_NicknameDialog> {
-  late final _controller = TextEditingController(text: widget.initial);
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Nickname this device'),
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        decoration: InputDecoration(hintText: widget.hint),
-        onSubmitted: (value) => Navigator.pop(context, value),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        TextButton(onPressed: () => Navigator.pop(context, _controller.text), child: const Text('Save')),
-      ],
-    );
   }
 }

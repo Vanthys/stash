@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../rust_api.dart';
+import '../../core/services/stash_service.dart';
+import '../../core/widgets/app_logo.dart';
 
 const _sourceUrl = 'https://github.com/vanthys/stash';
 
@@ -15,24 +17,23 @@ class AboutBody extends StatefulWidget {
 
 class _AboutBodyState extends State<AboutBody> {
   String? _version;
-  int? _protocol;
 
   @override
   void initState() {
     super.initState();
     PackageInfo.fromPlatform().then((info) {
-      if (mounted) setState(() => _version = '${info.version} (${info.buildNumber})');
-    }, onError: (_) {});
-    // Wrapped so a missing Rust library (widget tests) fails into onError.
-    Future(protocolVersion).then((protocol) {
-      if (mounted) setState(() => _protocol = protocol);
+      if (mounted) {
+        setState(() => _version = '${info.version} (${info.buildNumber})');
+      }
     }, onError: (_) {});
   }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+    final protocol = context.select<StashService, int?>(
+      (s) => s.protocolVersion,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -40,15 +41,19 @@ class _AboutBodyState extends State<AboutBody> {
           padding: const EdgeInsets.all(16),
           child: Row(
             children: [
-              Icon(Icons.inventory_2_outlined, size: 48, color: scheme.primary),
+              const AppLogo(size: 48),
               const SizedBox(width: 16),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text('Stash', style: text.headlineSmall),
-                    Text(_version == null ? '' : 'Version $_version', style: text.bodyMedium),
-                    if (_protocol != null) Text('Protocol $_protocol', style: text.bodySmall),
+                    Text(
+                      _version == null ? '' : 'Version $_version',
+                      style: text.bodyMedium,
+                    ),
+                    if (protocol != null)
+                      Text('Protocol $protocol', style: text.bodySmall),
                   ],
                 ),
               ),
@@ -67,7 +72,10 @@ class _AboutBodyState extends State<AboutBody> {
           leading: const Icon(Icons.code),
           title: const Text('Source code'),
           subtitle: const Text(_sourceUrl),
-          onTap: () => launchUrl(Uri.parse(_sourceUrl), mode: LaunchMode.externalApplication),
+          onTap: () => launchUrl(
+            Uri.parse(_sourceUrl),
+            mode: LaunchMode.externalApplication,
+          ),
         ),
         ListTile(
           leading: const Icon(Icons.description_outlined),
@@ -77,9 +85,9 @@ class _AboutBodyState extends State<AboutBody> {
             context: context,
             applicationName: 'Stash',
             applicationVersion: _version,
-            applicationIcon: Padding(
-              padding: const EdgeInsets.all(8),
-              child: Icon(Icons.inventory_2_outlined, size: 48, color: scheme.primary),
+            applicationIcon: const Padding(
+              padding: EdgeInsets.all(8),
+              child: AppLogo(size: 48),
             ),
           ),
         ),

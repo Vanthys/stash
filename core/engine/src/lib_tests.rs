@@ -32,11 +32,85 @@ fn removed_device_is_excluded_from_the_next_epoch() {
     // Shortcut for pairing.
     c.epoch = a.current_epoch().cloned();
 
-    let (leave, rotate) = a.remove_device(c.device_id(), 2).unwrap();
+    let (leave, rotate) = a.remove_device(c.device_id()).unwrap();
     c.apply_membership_op(&leave).unwrap();
 
     let outcome = c.apply_epoch_rotation(&rotate).unwrap();
     assert!(matches!(outcome, RotationOutcome::Excluded));
+}
+
+/// A and B, both members, with B on A's epoch. C is a third member to remove.
+fn two_members_and_a_third(a: &mut Engine, b: &mut Engine, c: &Engine) {
+    a.apply_membership_op(&b.own_join_op()).unwrap();
+    b.apply_membership_op(&a.own_join_op()).unwrap();
+    a.apply_membership_op(&c.own_join_op()).unwrap();
+    b.apply_membership_op(&c.own_join_op()).unwrap();
+    b.epoch = a.current_epoch().cloned();
+}
+
+#[test]
+fn a_late_rotation_does_not_roll_the_epoch_back() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let c = Engine::new_genesis(DeviceIdentity::generate());
+    let d = Engine::new_genesis(DeviceIdentity::generate());
+    two_members_and_a_third(&mut a, &mut b, &c);
+    for x in [&mut a, &mut b] {
+        x.apply_membership_op(&d.own_join_op()).unwrap();
+    }
+
+    let (_, rotate_2) = a.remove_device(c.device_id()).unwrap();
+    let (_, rotate_3) = a.remove_device(d.device_id()).unwrap();
+
+    assert!(matches!(
+        b.apply_epoch_rotation(&rotate_3).unwrap(),
+        RotationOutcome::Included(_)
+    ));
+    assert!(matches!(
+        b.apply_epoch_rotation(&rotate_2).unwrap(),
+        RotationOutcome::Stale
+    ));
+    // The second copy of the same rotation, from the control channel.
+    assert!(matches!(
+        b.apply_epoch_rotation(&rotate_3).unwrap(),
+        RotationOutcome::Stale
+    ));
+    assert_eq!(b.current_epoch(), a.current_epoch());
+}
+
+#[test]
+fn a_rotation_from_before_a_device_joined_does_not_mark_it_removed() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let c = Engine::new_genesis(DeviceIdentity::generate());
+    a.apply_membership_op(&c.own_join_op()).unwrap();
+    let (_, rotate_2) = a.remove_device(c.device_id()).unwrap();
+
+    // B joins after the rotation, so it has no wrap in it.
+    a.apply_membership_op(&b.own_join_op()).unwrap();
+    b.apply_membership_op(&a.own_join_op()).unwrap();
+    b.epoch = a.current_epoch().cloned();
+    assert!(matches!(
+        b.apply_epoch_rotation(&rotate_2).unwrap(),
+        RotationOutcome::Stale
+    ));
+    assert!(!b.is_removed());
+}
+
+#[test]
+fn a_late_catchup_response_does_not_roll_the_epoch_back() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let c = Engine::new_genesis(DeviceIdentity::generate());
+    two_members_and_a_third(&mut a, &mut b, &c);
+
+    let old_answer = a.handle_catchup_request(&b.request_catchup()).unwrap();
+    let (_, rotate_2) = a.remove_device(c.device_id()).unwrap();
+    b.apply_epoch_rotation(&rotate_2).unwrap();
+
+    let a_x25519 = a.public_identity().x25519_public;
+    b.apply_catchup_response(&a_x25519, &old_answer).unwrap();
+    assert_eq!(b.current_epoch(), a.current_epoch());
 }
 
 #[test]
@@ -50,7 +124,7 @@ fn a_device_offline_during_rotation_recovers_via_the_control_channel() {
     d.apply_membership_op(&c.own_join_op()).unwrap();
     d.epoch = a.current_epoch().cloned();
 
-    let (leave, rotate) = a.remove_device(c.device_id(), 2).unwrap();
+    let (leave, rotate) = a.remove_device(c.device_id()).unwrap();
     let _ = leave;
 
     let (_regular_token, regular_envelope) = a
@@ -130,9 +204,9 @@ fn accepting_a_pair_request_broadcasts_the_new_member_like_any_join() {
         "every other member gets notified, including the new device itself"
     );
     let third_token = existing.current_epoch().unwrap().mailbox_token(&third.device_id());
-    let (_token, envelope) = sealed
+    let (_, _token, envelope) = sealed
         .iter()
-        .find(|(token, _)| *token == third_token)
+        .find(|(_, token, _)| *token == third_token)
         .expect("third's mailbox token must be among the recipients");
     third.open_from_mailbox(now(), envelope).unwrap();
 
@@ -249,7 +323,7 @@ fn seal_for_all_members_excludes_self_and_targets_every_peer() {
     let sealed = a.seal_for_all_members(&LogEntry::Item(op)).unwrap();
 
     assert_eq!(sealed.len(), 2, "one envelope per other member, none for self");
-    let recipients: Vec<MailboxToken> = sealed.iter().map(|(token, _)| *token).collect();
+    let recipients: Vec<MailboxToken> = sealed.iter().map(|(_, token, _)| *token).collect();
     assert!(recipients.contains(&a.current_epoch().unwrap().mailbox_token(&b.device_id())));
     assert!(recipients.contains(&a.current_epoch().unwrap().mailbox_token(&c.device_id())));
 }
@@ -449,7 +523,7 @@ fn a_removed_device_knows_it_and_its_replayed_join_is_refused() {
     deliver(&a, &mut b, &LogEntry::Membership(c.own_join_op())).unwrap();
     assert!(!c.is_removed());
 
-    let (leave, rotate) = a.remove_device(c.device_id(), 2).unwrap();
+    let (leave, rotate) = a.remove_device(c.device_id()).unwrap();
     b.apply_epoch_rotation(&rotate).unwrap();
     deliver(&a, &mut b, &LogEntry::Membership(leave)).unwrap();
     assert!(!b.is_active_member(&c.device_id()));
@@ -702,4 +776,185 @@ fn editing_keeps_the_expiry() {
     let id = item_id_of(&op);
     a.edit_item(now() + 1, id, "final").unwrap();
     assert_eq!(a.get_item(&id).unwrap().expires_at, Some(now() + 60_000));
+}
+
+#[test]
+fn remote_item_ops_are_reported_once_each() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let group = new_item_id();
+
+    let first = a.add_item(now(), "first", Vec::new(), Some(group)).unwrap();
+    let second = a.add_item(now(), "second", Vec::new(), Some(group)).unwrap();
+    let edit = a.edit_item(now(), item_id_of(&first), "first, edited").unwrap();
+    for op in [first.clone(), second.clone(), edit] {
+        b.apply_remote_item_op(now(), op);
+    }
+    assert_eq!(b.take_remote_changes(), vec![item_id_of(&first), item_id_of(&second)]);
+    assert!(b.take_remote_changes().is_empty());
+
+    // A name changes how every member shows.
+    b.apply_remote_item_op(now(), a.name_group(now(), group, "Trip"));
+    let mut named = b.take_remote_changes();
+    named.sort();
+    let mut members = vec![item_id_of(&first), item_id_of(&second)];
+    members.sort();
+    assert_eq!(named, members);
+
+    // Local ops aren't remote changes.
+    b.add_item(now(), "local", Vec::new(), None).unwrap();
+    assert!(b.take_remote_changes().is_empty());
+}
+
+#[test]
+fn remote_membership_changes_are_reported_once_each() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_unpaired(DeviceIdentity::generate());
+    let response = a.accept_pair_request(&b.pair_request()).unwrap();
+    b.apply_pair_response(&response).unwrap();
+    let c = Engine::new_unpaired(DeviceIdentity::generate());
+    a.accept_pair_request(&c.pair_request()).unwrap();
+    // Pairing is local, not a remote change.
+    assert!(b.take_membership_changes().is_empty());
+
+    let join = LogEntry::Membership(c.own_join_op());
+    deliver(&a, &mut b, &join).unwrap();
+    deliver(&a, &mut b, &join).unwrap();
+    assert_eq!(
+        b.take_membership_changes(),
+        vec![MembershipChange::Joined(c.device_id())]
+    );
+
+    // The rotation reaches B on the control channel, since it's sealed for the new epoch.
+    let (leave, rotate) = a.remove_device(c.device_id()).unwrap();
+    let envelope = a
+        .seal_for_control(b.device_id(), &LogEntry::EpochRotate(rotate.clone()))
+        .unwrap();
+    b.open_from_control(now(), &envelope).unwrap();
+    deliver(&a, &mut b, &LogEntry::Membership(leave)).unwrap();
+    assert_eq!(
+        b.take_membership_changes(),
+        vec![
+            MembershipChange::Epoch(rotate.epoch),
+            MembershipChange::Left(c.device_id())
+        ]
+    );
+    assert!(b.take_membership_changes().is_empty());
+}
+
+#[test]
+fn a_replayed_membership_history_applies_without_changing_anything() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_unpaired(DeviceIdentity::generate());
+    let response = a.accept_pair_request(&b.pair_request()).unwrap();
+    b.apply_pair_response(&response).unwrap();
+    let mut c = Engine::new_unpaired(DeviceIdentity::generate());
+    let response = a.accept_pair_request(&c.pair_request()).unwrap();
+    c.apply_pair_response(&response).unwrap();
+    deliver(&a, &mut b, &LogEntry::Membership(c.own_join_op())).unwrap();
+    let (leave, rotate) = a.remove_device(c.device_id()).unwrap();
+    b.apply_epoch_rotation(&rotate).unwrap();
+    deliver(&a, &mut b, &LogEntry::Membership(leave)).unwrap();
+    b.take_membership_changes();
+
+    // Over the control channel, as a catch-up sends it.
+    for op in a.membership_history() {
+        let envelope = a.seal_for_control(b.device_id(), &LogEntry::Membership(op)).unwrap();
+        b.open_from_control(now(), &envelope).unwrap();
+    }
+    assert_eq!(member_ids(&b), member_ids(&a));
+    assert!(b.take_membership_changes().is_empty());
+}
+
+#[test]
+fn a_member_that_missed_a_rotation_catches_up_unasked_and_keeps_the_old_epoch() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let c = Engine::new_genesis(DeviceIdentity::generate());
+    two_members_and_a_third(&mut a, &mut b, &c);
+    let before = a.current_epoch().cloned();
+
+    a.remove_device(c.device_id()).unwrap();
+    assert_eq!(a.previous_epoch(), before.as_ref());
+    assert_ne!(b.current_epoch(), a.current_epoch(), "B missed the rotation");
+
+    let response = a.catchup_response_for(b.device_id()).unwrap();
+    let envelope = a
+        .seal_for_control(b.device_id(), &LogEntry::EpochCatchupResponse(response))
+        .unwrap();
+    b.open_from_control(now(), &envelope).unwrap();
+    assert_eq!(b.current_epoch(), a.current_epoch());
+    assert_eq!(b.previous_epoch(), before.as_ref());
+}
+
+#[test]
+fn a_removed_devices_late_transports_are_ignored() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let mut c = Engine::new_genesis(DeviceIdentity::generate());
+    two_members_and_a_third(&mut a, &mut b, &c);
+    c.apply_membership_op(&a.own_join_op()).unwrap();
+    let transports = stash_schema::Transports {
+        lan: true,
+        relay: stash_schema::RelayUse::None,
+        updated_ms: 1,
+    };
+    let envelope = c
+        .seal_for_control(a.device_id(), &LogEntry::Transports(transports))
+        .unwrap();
+
+    a.remove_device(c.device_id()).unwrap();
+    let _ = a.open_from_control(now(), &envelope);
+    assert!(a.take_transports_changes().is_empty());
+    assert_eq!(a.member_transports(&c.device_id()), None);
+}
+
+#[test]
+fn the_previous_epoch_and_member_transports_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let identity = DeviceIdentity::generate();
+    let (ed25519_seed, x25519_secret) = identity.to_secret_bytes();
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let c = Engine::new_genesis(DeviceIdentity::generate());
+    let lan_only = stash_schema::Transports {
+        lan: true,
+        relay: stash_schema::RelayUse::None,
+        updated_ms: 2,
+    };
+    let previous = {
+        let mut a = Engine::new_genesis_with_storage(identity, dir.path(), TEST_STORAGE_KEY).unwrap();
+        two_members_and_a_third(&mut a, &mut b, &c);
+        let previous = a.current_epoch().cloned();
+        a.remove_device(c.device_id()).unwrap();
+        let envelope = b
+            .seal_for_control(a.device_id(), &LogEntry::Transports(lan_only))
+            .unwrap();
+        a.open_from_control(now(), &envelope).unwrap();
+        assert_eq!(a.take_transports_changes(), [b.device_id()]);
+
+        // An older announcement, arriving late, changes nothing.
+        let stale = stash_schema::Transports {
+            relay: stash_schema::RelayUse::Polling,
+            updated_ms: 1,
+            ..lan_only
+        };
+        let envelope = b.seal_for_control(a.device_id(), &LogEntry::Transports(stale)).unwrap();
+        a.open_from_control(now(), &envelope).unwrap();
+        assert!(a.take_transports_changes().is_empty());
+
+        let stamped = a.stamp_own_transports(true, stash_schema::RelayUse::None, 1_000);
+        assert_eq!(stamped.updated_ms, 1_000);
+        previous
+    };
+
+    let same_identity = DeviceIdentity::from_secret_bytes(ed25519_seed, x25519_secret);
+    let mut reopened = Engine::open(same_identity, dir.path(), TEST_STORAGE_KEY).unwrap();
+    assert_eq!(reopened.previous_epoch(), previous.as_ref());
+    assert_eq!(reopened.member_transports(&b.device_id()), Some(lan_only));
+    // Unchanged, it keeps its stamp.
+    let stamped = reopened.stamp_own_transports(true, stash_schema::RelayUse::None, 2_000);
+    assert_eq!(stamped.updated_ms, 1_000);
+    // The clock went back, but a change still comes after the last.
+    let stamped = reopened.stamp_own_transports(false, stash_schema::RelayUse::None, 500);
+    assert_eq!(stamped.updated_ms, 1_001);
 }

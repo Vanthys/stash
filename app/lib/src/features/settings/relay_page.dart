@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/widgets/title_bar.dart';
 import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/looks_like_url.dart';
 import '../../core/utils/relative_time.dart';
-import '../../rust_api.dart';
 
 /// The relay's address, versions and a fresh check. Edit opens [RelayEditPage].
 class RelayPage extends StatefulWidget {
@@ -20,7 +20,6 @@ class _RelayPageState extends State<RelayPage> {
   bool _loaded = false;
   String? _url;
   bool _private = false;
-  int? _appProtocol;
   bool _checking = false;
   DateTime? _checkedAt;
   RelayHealth? _health;
@@ -30,16 +29,12 @@ class _RelayPageState extends State<RelayPage> {
   @override
   void initState() {
     super.initState();
-    // Wrapped so a missing Rust library (widget tests) fails into onError.
-    Future(protocolVersion).then((protocol) {
-      if (mounted) setState(() => _appProtocol = protocol);
-    }, onError: (_) {});
     _check();
   }
 
   Future<void> _check() async {
     final service = context.read<StashService>();
-    final url = await service.relayUrl();
+    final url = service.relayUrl;
     final passphrase = await service.relayPassphrase();
     if (!mounted) return;
     if (url == null) {
@@ -101,7 +96,7 @@ class _RelayPageState extends State<RelayPage> {
   String get _protocolLine {
     final health = _health;
     if (health == null) return '—';
-    final app = _appProtocol;
+    final app = context.read<StashService>().protocolVersion;
     if (app == null) return '${health.protocol}';
     if (health.protocol == app) return '${health.protocol} — matches this app';
     return '${health.protocol} — this app uses $app';
@@ -119,7 +114,7 @@ class _RelayPageState extends State<RelayPage> {
     final scheme = Theme.of(context).colorScheme;
     final url = _url;
     return Scaffold(
-      appBar: AppBar(
+      appBar: StashAppBar(
         title: const Text('Relay'),
         actions: [
           if (_loaded)
@@ -143,7 +138,11 @@ class _RelayPageState extends State<RelayPage> {
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   const SizedBox(height: 8),
-                  const Text('Items stay on this device and nothing syncs.'),
+                  const Text(
+                    'Devices sync only when they share a network, if network '
+                    'sync is on. A relay lets them sync from anywhere.',
+                    textAlign: TextAlign.center,
+                  ),
                   const SizedBox(height: 16),
                   FilledButton.icon(
                     onPressed: _edit,
@@ -225,16 +224,15 @@ class _RelayEditPageState extends State<RelayEditPage> {
   void initState() {
     super.initState();
     final service = context.read<StashService>();
-    Future.wait([service.relayUrl(), service.relayPassphrase()])
-        .then((results) {
-          if (mounted) {
-            setState(() {
-              _urlController.text = results[0] ?? '';
-              _passphraseController.text = results[1] ?? '';
-              _loaded = true;
-            });
-          }
+    _urlController.text = service.relayUrl ?? '';
+    service.relayPassphrase().then((passphrase) {
+      if (mounted) {
+        setState(() {
+          _passphraseController.text = passphrase ?? '';
+          _loaded = true;
         });
+      }
+    });
   }
 
   @override
@@ -281,7 +279,7 @@ class _RelayEditPageState extends State<RelayEditPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
+      appBar: StashAppBar(
         title: const Text('Edit relay'),
         actions: [
           TextButton(

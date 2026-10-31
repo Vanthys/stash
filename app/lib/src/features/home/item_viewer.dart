@@ -3,10 +3,10 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
-import '../../rust_api.dart';
 import 'attachment_thumbnail.dart';
 import 'attachment_viewer.dart';
 import 'burn_badge.dart';
@@ -18,7 +18,11 @@ import 'note_markdown.dart';
 class ItemViewerPage extends StatefulWidget {
   final ItemView item;
   final bool startEditing;
-  const ItemViewerPage({super.key, required this.item, this.startEditing = false});
+  const ItemViewerPage({
+    super.key,
+    required this.item,
+    this.startEditing = false,
+  });
 
   @override
   State<ItemViewerPage> createState() => _ItemViewerPageState();
@@ -35,9 +39,11 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   bool get _dirty => _editing && _editController!.text != _editBase;
 
   /// `widget.item` goes stale on edits; falls back to it once removed.
-  ItemView get _item => context.read<ItemsModel>().itemById(widget.item.id) ?? widget.item;
+  ItemView get _item =>
+      context.read<ItemsModel>().itemById(widget.item.id) ?? widget.item;
 
-  bool get _removed => context.read<ItemsModel>().itemById(widget.item.id) == null;
+  bool get _removed =>
+      context.read<ItemsModel>().itemById(widget.item.id) == null;
 
   @override
   void initState() {
@@ -55,7 +61,8 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
 
   void _startEditing() {
     _editBase = _text;
-    _editController = TextEditingController(text: _editBase)..addListener(() => setState(() {}));
+    _editController = TextEditingController(text: _editBase)
+      ..addListener(() => setState(() {}));
   }
 
   void _stopEditing() {
@@ -65,15 +72,25 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => controller?.dispose());
   }
 
-  Future<bool> _confirm(String title, String content, String confirmLabel) async {
+  Future<bool> _confirm(
+    String title,
+    String content,
+    String confirmLabel,
+  ) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(title),
         content: Text(content),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: Text(confirmLabel)),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(confirmLabel),
+          ),
         ],
       ),
     );
@@ -81,7 +98,14 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   }
 
   Future<void> _cancelEditing() async {
-    if (_dirty && !await _confirm('Discard changes?', 'Your edits will be lost.', 'Discard')) return;
+    if (_dirty &&
+        !await _confirm(
+          'Discard changes?',
+          'Your edits will be lost.',
+          'Discard',
+        )) {
+      return;
+    }
     if (mounted) _stopEditing();
   }
 
@@ -104,16 +128,27 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     if (!mounted) return;
     setState(() => _saving = true);
     try {
-      final saved = await context.read<ItemsModel>().editText(widget.item.id, text);
+      final saved = await context.read<ItemsModel>().editText(
+        widget.item.id,
+        text,
+      );
       if (!mounted) return;
       if (saved) {
         _stopEditing();
       } else {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('This item was deleted, so your changes could not be saved')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'This item was deleted, so your changes could not be saved',
+            ),
+          ),
+        );
       }
     } on ApiError catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -121,13 +156,20 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
 
   Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: _text));
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Copied')));
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Copied')));
+    }
   }
 
   Future<void> _openLink() async {
     final uri = Uri.tryParse(_text.trim());
-    if (uri == null || !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open link')));
+    if (uri == null ||
+        !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Could not open link')));
+      }
     }
   }
 
@@ -139,12 +181,19 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
       canPop: !_dirty,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
-        if (await _confirm('Discard changes?', 'Your edits will be lost.', 'Discard') && context.mounted) {
+        if (await _confirm(
+              'Discard changes?',
+              'Your edits will be lost.',
+              'Discard',
+            ) &&
+            context.mounted) {
           _stopEditing();
           Navigator.of(context).pop();
         }
       },
-      child: _editing ? _editorScaffold(item) : _viewerScaffold(context, service, item, _removed),
+      child: _editing
+          ? _editorScaffold(item)
+          : _viewerScaffold(context, service, item, _removed),
     );
   }
 
@@ -159,8 +208,12 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
         },
       },
       child: Scaffold(
-        appBar: AppBar(
-          leading: IconButton(tooltip: 'Cancel', icon: const Icon(Icons.close), onPressed: _saving ? null : _cancelEditing),
+        appBar: StashAppBar(
+          leading: IconButton(
+            tooltip: 'Cancel',
+            icon: const Icon(Icons.close),
+            onPressed: _saving ? null : _cancelEditing,
+          ),
           title: Text(item.attachments.isEmpty ? 'Edit note' : 'Edit text'),
           actions: [
             Padding(
@@ -168,9 +221,15 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
               child: _saving
                   ? const Padding(
                       padding: EdgeInsets.all(12),
-                      child: SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                      child: SizedBox.square(
+                        dimension: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
                     )
-                  : TextButton(onPressed: _dirty ? _saveEdit : null, child: const Text('Save')),
+                  : TextButton(
+                      onPressed: _dirty ? _saveEdit : null,
+                      child: const Text('Save'),
+                    ),
             ),
           ],
         ),
@@ -184,7 +243,11 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
             maxLines: null,
             keyboardType: TextInputType.multiline,
             textAlignVertical: TextAlignVertical.top,
-            decoration: InputDecoration.collapsed(hintText: item.attachments.isEmpty ? 'Write a note' : 'Add a note'),
+            decoration: InputDecoration.collapsed(
+              hintText: item.attachments.isEmpty
+                  ? 'Write a note'
+                  : 'Add a note',
+            ),
           ),
         ),
       ),
@@ -192,15 +255,22 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   }
 
   String _title(ItemView item) {
-    if (item.attachments.isEmpty) return item.kind == ItemKind.link ? 'Link' : 'Note';
+    if (item.attachments.isEmpty) {
+      return item.kind == ItemKind.link ? 'Link' : 'Note';
+    }
     if (item.attachments.length == 1) return item.attachments.single.name;
     return '${item.attachments.length} files';
   }
 
-  Widget _viewerScaffold(BuildContext context, ItemsModel service, ItemView item, bool removed) {
-    final totalBytes = item.attachments.fold(BigInt.zero, (sum, a) => sum + a.sizeBytes);
+  Widget _viewerScaffold(
+    BuildContext context,
+    ItemsModel service,
+    ItemView item,
+    bool removed,
+  ) {
+    final totalBytes = item.attachments.fold(0, (sum, a) => sum + a.sizeBytes);
     return Scaffold(
-      appBar: AppBar(
+      appBar: StashAppBar(
         title: Text(_title(item), overflow: TextOverflow.ellipsis),
         actions: [
           if (!removed)
@@ -209,9 +279,18 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
               icon: const Icon(Icons.edit_outlined),
               onPressed: () => setState(_startEditing),
             ),
-          if (item.text.isNotEmpty) IconButton(tooltip: 'Copy', icon: const Icon(Icons.copy), onPressed: _copy),
+          if (item.text.isNotEmpty)
+            IconButton(
+              tooltip: 'Copy',
+              icon: const Icon(Icons.copy),
+              onPressed: _copy,
+            ),
           if (item.kind == ItemKind.link)
-            IconButton(tooltip: 'Open', icon: const Icon(Icons.open_in_new), onPressed: _openLink),
+            IconButton(
+              tooltip: 'Open',
+              icon: const Icon(Icons.open_in_new),
+              onPressed: _openLink,
+            ),
         ],
       ),
       body: Column(
@@ -225,20 +304,29 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
                   builder: (context, progress, _) => ItemStatusChip(
                     item: item,
                     progress: progress,
-                    onRetry: item.synced ? null : () => service.retrySyncItem(item.id),
+                    onRetry: item.synced
+                        ? null
+                        : () => service.retrySyncItem(item.id),
                   ),
                 ),
                 const SizedBox(width: 8),
                 Tooltip(
-                  message: formatAbsolute(DateTime.fromMillisecondsSinceEpoch(item.createdAtMs.toInt())),
+                  message: formatAbsolute(
+                    DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
+                  ),
                   child: Text(
-                    formatRelative(DateTime.fromMillisecondsSinceEpoch(item.createdAtMs.toInt())),
+                    formatRelative(
+                      DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
+                    ),
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
                 if (item.attachments.isNotEmpty) ...[
                   const SizedBox(width: 8),
-                  Text('· ${formatBytes(totalBytes.toInt())}', style: Theme.of(context).textTheme.bodySmall),
+                  Text(
+                    '· ${formatBytes(totalBytes)}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
                 ],
                 if (item.expiresAtMs != null) ...[
                   const SizedBox(width: 8),
@@ -251,17 +339,28 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
           if (removed)
             MaterialBanner(
               content: const Text('This item was deleted.'),
-              actions: [TextButton(onPressed: () => Navigator.of(context).maybePop(), child: const Text('Close'))],
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  child: const Text('Close'),
+                ),
+              ],
             ),
           Expanded(
             child: CustomScrollView(
               slivers: [
                 const SliverToBoxAdapter(child: SizedBox(height: 8)),
                 if (item.text.isNotEmpty)
-                  SliverPadding(padding: const EdgeInsets.all(16), sliver: _textBody(item)),
+                  SliverPadding(
+                    padding: const EdgeInsets.all(16),
+                    sliver: _textBody(item),
+                  ),
                 SliverList.builder(
                   itemCount: item.attachments.length,
-                  itemBuilder: (context, i) => _AttachmentTile(item: item, attachment: item.attachments[i]),
+                  itemBuilder: (context, i) => _AttachmentTile(
+                    item: item,
+                    attachment: item.attachments[i],
+                  ),
                 ),
                 const SliverToBoxAdapter(child: SizedBox(height: 8)),
               ],
@@ -280,10 +379,17 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (uri != null) LinkPreviewCard(uri: uri, fallback: const SizedBox.shrink()),
+          if (uri != null)
+            LinkPreviewCard(uri: uri, fallback: const SizedBox.shrink()),
           InkWell(
             onTap: _openLink,
-            child: Text(item.text, style: const TextStyle(color: Colors.blue, decoration: TextDecoration.underline)),
+            child: Text(
+              item.text,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.primary,
+                decoration: TextDecoration.underline,
+              ),
+            ),
           ),
         ],
       ),
@@ -307,14 +413,17 @@ class _AttachmentTile extends StatelessWidget {
             : Icon(kindIcon(attachment.kind)),
       ),
       title: Text(attachment.name, overflow: TextOverflow.ellipsis),
-      subtitle: Text(formatBytes(attachment.sizeBytes.toInt())),
+      subtitle: Text(formatBytes(attachment.sizeBytes)),
       trailing: IconButton(
         tooltip: 'Save',
         icon: Icon(saveIcon),
         onPressed: () => saveAttachment(context, item.id, attachment),
       ),
       onTap: () => Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => AttachmentViewerPage(itemId: item.id, attachment: attachment)),
+        MaterialPageRoute(
+          builder: (_) =>
+              AttachmentViewerPage(itemId: item.id, attachment: attachment),
+        ),
       ),
     );
   }

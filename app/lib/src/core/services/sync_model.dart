@@ -2,25 +2,30 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
+import 'package:flutter/widgets.dart'
+    show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../rust_api.dart';
 import 'app_log.dart';
+import 'multicast_lock.dart';
 import 'stash_service.dart';
 
-/// Sync status, manual sync and the background sync loop.
+/// Sync status, manual sync, the background relay loop and LAN sync.
 class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
   SyncModel(this._session);
 
   final StashService _session;
 
   static const _backgroundSyncKey = 'stash.background_sync_enabled';
+  static const _lanSyncKey = 'stash.lan_sync_enabled';
 
   SyncSummaryView? lastSyncSummary;
   SyncPathView? lastSyncPath;
   DateTime? lastSyncAt;
   bool backgroundSyncOn = false;
+
+  /// Syncing with devices on the same network. On by default.
+  bool lanSyncOn = false;
   bool syncing = false;
 
   /// Cleared by the next successful poll.
@@ -31,19 +36,47 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
   /// polling once right away.
   bool _pausedInBackground = false;
 
+  /// Pauses and resumes run one at a time, in order: a quick round trip to
+  /// the background could otherwise stop LAN sync after it restarted.
+  Future<void> _lifecycle = Future.value();
+
   void observeAppLifecycle() => WidgetsBinding.instance.addObserver(this);
 
   Future<void> attach() async {
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getBool(_backgroundSyncKey) ?? false) {
       try {
-        await _session.handle.syncStart(directListenAddr: null);
+        await _session.handle.syncStart();
         backgroundSyncOn = true;
       } on ApiError catch (e) {
-        AppLog.instance.warning('background sync failed to start: ${e.message}');
+        AppLog.instance.warning(
+          'background sync failed to start: ${e.message}',
+        );
       }
     }
+    if (prefs.getBool(_lanSyncKey) ?? true) {
+      lanSyncOn = await _startLan();
+    }
     notifyListeners();
+  }
+
+  Future<bool> _startLan() async {
+    try {
+      await MulticastLock.acquire();
+      await _session.handle.lanStart();
+      return true;
+    } catch (e) {
+      AppLog.instance.warning(
+        'LAN sync failed to start: ${e is ApiError ? e.message : e}',
+      );
+      await MulticastLock.release();
+      return false;
+    }
+  }
+
+  Future<void> _stopLan() async {
+    await _session.handle.lanStop();
+    await MulticastLock.release();
   }
 
   /// Screens update once the next attach loads new data.
@@ -52,6 +85,8 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     lastSyncPath = null;
     lastSyncAt = null;
     backgroundSyncOn = false;
+    if (lanSyncOn) unawaited(MulticastLock.release());
+    lanSyncOn = false;
     _pausedInBackground = false;
     syncing = false;
     syncError = null;
@@ -60,6 +95,17 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> clearStored() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_backgroundSyncKey);
+    await prefs.remove(_lanSyncKey);
+  }
+
+  /// For a new stash, before it attaches: nothing carries over from the last.
+  Future<void> startFresh({
+    required bool lanSync,
+    required bool backgroundSync,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_lanSyncKey, lanSync);
+    await prefs.setBool(_backgroundSyncKey, backgroundSync);
   }
 
   void onError(String message) {
@@ -78,8 +124,6 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     lastSyncSummary = summary;
     lastSyncAt = DateTime.now();
     notifyListeners();
-    // Items pulled from peers get no ItemUpsert of their own.
-    if (summary.applied > BigInt.zero) unawaited(_session.refreshAll());
   }
 
   Future<SyncSummaryView> syncNow() async {
@@ -89,7 +133,6 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
       final summary = await _session.handle.syncNow();
       lastSyncSummary = summary;
       lastSyncAt = DateTime.now();
-      if (summary.applied > BigInt.zero) await _session.refreshAll();
       return summary;
     } finally {
       syncing = false;
@@ -99,7 +142,7 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> setBackgroundSync(bool on) async {
     if (on) {
-      await _session.handle.syncStart(directListenAddr: null);
+      await _session.handle.syncStart();
     } else {
       await _session.handle.syncStop();
     }
@@ -109,27 +152,49 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     await prefs.setBool(_backgroundSyncKey, on);
   }
 
+  Future<void> setLanSync(bool on) async {
+    if (on) {
+      if (!await _startLan()) throw StateError('LAN sync failed to start');
+    } else {
+      await _stopLan();
+    }
+    lanSyncOn = on;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_lanSyncKey, on);
+  }
+
   /// For newly joined devices. Also retries failed blob uploads.
-  Future<int> resyncAll() async => (await _session.handle.resyncAll()).toInt();
+  Future<int> resyncAll() async => _session.handle.resyncAll();
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
     switch (state) {
       case AppLifecycleState.paused:
-        unawaited(_pause());
+        _inOrder(_pause);
       case AppLifecycleState.resumed:
-        unawaited(_resume());
+        _inOrder(_resume);
       default:
         break;
     }
   }
 
+  /// A failed step doesn't stop the ones after it.
+  void _inOrder(Future<void> Function() step) {
+    _lifecycle = _lifecycle.then((_) => step()).catchError((Object e) {
+      AppLog.instance.warning('sync lifecycle: $e');
+    });
+  }
+
+  /// The other devices aren't told: this one still reads the relay on resume.
   Future<void> _pause() async {
-    if (!_session.hasHandle || !backgroundSyncOn || _pausedInBackground) return;
+    if (!_session.hasHandle || _pausedInBackground) return;
+    if (!backgroundSyncOn && !lanSyncOn) return;
     _pausedInBackground = true;
     try {
-      await _session.handle.syncStop();
+      await _session.handle.syncPause();
+      if (lanSyncOn) await MulticastLock.release();
     } catch (e) {
       debugPrint('SyncModel._pause: $e');
     }
@@ -140,11 +205,16 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     _pausedInBackground = false;
     syncError = null;
     notifyListeners();
-    if (!_session.hasHandle || !backgroundSyncOn) return;
+    if (!_session.hasHandle) return;
+    if (lanSyncOn) await MulticastLock.acquire();
     try {
-      await _session.handle.syncStart(directListenAddr: null);
+      await _session.handle.syncResume();
     } on ApiError catch (e) {
-      AppLog.instance.warning('background sync failed to restart: ${e.message}');
+      // Only LAN sync can fail to restart.
+      AppLog.instance.warning('LAN sync failed to restart: ${e.message}');
+      await MulticastLock.release();
+      lanSyncOn = false;
+      notifyListeners();
     }
   }
 

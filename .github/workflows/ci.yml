@@ -1,29 +1,73 @@
-# Advisory checks for PRs into main. Nothing is required to merge.
+# Advisory checks for PRs and pushes to dev and main.
 name: CI
 
 on:
+  push:
+    branches: [dev, main]
   pull_request:
-    branches: [main]
+    branches: [dev, main]
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' && github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
+  codegen:
+    name: Codegen
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
 
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.47.6
           channel: stable
-          cache: true
+          cache: false
+
+      - name: cache pub dependencies
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.pub-cache
+            app/.dart_tool/build
+          key: pub-${{ runner.os }}-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-expand,flutter_rust_bridge_codegen@2.13.0
+
+      - name: codegen
+        run: just codegen
+        env:
+          RUST_LOG: error
+
+      - name: upload generated glue
+        uses: actions/upload-artifact@v7
+        with:
+          name: codegen-output
+          path: |
+            bridge/src/frb_generated.rs
+            app/lib/src/rust/
+          retention-days: 1
+
+  rust:
+    name: Rust (clippy, test, fmt)
+    runs-on: ubuntu-latest
+    needs: codegen
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -31,44 +75,81 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - uses: taiki-e/install-action@v2
+      - name: download generated glue
+        uses: actions/download-artifact@v8
         with:
-          tool: just,cargo-expand,flutter_rust_bridge_codegen@2.13.0
+          name: codegen-output
 
-      # The FFI bindings are gitignored, so everything below needs them.
-      - id: codegen
-        run: just codegen
-
-      # Each check runs even if an earlier one failed, so one run shows all problems.
-      # The app shares the workspace version. The relay has its own, in server/Cargo.toml.
-      - name: app version matches the workspace
+      # App shares the workspace version. The relay has its own in server/Cargo.toml.
+      - name: app version matches workspace
         if: ${{ !cancelled() }}
         run: |
           workspace=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          app=$(sed -n 's/^version: \([0-9.]*\)+.*/\1/p' app/pubspec.yaml)
+          app=$(sed -n 's/^version: \([0-9][0-9.]*\).*/\1/p' app/pubspec.yaml)
           if [ -z "$workspace" ] || [ "$workspace" != "$app" ]; then
             echo "app/pubspec.yaml is at '$app', the workspace at '$workspace'" >&2
             exit 1
           fi
 
       - name: cargo fmt
-        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo fmt --all --check
 
       - name: clippy
-        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: cargo test
-        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo test --workspace
 
+  flutter:
+    name: Flutter (analyze, test, format)
+    runs-on: ubuntu-latest
+    needs: codegen
+    steps:
+      - uses: actions/checkout@v7
+
+      # cache: false avoids archiving/extracting a 3+ GB Flutter SDK (~15s fresh download vs 90s tarball).
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.6
+          channel: stable
+          cache: false
+
+      - name: cache pub dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.pub-cache
+            app/.dart_tool/build
+          key: pub-${{ runner.os }}-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
+
+      - name: download generated glue
+        uses: actions/download-artifact@v8
+        with:
+          name: codegen-output
+
+      - name: flutter pub get
+        working-directory: app
+        run: flutter pub get
+
+      # Diffs only tracked files, so the generated bindings don't count.
+      - name: dart format
+        if: ${{ !cancelled() }}
+        working-directory: app
+        run: |
+          dart format lib test tool
+          git diff --exit-code -- lib test tool
+
       - name: flutter analyze
-        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         working-directory: app
         run: flutter analyze
 
       - name: flutter test
-        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         working-directory: app
         run: flutter test

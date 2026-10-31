@@ -2,7 +2,8 @@ name: stash
 description: "End-to-end encrypted personal sync for notes, links and files."
 publish_to: 'none'
 
-version: 0.1.0+1
+# Bumped by release-please; the build number comes from `just build-app`.
+version: 0.2.0 # x-release-please-version
 
 environment:
   sdk: ^3.13.2
@@ -32,9 +33,12 @@ dependencies:
   url_launcher: ^6.3.1
   share_plus: ^13.3.0
   mime: ^2.0.0
-  video_player: ^2.9.5
-  # Windows backend for video_player, which has none of its own.
-  video_player_win: ^3.2.2
+  video_player: ^2.14.1
+  # libmpv backend for video_player on Windows and Linux, which have none of
+  # their own. Other platforms keep the built-in players.
+  video_player_media_kit: ^2.0.0
+  media_kit_libs_windows_video: ^1.0.11
+  media_kit_libs_linux: ^1.2.1
   fc_native_video_thumbnail: ^3.0.1
   intl: ^0.20.2
   shared_preferences: ^2.5.3
@@ -51,6 +55,7 @@ dependencies:
   dynamic_color: ^1.8.1
   package_info_plus: ^10.2.2
   pdfrx: ^2.6.5
+  flutter_svg: ^2.3.2
 
 dev_dependencies:
   flutter_test:
@@ -64,13 +69,12 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    # Generated app icon per accent: the icon picker shows them, and the
+    # Linux runner loads them to switch icons.
+    - assets/icon/app/
 
 # Vendored without its android platform, which breaks on AGP 9. See third_party/README.md.
 dependency_overrides:
   desktop_drop:
     path: third_party/desktop_drop
-  # Patched copy: upstream never calls MFShutdown() and doesn't wait for its
-  # playback thread to exit, so the process hangs on exit after a video plays.
-  # Retire if fixed upstream (https://github.com/jakky1/video_player_win).
-  video_player_win:
-    path: third_party/video_player_win_patched

@@ -100,7 +100,7 @@ message Attachment {
 * **Edits:** Attachments are fixed once sent, so an edit only replaces `text`, and LWW on the whole item (section 5) stays correct.
 * **Groups:** There is no group record. Items sharing a `group_id` form a group, so LWW stays per item and nothing has to exist before the first member. A group's name is a separate `ItemOp::NameGroup`, last write wins per group id; an empty name falls back to the first item. Searching a group's name finds its items.
 * **Ephemeral items:** `expires_at` is fixed once sent, so an edit can't change it and LWW can't undo it. Each device removes expired items on its own (text, blobs, thumbnails, search entries, and the stored `Add` ops), so no message is sent for it. An `Add` that is already expired on arrival is dropped, so a stale peer or replay can't bring the item back. It is meant for things you don't want to keep, not secrets: like disappearing messages elsewhere it relies on well-behaved devices, and nothing stops a copy. The relay can't see `expires_at` and relies on its own bounded queues.
-* **Versioning:** `PROTOCOL_VERSION` in `core/schema` is bumped on every breaking change to what devices send each other; golden tests pin the encodings. Every payload that leaves a device (relay mailbox, control channel, pair response, direct frames, and the pairing QR or pasted text) starts with it as four big-endian bytes, so a device on another version can say why it can't read a message instead of failing to decode it. Such messages are dropped and counted as `incompatible` in the sync summary, and pairing across versions fails with an error naming both versions. Local item databases carry their own format version and are reset, not migrated, when it changes. The app shares the workspace version (CI checks `pubspec.yaml` against it); the relay has its own, logged at startup together with its protocol version.
+* **Versioning:** `PROTOCOL_VERSION` in `core/schema` is bumped on every breaking change to what devices send each other; golden tests pin the encodings. Every payload that leaves a device (relay mailbox, control channel, pair response, direct frames, and the pairing QR or pasted text) starts with it as four big-endian bytes, so a device on another version can say why it can't read a message instead of failing to decode it. Such messages are dropped and counted as `incompatible` in the sync summary, and pairing across versions fails with an error naming both versions. Local item databases carry their own format version and are reset, not migrated, when it changes. The app shares the workspace version (CI checks `pubspec.yaml` against it); the relay has its own, logged at startup together with its protocol version. Neither is bumped by hand: release-please (`.github/workflows/release.yml`) keeps a release PR open on `dev` that bumps them from the commit titles (`feat:` minor, `fix:`/`perf:` patch while on 0.x), and merging it tags `app-v*`/`relay-v*`. A `PROTOCOL_VERSION` bump goes in a `feat!:` commit. The relay only counts commits under `server/`, so a core change it depends on needs one there too. Build numbers aren't committed; `just build-app` uses the commit count.
 
 ---
 
@@ -162,8 +162,27 @@ Stash v2 minimizes connection latency by checking local interfaces before fallin
 
 ```
 
-1. **Local Sync (Zero Internet / Ultra-low Latency):** Devices broadcast presence via mDNS. Mutual TLS (mTLS) with pinned device certificates synchronizes the item log and blobs directly across the LAN.
+1. **Local Sync (Zero Internet / Ultra-low Latency):** Devices advertise `_stash._tcp` over mDNS and sync over plain TCP connections (`core/engine/src/direct.rs`).
 2. **Mailbox Queue (Asynchronous Remote Sync):** If devices are separated by NAT or offline at different times, messages and small encrypted blobs drop into the ephemeral mailbox.
+
+Routing is per recipient: each envelope goes to a member over the LAN when it's nearby and signs for it, through the relay if the member polls it, and is held for the member otherwise (`Session::deliver`). With no relay, a stash syncs whenever its devices share a network.
+
+* **Transports:** each device tells the others which transports it uses, `LogEntry::Transports` (LAN on or off; relay none, configured or polling), over the control channel, so members on another epoch can still open it. It goes out when the settings change, after joining, in every catch-up, and back to a member whose announcement changed something. Members keep the newest per device across restarts. A relay is a dead end for a member that doesn't poll it, and a rotation left there could strand it on an old epoch, so sends to it are held, in memory, until it shows up on the LAN or starts polling. A member that has a relay but doesn't poll still gets them there too, for a manual sync. Held items don't count as synced. A member that never announced, say on an older version, is taken to poll. Pausing in the background announces nothing: the mailbox is still read on resume.
+
+* **Presence:** the advert's TXT record carries only `HMAC(lan_key, "presence:" ‖ device_id ‖ epoch ‖ hour)`, with `lan_key = HKDF(epoch_secret, "stash-lan")`. Members match it against every member's token for this hour and the ones either side, to allow for clock skew, under the current epoch and the one before it, so a member that missed the last rotation is still found and caught up; every address in the advert is tried, IPv4 first; anyone else sees bytes that change every hour and every epoch. The instance name is random per run. mDNS reports an advert only once, so one that matches no member is kept and checked again when membership or the epoch changes, e.g. right after joining.
+* **No TLS:** frames are the same sealed, signed envelopes the relay carries, so the connection adds no confidentiality or authenticity of its own. Unknown senders are rejected when the envelope is opened.
+* **Delivery ack:** anyone can replay an advert with their own address. So a connection is one exchange: the sender writes its frames and closes its side, and the receiver applies them and, only if every one applied, answers with an Ed25519 signature over all of them. A frame it can't open yet, for example from an epoch it hasn't caught up to, gets no ack, so the envelope also waits in the relay mailbox. The sender counts the delivery only if the intended member signed it, and otherwise uses the relay and passes over the peer for 30 seconds. The ack is signed, not keyed to the epoch, so it also works between devices on different epochs, which is when rotations and catch-up messages travel.
+* **Catch-up:** when a member appears on the network, each side sends its transports, its whole membership history and the current epoch wrapped for that member (control frames, applied first, so a member that missed a rotation can open the rest), then every item, removal and group name, in deliveries of about 256 KiB, each acked. Then it resends its unsent membership messages and unsynced items. The full set goes over the LAN only, never to the relay: what a polling member missed is already in its mailbox, and what was held for one is covered. A member whose delivery failed is caught up again once its cooldown runs out, when it's found again, when this device moves to a new epoch, or on "Sync now".
+* **Blobs:** a device opening an attachment it doesn't have asks nearby members first (`BlobRequest`, answered in 1 MiB chunks), then the relay. The blob store is content-addressed, so wrong bytes never land under the requested id.
+* **Nearby pairing** (`core/session/src/nearby.rs`): a device on the join screen advertises a separate service, `_stash-pair._tcp`, with the name it suggests (unverified) and its own listener. A member on the invite screen browses for it and connects. On that one connection (`PairFrame`):
+  1. The inviter sends a commitment `HMAC("stash-pair-commit", inviter_join ‖ nonce_i)`.
+  2. The joiner answers with its join and `nonce_j`.
+  3. The inviter reveals its join and `nonce_i`, which the joiner checks against the commitment.
+  4. Both show `HMAC("stash-pair-code", inviter_join ‖ joiner_join ‖ nonce_i ‖ nonce_j)` as a 6-digit code. The commitment keeps an impersonator from choosing keys after seeing the other side's nonce until the codes collide, so it gets one guess in a million.
+  5. The joiner's user confirms (`Confirm`), the inviter's user confirms, and only then does the inviter admit the device and send `Accept`: the pair response, plus its relay URL and passphrase encrypted to the joiner's X25519 key.
+  6. The joiner applies the response only if it comes from the join it saw revealed, then answers `Done`.
+
+  A cancel or a closed connection at any step admits nothing. Each side gives the users two minutes, and a joiner that's already pairing answers `Busy`.
 
 ---
 
@@ -171,7 +190,7 @@ Stash v2 minimizes connection latency by checking local interfaces before fallin
 
 | Classification | Opcode | Description |
 | --- | --- | --- |
-| **Membership** | `PAIR_REQUEST` / `_RESPONSE` | Out-of-band QR/code handshake establishing shared group secrets. |
+| **Membership** | `PAIR_REQUEST` / `_RESPONSE` | Out-of-band QR/code handshake establishing shared group secrets, or the same over a direct connection with a compared 6-digit code (nearby pairing, section 6). |
 |  | `EPOCH_ROTATE` | Broadcasts a fresh epoch secret after a membership change, individually wrapped (X25519 ECDH) per remaining device. Double-delivered — regular channel *and* every recipient's stable control token. See sections 9 and 9.6. |
 |  | `EPOCH_CATCHUP_REQUEST` / `_RESPONSE` | Lets a device that missed a rotation (offline, or newly joined) request a fresh per-device wrap of the *current* epoch secret from any active peer. Travels exclusively over the control channel — see section 9.6. |
 | **Sync Log** | `LOG_PUSH` | Pushes a batch of signed item mutations (adds/edits/deletions). |
@@ -216,6 +235,10 @@ the item log does; no rotation logic is needed just to agree on membership.
   bring a device back. Rejoining takes a reset, which gives a new identity. The remover
   also sends the leave and the rotation to the removed device's control token (section
   9.6), so it learns it was removed instead of silently going stale.
+* **Leaving on its own:** a device that leaves sends a leave naming itself, then resets.
+  It can't rotate the epoch it leaves, since the others drop a rotation from a sender that
+  is no longer a member. The remaining member with the lowest device id rotates instead
+  when the leave reaches it, so only one does.
 
 **Limitation — flat, unilateral admission:** `DeviceJoin` is self-attested (a device
 signs its own identity as proof of key possession) and any active member's copy of the

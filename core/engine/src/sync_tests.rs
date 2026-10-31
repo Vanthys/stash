@@ -78,162 +78,6 @@ async fn a_stray_garbage_frame_is_rejected_not_fatal() {
 }
 
 #[tokio::test]
-async fn item_sync_over_a_direct_tcp_connection_converges_two_engines() {
-    let mut a = Engine::new_genesis(DeviceIdentity::generate());
-    let mut b = Engine::new_genesis(DeviceIdentity::generate());
-    b.apply_membership_op(&a.own_join_op()).unwrap();
-    a.apply_membership_op(&b.own_join_op()).unwrap();
-    b.epoch = a.current_epoch().cloned();
-
-    let op = a.add_item(now(), "hello over LAN", Vec::new(), None).unwrap();
-    let item_id = match &op {
-        ItemOp::Add(item) => item.item_id,
-        _ => unreachable!(),
-    };
-
-    let listener = stash_transport::DirectListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let b_device_id = b.device_id();
-
-    let (dialer_conn, accepted_conn) =
-        tokio::join!(stash_transport::DirectConnection::connect(addr), listener.accept());
-    let mut dialer_conn = dialer_conn.unwrap();
-    let (mut accepted_conn, _peer_addr) = accepted_conn.unwrap();
-
-    send_over_direct(&mut dialer_conn, &a, b_device_id, &LogEntry::Item(op))
-        .await
-        .unwrap();
-    drop(dialer_conn); // close the write side so recv_over_direct's read loop terminates
-
-    let summary = recv_over_direct(&mut accepted_conn, &mut b, now()).await.unwrap();
-    assert_eq!(
-        summary,
-        SyncSummary {
-            applied: 1,
-            rejected: 0,
-            ..Default::default()
-        }
-    );
-    assert_eq!(b.get_item(&item_id).unwrap().text, "hello over LAN");
-}
-
-async fn paired_engines_with_relay() -> (Engine, Engine, MailboxClient, tempfile::TempDir) {
-    let (client, dir) = spawn_test_relay().await;
-    let mut a = Engine::new_genesis(DeviceIdentity::generate());
-    let mut b = Engine::new_genesis(DeviceIdentity::generate());
-    b.apply_membership_op(&a.own_join_op()).unwrap();
-    a.apply_membership_op(&b.own_join_op()).unwrap();
-    b.epoch = a.current_epoch().cloned();
-    (a, b, client, dir)
-}
-
-#[tokio::test]
-async fn send_to_peer_prefers_direct_when_a_live_address_is_known() {
-    let (mut a, mut b, client, _dir) = paired_engines_with_relay().await;
-    let b_device_id = b.device_id();
-
-    let listener = stash_transport::DirectListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-
-    let op = a.add_item(now(), "prefer direct", Vec::new(), None).unwrap();
-    let item_id = match &op {
-        ItemOp::Add(item) => item.item_id,
-        _ => unreachable!(),
-    };
-    let entry = LogEntry::Item(op);
-
-    let (send_result, accept_result) = tokio::join!(
-        send_to_peer(&a, b_device_id, &entry, Some(addr), &client, Duration::from_secs(2)),
-        listener.accept(),
-    );
-    let path = send_result.unwrap();
-    let (mut accepted_conn, _peer_addr) = accept_result.unwrap();
-
-    assert_eq!(path, SendPath::Direct);
-    recv_over_direct(&mut accepted_conn, &mut b, now()).await.unwrap();
-    assert_eq!(b.get_item(&item_id).unwrap().text, "prefer direct");
-
-    let summary = pull_and_apply(&mut b, &client, now()).await.unwrap();
-    assert_eq!(summary, SyncSummary::default());
-}
-
-#[tokio::test]
-async fn send_to_peer_falls_back_to_relay_with_no_known_address() {
-    let (mut a, mut b, client, _dir) = paired_engines_with_relay().await;
-    let b_device_id = b.device_id();
-
-    let op = a.add_item(now(), "no address known", Vec::new(), None).unwrap();
-    let item_id = match &op {
-        ItemOp::Add(item) => item.item_id,
-        _ => unreachable!(),
-    };
-
-    let path = send_to_peer(
-        &a,
-        b_device_id,
-        &LogEntry::Item(op),
-        None,
-        &client,
-        Duration::from_secs(2),
-    )
-    .await
-    .unwrap();
-    assert_eq!(path, SendPath::Relay);
-
-    let summary = pull_and_apply(&mut b, &client, now()).await.unwrap();
-    assert_eq!(
-        summary,
-        SyncSummary {
-            applied: 1,
-            rejected: 0,
-            ..Default::default()
-        }
-    );
-    assert_eq!(b.get_item(&item_id).unwrap().text, "no address known");
-}
-
-#[tokio::test]
-async fn send_to_peer_falls_back_to_relay_when_direct_is_refused() {
-    let (mut a, mut b, client, _dir) = paired_engines_with_relay().await;
-    let b_device_id = b.device_id();
-
-    // A just-released port should refuse connections.
-    let dead_addr = {
-        let listener = stash_transport::DirectListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap()
-    };
-
-    let op = a.add_item(now(), "direct is stale", Vec::new(), None).unwrap();
-    let item_id = match &op {
-        ItemOp::Add(item) => item.item_id,
-        _ => unreachable!(),
-    };
-
-    let path = send_to_peer(
-        &a,
-        b_device_id,
-        &LogEntry::Item(op),
-        Some(dead_addr),
-        &client,
-        Duration::from_secs(2),
-    )
-    .await
-    .unwrap();
-    assert_eq!(path, SendPath::Relay);
-
-    let summary = pull_and_apply(&mut b, &client, now()).await.unwrap();
-    assert_eq!(
-        summary,
-        SyncSummary {
-            applied: 1,
-            rejected: 0,
-            ..Default::default()
-        }
-    );
-    assert_eq!(b.get_item(&item_id).unwrap().text, "direct is stale");
-}
-
-#[tokio::test]
 async fn device_offline_during_rotation_recovers_by_polling_its_control_token() {
     let (client, _dir) = spawn_test_relay().await;
 
@@ -246,7 +90,7 @@ async fn device_offline_during_rotation_recovers_by_polling_its_control_token() 
     d.apply_membership_op(&c.own_join_op()).unwrap();
     d.epoch = a.current_epoch().cloned();
 
-    let (_leave, rotate) = a.remove_device(c.device_id(), 2).unwrap();
+    let (_leave, rotate) = a.remove_device(c.device_id()).unwrap();
     broadcast_epoch_rotate(&a, &client, &rotate).await.unwrap();
 
     // The epoch-2 copy went to D's epoch-2 mailbox, which D can't derive yet.
@@ -282,8 +126,8 @@ async fn pair_response_delivered_via_relay_survives_an_unrelated_control_poll() 
     let control_summary = pull_and_apply_control(&mut new_device, &client, now()).await.unwrap();
     assert_eq!(control_summary, SyncSummary::default());
 
-    let polled = poll_pair_response(&client, &new_device.device_id()).await.unwrap();
-    assert_eq!(polled, Some(response));
+    let polled = poll_pair_responses(&client, &new_device.device_id()).await.unwrap();
+    assert_eq!(polled, vec![response]);
 }
 
 #[tokio::test]
@@ -303,9 +147,9 @@ async fn device_offline_across_multiple_rotations_catches_up_in_one_poll() {
     d.epoch = a.current_epoch().cloned();
     let epoch_1 = d.current_epoch().cloned();
 
-    let (_leave1, rotate1) = a.remove_device(c.device_id(), 2).unwrap();
+    let (_leave1, rotate1) = a.remove_device(c.device_id()).unwrap();
     broadcast_epoch_rotate(&a, &client, &rotate1).await.unwrap();
-    let (_leave2, rotate2) = a.remove_device(e.device_id(), 3).unwrap();
+    let (_leave2, rotate2) = a.remove_device(e.device_id()).unwrap();
     broadcast_epoch_rotate(&a, &client, &rotate2).await.unwrap();
 
     assert_eq!(d.current_epoch(), epoch_1.as_ref());
@@ -360,7 +204,7 @@ async fn a_pair_response_from_another_protocol_version_is_reported_as_such() {
     let token = stash_crdt::pair_response_token(&new_device.device_id());
     client.push(&token, from_another_version(b"x")).await.unwrap();
 
-    let result = poll_pair_response(&client, &new_device.device_id()).await;
+    let result = poll_pair_responses(&client, &new_device.device_id()).await;
     match result {
         Err(SyncError::Incompatible(VersionError::Mismatch { ours, theirs })) => {
             assert_eq!(ours, stash_schema::PROTOCOL_VERSION);

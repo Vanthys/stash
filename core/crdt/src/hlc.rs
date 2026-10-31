@@ -48,12 +48,10 @@ impl HlcClock {
     /// Local event. Correctness does not depend on `now_ms` being accurate or monotonic.
     pub fn next(&mut self, now_ms: u64) -> u64 {
         if now_ms > self.last_physical {
-            self.last_physical = now_ms;
-            self.last_logical = 0;
+            self.advance_to(now_ms, 0)
         } else {
-            self.last_logical = self.last_logical.saturating_add(1);
+            self.advance_to(self.last_physical, u64::from(self.last_logical) + 1)
         }
-        pack(self.last_physical, self.last_logical, self.device_tiebreak)
     }
 
     /// Receive event. Keeps this clock ahead of every timestamp it has seen.
@@ -61,16 +59,28 @@ impl HlcClock {
         let (remote_physical, remote_logical, _) = unpack(remote);
         let max_physical = now_ms.max(self.last_physical).max(remote_physical);
 
-        self.last_logical = if max_physical == self.last_physical && max_physical == remote_physical {
-            self.last_logical.max(remote_logical).saturating_add(1)
+        let logical = if max_physical == self.last_physical && max_physical == remote_physical {
+            self.last_logical.max(remote_logical)
         } else if max_physical == self.last_physical {
-            self.last_logical.saturating_add(1)
+            self.last_logical
         } else if max_physical == remote_physical {
-            remote_logical.saturating_add(1)
+            remote_logical
         } else {
-            0
+            return self.advance_to(max_physical, 0);
         };
-        self.last_physical = max_physical;
+        self.advance_to(max_physical, u64::from(logical) + 1)
+    }
+
+    /// Logical has 12 bits. Past that, borrow the next millisecond instead of
+    /// wrapping, which would sort before earlier timestamps.
+    fn advance_to(&mut self, physical: u64, logical: u64) -> u64 {
+        if logical > LOGICAL_MASK {
+            self.last_physical = physical + 1;
+            self.last_logical = 0;
+        } else {
+            self.last_physical = physical;
+            self.last_logical = logical as u16;
+        }
         pack(self.last_physical, self.last_logical, self.device_tiebreak)
     }
 }
@@ -107,6 +117,24 @@ mod tests {
 
         assert!(t2 > t1, "HLC must stay monotonic even when now_ms goes backwards");
         assert!(t3 > t2, "repeated stalled physical time still advances via logical");
+    }
+
+    #[test]
+    fn logical_overflow_carries_into_physical() {
+        let mut clock = HlcClock::new(&[3u8; 32]);
+        let mut last = clock.next(1_000);
+        for _ in 0..5_000 {
+            let ts = clock.next(1_000);
+            assert!(ts > last, "a burst within one millisecond must stay monotonic");
+            last = ts;
+        }
+    }
+
+    #[test]
+    fn observing_a_remote_at_max_logical_stays_ahead() {
+        let mut clock = HlcClock::new(&[4u8; 32]);
+        let remote = pack(1_000, LOGICAL_MASK as u16, 0);
+        assert!(clock.observe(1_000, remote) > remote);
     }
 
     #[test]

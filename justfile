@@ -96,7 +96,7 @@ lint: _ensure-codegen
 # Format Rust and Dart sources
 fmt:
     cargo fmt --all
-    cd app && dart format lib test
+    cd app && dart format lib test tool
 
 # Remove Rust and Flutter build output (generated bindings are kept)
 clean:
@@ -106,6 +106,11 @@ clean:
 # Run the Flutter app: `just run [device] [debug|profile|release]`, e.g. `just run windows release`
 run device="" mode="debug": _ensure-codegen
     cd app && flutter run {{ if device == "" { "" } else { "-d " + device } }} --{{mode}}
+
+# Release build numbered by commit count: `just build-app apk`, `just build-app windows`.
+# Needs the full history; in CI, check out with fetch-depth: 0.
+build-app target: _ensure-codegen
+    cd app && flutter build {{target}} --release --build-number $(git rev-list --count HEAD)
 
 # Run the standalone relay server
 run-server:

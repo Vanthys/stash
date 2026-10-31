@@ -59,6 +59,8 @@ Prerequisites:
 - `flutter_rust_bridge_codegen` **2.13.0**, matching the pinned runtime:
   `cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked`
   (codegen also installs `cargo-expand` on first run)
+- Linux only: libmpv for video playback (`sudo apt install libmpv-dev`), also
+  needed at runtime
 - Android only: an Android NDK, `cargo install cargo-ndk`, and
   `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android`
 
@@ -74,6 +76,10 @@ The FFI bindings (`bridge/src/frb_generated.rs`, `app/lib/src/rust/`) are
 generated and gitignored; `build`/`test`/`run` regenerate them automatically
 when missing or when anything in `bridge/src/api/` changed. App code imports
 them through `app/lib/src/rust_api.dart`.
+
+Releases: release-please keeps a release PR open on `dev`. Merging it tags
+the release and opens the `dev` $->$ `main` PR; see
+[docs/technical.md](docs/technical.md) on versioning.
 
 The Rust workspace (`core/*`, `bridge/`, `server/`) backs the Flutter app in
 `app/`. See [docs/layout.md](docs/layout.md) for what lives where, and the

@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
+import 'package:video_player_media_kit/video_player_media_kit.dart';
 
 import 'src/core/services/app_log.dart';
 import 'src/core/services/link_preview.dart';
@@ -12,22 +12,28 @@ import 'src/core/services/share_intent_service.dart';
 import 'src/core/services/stash_providers.dart';
 import 'src/core/services/stash_service.dart';
 import 'src/core/services/theme_settings.dart';
+import 'src/core/services/window_chrome.dart';
 import 'src/core/theme.dart';
 import 'src/core/utils/looks_like_url.dart';
+import 'src/core/widgets/title_bar.dart';
 import 'src/features/home/home_page.dart';
 import 'src/features/onboarding/onboarding_page.dart';
-import 'src/features/pairing/pairing_page.dart';
 import 'src/rust/frb_generated.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   AppLog.install();
+  VideoPlayerMediaKit.ensureInitialized(windows: true, linux: true);
   await RustLib.init();
-  runApp(const StashApp());
+  final windowChrome = WindowChrome();
+  await windowChrome.load();
+  runApp(StashApp(windowChrome: windowChrome));
 }
 
 class StashApp extends StatelessWidget {
-  const StashApp({super.key});
+  final WindowChrome windowChrome;
+
+  const StashApp({super.key, required this.windowChrome});
 
   @override
   Widget build(BuildContext context) {
@@ -36,31 +42,34 @@ class StashApp extends StatelessWidget {
         ...stashProviders(() => StashService()..bootstrap()),
         ChangeNotifierProvider(create: (_) => ThemeSettings()..load()),
         ChangeNotifierProvider(create: (_) => LinkPreviewService()..load()),
+        ChangeNotifierProvider.value(value: windowChrome),
       ],
       child: Builder(
         builder: (context) {
           final themeSettings = context.watch<ThemeSettings>();
-          return DynamicColorBuilder(
-            builder: (lightDynamic, darkDynamic) {
-              // Dynamic schemes are null on platforms without a system palette.
-              final system = themeSettings.useSystemColors;
-              return MaterialApp(
-                title: 'Stash',
-                theme: stashTheme(
-                  Brightness.light,
-                  themeSettings.accent.seed,
-                  systemScheme: system ? lightDynamic : null,
-                ),
-                darkTheme: stashTheme(
-                  Brightness.dark,
-                  themeSettings.accent.seed,
-                  amoled: themeSettings.amoled,
-                  systemScheme: system ? darkDynamic : null,
-                ),
-                themeMode: themeSettings.effectiveThemeMode,
-                home: const _Root(),
-              );
-            },
+          // Dynamic schemes are null on platforms without a system palette.
+          final system = themeSettings.useSystemColors
+              ? themeSettings.system
+              : null;
+          return MaterialApp(
+            title: 'Stash',
+            debugShowCheckedModeBanner: false,
+            theme: stashTheme(
+              Brightness.light,
+              themeSettings.accent.seed,
+              variant: themeSettings.accent.variant,
+              systemScheme: system?.light,
+            ),
+            darkTheme: stashTheme(
+              Brightness.dark,
+              themeSettings.accent.seed,
+              variant: themeSettings.accent.variant,
+              amoled: themeSettings.amoled,
+              systemScheme: system?.dark,
+            ),
+            themeMode: themeSettings.effectiveThemeMode,
+            builder: (context, child) => WindowFrame(child: child!),
+            home: const _Root(),
           );
         },
       ),
@@ -113,15 +122,20 @@ class _RootState extends State<_Root> {
             if (pending != null && pending.isNotEmpty) {
               return _PendingShareScreen(files: pending);
             }
-            return const Scaffold(body: Center(child: CircularProgressIndicator()));
+            return Scaffold(
+              appBar: StashAppBar.windowOnly(context),
+              body: const Center(child: CircularProgressIndicator()),
+            );
           },
         );
-      case StashLifecycle.needsOnboarding:
+      // One page for all of onboarding, so its steps survive the lifecycle
+      // changes in between.
+      case StashLifecycle.needsOnboarding || StashLifecycle.joining:
         return const OnboardingPage();
-      case StashLifecycle.joining:
-        return const PairingPage(joiningFresh: true);
       case StashLifecycle.ready:
-        return const HomePage();
+        return service.addingFirstDevice
+            ? const OnboardingPage()
+            : const HomePage();
     }
   }
 }
@@ -135,6 +149,7 @@ class _PendingShareScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      appBar: StashAppBar.windowOnly(context),
       body: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -144,10 +159,17 @@ class _PendingShareScreen extends StatelessWidget {
               _preview(files.first),
               if (files.length > 1) ...[
                 const SizedBox(height: 8),
-                Text('+ ${files.length - 1} more', style: Theme.of(context).textTheme.bodySmall),
+                Text(
+                  '+ ${files.length - 1} more',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               ],
               const SizedBox(height: 28),
-              const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 2.5)),
+              const SizedBox(
+                width: 28,
+                height: 28,
+                child: CircularProgressIndicator(strokeWidth: 2.5),
+              ),
               const SizedBox(height: 16),
               const Text('Saving to Stash...'),
             ],
@@ -162,11 +184,17 @@ class _PendingShareScreen extends StatelessWidget {
       case SharedMediaType.image:
         return ClipRRect(
           borderRadius: BorderRadius.circular(12),
-          child: Image.file(File(file.path), width: 200, height: 200, fit: BoxFit.cover),
+          child: Image.file(
+            File(file.path),
+            width: 200,
+            height: 200,
+            fit: BoxFit.cover,
+          ),
         );
       case SharedMediaType.text:
       case SharedMediaType.url:
-        final isLink = file.type == SharedMediaType.url || looksLikeUrl(file.path);
+        final isLink =
+            file.type == SharedMediaType.url || looksLikeUrl(file.path);
         return _labeledIcon(isLink ? Icons.link : Icons.notes, file.path);
       case SharedMediaType.video:
         return _labeledIcon(Icons.videocam_outlined, _fileName(file.path));
@@ -183,7 +211,12 @@ class _PendingShareScreen extends StatelessWidget {
       children: [
         Icon(icon, size: 40),
         const SizedBox(height: 12),
-        Text(label, maxLines: 4, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center),
+        Text(
+          label,
+          maxLines: 4,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+        ),
       ],
     );
   }

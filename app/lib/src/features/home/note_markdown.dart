@@ -20,7 +20,9 @@ class NoteMarkdown extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final sheet = compact ? _compactStyleSheet(theme) : MarkdownStyleSheet.fromTheme(theme);
+    final sheet = compact
+        ? _compactStyleSheet(theme)
+        : MarkdownStyleSheet.fromTheme(theme);
     return MarkdownBody(
       data: data,
       selectable: !compact,
@@ -28,12 +30,17 @@ class NoteMarkdown extends StatelessWidget {
       blockSyntaxes: [_MathBlockSyntax()],
       inlineSyntaxes: [_MathInlineSyntax()],
       builders: _builders(sheet, compact),
-      imageBuilder: compact ? (uri, title, alt) => _imagePlaceholder(theme, alt) : null,
+      imageBuilder: compact
+          ? (uri, title, alt) => _imagePlaceholder(theme, alt)
+          : null,
       onTapLink: compact ? null : _openLink,
     );
   }
 
-  static Map<String, MarkdownElementBuilder> _builders(MarkdownStyleSheet sheet, bool compact) => {
+  static Map<String, MarkdownElementBuilder> _builders(
+    MarkdownStyleSheet sheet,
+    bool compact,
+  ) => {
     _inlineTag: _InlineMathBuilder(),
     _blockTag: _BlockMathBuilder(style: sheet.p, scrollable: !compact),
   };
@@ -45,8 +52,11 @@ class NoteMarkdown extends StatelessWidget {
 
   static MarkdownStyleSheet _compactStyleSheet(ThemeData theme) {
     final base = MarkdownStyleSheet.fromTheme(theme);
-    TextStyle? heading(TextStyle? style, double size) =>
-        style?.copyWith(fontSize: size, fontWeight: FontWeight.w600, height: 1.2);
+    TextStyle? heading(TextStyle? style, double size) => style?.copyWith(
+      fontSize: size,
+      fontWeight: FontWeight.w600,
+      height: 1.2,
+    );
     return base.copyWith(
       p: base.p?.copyWith(fontSize: 13),
       h1: heading(base.h1, 17),
@@ -73,7 +83,12 @@ class NoteMarkdown extends StatelessWidget {
         if (alt != null && alt.isNotEmpty) ...[
           const SizedBox(width: 4),
           Flexible(
-            child: Text(alt, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: color)),
+            child: Text(
+              alt,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: color),
+            ),
           ),
         ],
       ],
@@ -116,7 +131,10 @@ class _BlockList extends MarkdownWidget {
   @override
   Widget build(BuildContext context, List<Widget>? children) {
     final blocks = children ?? const <Widget>[];
-    return SliverList.builder(itemCount: blocks.length, itemBuilder: (context, i) => blocks[i]);
+    return SliverList.builder(
+      itemCount: blocks.length,
+      itemBuilder: (context, i) => blocks[i],
+    );
   }
 }
 
@@ -161,7 +179,9 @@ class _MathBlockSyntax extends md.BlockSyntax {
     final close = match[1] == r'$$' ? r'$$' : r'\]';
     final rest = match[2]!.trimRight();
     if (rest.length > close.length && rest.endsWith(close)) {
-      return rest.substring(0, rest.length - close.length).trim().isEmpty ? null : 1;
+      return rest.substring(0, rest.length - close.length).trim().isEmpty
+          ? null
+          : 1;
     }
     for (var ahead = 1; ; ahead++) {
       final line = parser.peek(ahead);
@@ -173,7 +193,9 @@ class _MathBlockSyntax extends md.BlockSyntax {
   @override
   md.Node? parse(md.BlockParser parser) {
     final count = _lineCount(parser)!;
-    final close = _open.firstMatch(parser.current.content)![1] == r'$$' ? r'$$' : r'\]';
+    final close = _open.firstMatch(parser.current.content)![1] == r'$$'
+        ? r'$$'
+        : r'\]';
     final lines = <String>[];
     for (var i = 0; i < count; i++) {
       lines.add(parser.current.content);
@@ -186,7 +208,12 @@ class _MathBlockSyntax extends md.BlockSyntax {
   }
 }
 
-Widget _math(String tex, {required bool display, required TextStyle? style, required String source}) {
+Widget _math(
+  String tex, {
+  required bool display,
+  required TextStyle? style,
+  required String source,
+}) {
   return Math.tex(
     tex,
     mathStyle: display ? MathStyle.display : MathStyle.text,
@@ -235,12 +262,20 @@ class _BlockMathBuilder extends MarkdownElementBuilder {
     TextStyle? preferredStyle,
     TextStyle? parentStyle,
   ) {
-    final math = _math(element.textContent, display: true, style: style, source: element.attributes['source']!);
+    final math = _math(
+      element.textContent,
+      display: true,
+      style: style,
+      source: element.attributes['source']!,
+    );
     return Padding(
       padding: EdgeInsets.symmetric(vertical: scrollable ? 6 : 2),
       child: Center(
         child: scrollable
-            ? SingleChildScrollView(scrollDirection: Axis.horizontal, child: math)
+            ? SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: math,
+              )
             : FittedBox(fit: BoxFit.scaleDown, child: math),
       ),
     );

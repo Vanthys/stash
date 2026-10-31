@@ -35,7 +35,10 @@ void main() {
     var ran = false;
     var cancelled = false;
     final first = queue.run(() => gate.future);
-    final second = queue.run(() async => ran = true, cancelled: () => cancelled);
+    final second = queue.run(
+      () async => ran = true,
+      cancelled: () => cancelled,
+    );
     cancelled = true;
     gate.complete();
     await first;
@@ -45,7 +48,10 @@ void main() {
 
   test('a failing job frees its slot', () async {
     final queue = TaskQueue(1);
-    await expectLater(queue.run<void>(() async => throw StateError('boom')), throwsStateError);
+    await expectLater(
+      queue.run<void>(() async => throw StateError('boom')),
+      throwsStateError,
+    );
     expect(await queue.run(() async => 1), 1);
   });
 }

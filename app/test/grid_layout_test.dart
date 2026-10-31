@@ -3,7 +3,8 @@ import 'package:stash/src/features/home/grid_layout.dart';
 
 /// Entries are their own span.
 List<List<int>> spans(List<int> entries, int columns) => [
-  for (final row in packRows(entries, columns, (span) => span)) row.map((cell) => cell.span).toList(),
+  for (final row in packRows(entries, columns, (span) => span))
+    row.map((cell) => cell.span).toList(),
 ];
 
 void main() {

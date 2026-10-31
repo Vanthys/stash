@@ -478,6 +478,31 @@ impl PairResponse {
     }
 }
 
+/// How a device reads its relay mailbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RelayUse {
+    None,
+    /// Set up, but only read when the user syncs by hand.
+    Configured,
+    Polling,
+}
+
+/// Where a device looks for changes, so peers don't send them where it never
+/// looks. Signed by the envelope it travels in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transports {
+    pub lan: bool,
+    pub relay: RelayUse,
+    /// The sender's clock. Only a newer one replaces what a peer knows.
+    pub updated_ms: u64,
+}
+
+impl Transports {
+    pub fn reads_relay(&self) -> bool {
+        self.relay == RelayUse::Polling
+    }
+}
+
 /// Plaintext of an envelope's ciphertext.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LogEntry {
@@ -486,6 +511,7 @@ pub enum LogEntry {
     EpochRotate(EpochRotate),
     EpochCatchupRequest(EpochCatchupRequest),
     EpochCatchupResponse(EpochCatchupResponse),
+    Transports(Transports),
 }
 
 /// `ciphertext` is an encoded `LogEntry` sealed under the epoch's content key.
@@ -499,6 +525,13 @@ pub struct WireEnvelope {
     pub ciphertext: Vec<u8>,
     #[serde(with = "BigArray")]
     pub signature: [u8; 64],
+}
+
+/// What a `DirectFrame::Ack` signs: every frame the receiver got, length-prefixed.
+pub fn direct_ack_signing_bytes(frames: &[Vec<u8>]) -> Vec<u8> {
+    let mut buf = b"stash-direct-ack".to_vec();
+    buf.extend_from_slice(&framing::encode_frames(frames));
+    buf
 }
 
 impl WireEnvelope {
@@ -523,6 +556,71 @@ pub struct ControlEnvelope {
     pub sender_id: DeviceId,
     pub nonce: [u8; 12],
     pub ciphertext: Vec<u8>,
+}
+
+/// One frame of a LAN connection (technical.md section 6). The sender writes
+/// its frames and closes its side; the receiver answers with an `Ack`, or with
+/// a blob for a `BlobRequest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DirectFrame {
+    Mailbox(WireEnvelope),
+    Control(ControlEnvelope),
+    /// Asks for the encrypted blob. The answer is `BlobChunk`s and a `BlobEnd`.
+    BlobRequest(BlobId),
+    BlobChunk(Vec<u8>),
+    BlobEnd {
+        found: bool,
+    },
+    /// The receiver's signature over `direct_ack_signing_bytes` of the frames
+    /// it got, so the sender knows they reached that device and not whoever
+    /// answered at its address.
+    Ack(#[serde(with = "BigArray")] [u8; 64]),
+}
+
+/// One frame of a nearby pairing (technical.md section 6), in this order over
+/// one connection the inviter opens: `Commit`, `Hello`, `Reveal`, then
+/// `Confirm` from the joiner, `Accept` and `Done`. Either side may send
+/// `Cancel`, or just close, instead of its next frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PairFrame {
+    /// The inviter's `pair_commitment` to its join and nonce.
+    Commit([u8; 32]),
+    /// The joiner's request and nonce.
+    Hello {
+        join: MembershipOp,
+        nonce: [u8; 32],
+    },
+    /// What the inviter committed to.
+    Reveal {
+        join: MembershipOp,
+        nonce: [u8; 32],
+    },
+    /// The joiner's user saw the same code.
+    Confirm,
+    Cancel,
+    /// Admitted. `relay` is a `PairRelay` encrypted to the joiner.
+    Accept {
+        response: PairResponse,
+        relay: Option<SealedBytes>,
+    },
+    /// The joiner applied the response.
+    Done,
+    /// The joiner is pairing with another device already.
+    Busy,
+}
+
+/// Pairwise-encrypted bytes, see `DeviceIdentity::wrap_bytes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedBytes {
+    pub nonce: [u8; 12],
+    pub ciphertext: Vec<u8>,
+}
+
+/// The inviter's relay, which the joiner moves to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairRelay {
+    pub url: String,
+    pub passphrase: Option<String>,
 }
 
 #[cfg(test)]
@@ -711,6 +809,45 @@ mod golden_tests {
             named_at: 3,
         });
         golden(&entry, "000201010101010101010101010101010101047472697003");
+    }
+
+    #[test]
+    fn direct_frames() {
+        golden(
+            &DirectFrame::BlobRequest([1u8; 32]),
+            "020101010101010101010101010101010101010101010101010101010101010101",
+        );
+        golden(&DirectFrame::BlobEnd { found: true }, "0401");
+        golden(
+            &DirectFrame::Ack([2u8; 64]),
+            "0502020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202",
+        );
+    }
+
+    #[test]
+    fn pair_frames() {
+        golden(
+            &PairFrame::Commit([1u8; 32]),
+            "000101010101010101010101010101010101010101010101010101010101010101",
+        );
+        golden(&PairFrame::Confirm, "03");
+        golden(&PairFrame::Cancel, "04");
+        golden(&PairFrame::Done, "06");
+        golden(&PairFrame::Busy, "07");
+        golden(
+            &PairRelay {
+                url: "u".to_string(),
+                passphrase: Some("p".to_string()),
+            },
+            "0175010170",
+        );
+        golden(
+            &SealedBytes {
+                nonce: [1u8; 12],
+                ciphertext: vec![2u8],
+            },
+            "0101010101010101010101010102",
+        );
     }
 
     #[test]

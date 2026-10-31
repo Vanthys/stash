@@ -1,26 +1,27 @@
 //! Relay blob store with TTL expiry and purge on ack (technical.md section 7).
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use stash_storage::BlobStore;
 
 pub struct BlobRelay {
     store: BlobStore,
-    uploaded_at: HashMap<[u8; 32], Instant>,
+    uploaded_at: HashMap<[u8; 32], SystemTime>,
 }
 
 impl BlobRelay {
+    /// Blobs left from before a restart count from their file's write time,
+    /// so they still expire.
     pub fn open(root: impl Into<std::path::PathBuf>) -> std::io::Result<Self> {
-        Ok(Self {
-            store: BlobStore::open(root)?,
-            uploaded_at: HashMap::new(),
-        })
+        let store = BlobStore::open(root)?;
+        let uploaded_at = store.list()?.into_iter().collect();
+        Ok(Self { store, uploaded_at })
     }
 
     pub fn put(&mut self, ciphertext: &[u8]) -> std::io::Result<[u8; 32]> {
         let blob_id = self.store.put(ciphertext)?;
-        self.uploaded_at.insert(blob_id, Instant::now());
+        self.uploaded_at.insert(blob_id, SystemTime::now());
         Ok(blob_id)
     }
 
@@ -34,11 +35,11 @@ impl BlobRelay {
     }
 
     pub fn sweep_expired(&mut self, ttl: Duration) -> std::io::Result<()> {
-        let now = Instant::now();
+        let now = SystemTime::now();
         let expired: Vec<[u8; 32]> = self
             .uploaded_at
             .iter()
-            .filter(|(_, uploaded_at)| now.duration_since(**uploaded_at) >= ttl)
+            .filter(|(_, uploaded_at)| now.duration_since(**uploaded_at).unwrap_or_default() >= ttl)
             .map(|(id, _)| *id)
             .collect();
         for blob_id in expired {
@@ -84,5 +85,16 @@ mod tests {
 
         assert!(relay.get(&old).unwrap().is_none(), "old blob should have expired");
         assert!(relay.get(&fresh).unwrap().is_some(), "fresh blob should survive");
+    }
+
+    #[test]
+    fn blobs_from_before_a_restart_still_expire() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = BlobRelay::open(dir.path()).unwrap().put(b"old").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+
+        let mut reopened = BlobRelay::open(dir.path()).unwrap();
+        reopened.sweep_expired(Duration::from_millis(10)).unwrap();
+        assert!(reopened.get(&id).unwrap().is_none());
     }
 }

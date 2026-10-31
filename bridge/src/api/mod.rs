@@ -1,9 +1,10 @@
-//! Thin FRB adapter over `stash-engine`: converts types, pairs each mutation
-//! with the right broadcast, and exposes one `StashEvent` stream to Dart.
+//! Thin FRB adapter over `stash_session::Session`: converts ids,
+//! views and errors, and exposes its events as one `StashEvent` stream.
 //! No domain logic here.
 
 pub mod attachments;
 pub mod items;
+pub mod logging;
 pub mod members;
 pub mod pairing;
 pub mod syncing;
@@ -12,24 +13,17 @@ pub mod types;
 
 pub use types::*;
 
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
-use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::frb_generated::StreamSink;
-use tokio::sync::{Mutex as AsyncMutex, broadcast};
-
-use stash_crypto::DeviceIdentity;
-use stash_engine::background::{BackgroundSync, SyncTick};
-use stash_engine::sync;
-use stash_engine::{AttachmentError, EditError, Engine};
-use stash_schema::{
-    Attachment, BlobId, DeviceId, DevicePublicIdentity, GroupId, ItemId, ItemOp, LogEntry, MembershipOp, PairResponse,
-    StashItem,
+use flutter_rust_bridge::frb;
+use stash_session::{
+    BlobId, DeviceId, DeviceIdentity, GroupId, ItemId, Relay, Session, SessionConfig, SessionError, Start,
 };
-use stash_storage::ThumbnailStore;
-use stash_transport::{DirectListener, MailboxClient};
 
 #[derive(Debug, Clone)]
 pub struct ApiError {
@@ -44,6 +38,12 @@ impl std::fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+impl From<SessionError> for ApiError {
+    fn from(e: SessionError) -> Self {
+        err(e)
+    }
+}
+
 fn err(e: impl std::fmt::Display) -> ApiError {
     ApiError { message: e.to_string() }
 }
@@ -55,28 +55,39 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn to_item_id(bytes: Vec<u8>) -> Result<ItemId, ApiError> {
-    bytes.try_into().map_err(|v: Vec<u8>| ApiError {
-        message: format!("item id must be 16 bytes, got {}", v.len()),
-    })
+/// Ids cross to Dart as standard base64, so they compare and key maps as
+/// plain strings, and match what the app already stores.
+fn id_string(id: &[u8]) -> String {
+    BASE64.encode(id)
 }
 
-fn to_blob_id(bytes: Vec<u8>) -> Result<BlobId, ApiError> {
-    bytes.try_into().map_err(|v: Vec<u8>| ApiError {
-        message: format!("blob id must be 32 bytes, got {}", v.len()),
-    })
+fn parse_id<const N: usize>(what: &str, id: &str) -> Result<[u8; N], ApiError> {
+    let bytes = BASE64
+        .decode(id)
+        .map_err(|_| err(format!("{what} id is not base64: {id:?}")))?;
+    bytes
+        .try_into()
+        .map_err(|v: Vec<u8>| err(format!("{what} id must be {N} bytes, got {}", v.len())))
 }
 
-fn to_group_id(bytes: Vec<u8>) -> Result<GroupId, ApiError> {
-    bytes.try_into().map_err(|v: Vec<u8>| ApiError {
-        message: format!("group id must be 16 bytes, got {}", v.len()),
-    })
+fn to_item_id(id: String) -> Result<ItemId, ApiError> {
+    parse_id("item", &id)
 }
 
-fn to_device_id(bytes: Vec<u8>) -> Result<DeviceId, ApiError> {
-    bytes.try_into().map_err(|v: Vec<u8>| ApiError {
-        message: format!("device id must be 32 bytes, got {}", v.len()),
-    })
+fn to_blob_id(id: String) -> Result<BlobId, ApiError> {
+    parse_id("blob", &id)
+}
+
+fn to_group_id(id: String) -> Result<GroupId, ApiError> {
+    parse_id("group", &id)
+}
+
+fn to_device_id(id: String) -> Result<DeviceId, ApiError> {
+    parse_id("device", &id)
+}
+
+fn to_relay(url: Option<String>, passphrase: Option<String>) -> Option<Relay> {
+    url.map(|url| Relay { url, passphrase })
 }
 
 /// A device's private keys. The caller must persist them and pass them back on every launch.
@@ -87,151 +98,78 @@ pub struct IdentitySecretBytes {
 }
 
 fn build_identity(ed25519_seed: Vec<u8>, x25519_secret: Vec<u8>) -> Result<DeviceIdentity, ApiError> {
-    let seed: [u8; 32] = ed25519_seed.try_into().map_err(|_| ApiError {
-        message: "ed25519 seed must be 32 bytes".to_string(),
-    })?;
-    let secret: [u8; 32] = x25519_secret.try_into().map_err(|_| ApiError {
-        message: "x25519 secret must be 32 bytes".to_string(),
-    })?;
+    let seed: [u8; 32] = ed25519_seed
+        .try_into()
+        .map_err(|_| err("ed25519 seed must be 32 bytes"))?;
+    let secret: [u8; 32] = x25519_secret
+        .try_into()
+        .map_err(|_| err("x25519 secret must be 32 bytes"))?;
     Ok(DeviceIdentity::from_secret_bytes(seed, secret))
 }
 
-fn build_storage_key(storage_key: Vec<u8>) -> Result<stash_storage::StorageKey, ApiError> {
-    storage_key.try_into().map_err(|_| ApiError {
-        message: "storage key must be 32 bytes".to_string(),
-    })
-}
-
-fn open_thumbnails(data_dir: &str, storage_key: stash_storage::StorageKey) -> Result<ThumbnailStore, ApiError> {
-    ThumbnailStore::open(Path::new(data_dir).join("thumbnails"), storage_key).map_err(err)
-}
-
-/// Shared with the background tick loop, which has no `StashHandle`.
-fn report_removal(engine: &Engine, reported: &StdMutex<bool>, events: &broadcast::Sender<StashEvent>) {
-    if !engine.is_removed() {
-        return;
-    }
-    let mut reported = reported.lock().unwrap();
-    if !*reported {
-        *reported = true;
-        let _ = events.send(StashEvent::RemovedFromGroup);
-    }
-}
-
-/// The wire protocol version, see `stash_schema::PROTOCOL_VERSION`.
+/// The wire protocol version.
 pub fn protocol_version() -> u32 {
-    stash_schema::PROTOCOL_VERSION
+    stash_session::PROTOCOL_VERSION
 }
 
 /// A fresh id for `StashHandle::item_add`'s `group_id`.
-pub fn new_group_id() -> Vec<u8> {
-    stash_crdt::new_item_id().to_vec()
+pub fn new_group_id() -> String {
+    id_string(&stash_session::new_item_id())
+}
+
+/// Where an item of `kind` added now shows in `items_query` results, to
+/// place it before it's stored.
+#[frb(sync)]
+pub fn new_item_section(kind: ItemKind, group_by: GroupBy) -> ItemSection {
+    let key = stash_session::GroupKey::for_new_item(kind, group_by);
+    ItemSection {
+        key: key.id().to_string(),
+        label: key.label().to_string(),
+    }
+}
+
+/// What an item made of these files counts as, to show it before it's
+/// stored. `Text` for none.
+#[frb(sync)]
+pub fn files_kind(files: Vec<FileMeta>) -> ItemKind {
+    let kinds = files
+        .iter()
+        .map(|file| stash_session::classify_file(&file.mime_type, &file.name));
+    stash_session::shared_kind(kinds).unwrap_or(ItemKind::Text)
 }
 
 /// Owns all state. Dart only sees snapshots and the `StashEvent` stream.
 pub struct StashHandle {
-    engine: Arc<AsyncMutex<Engine>>,
-    mailbox_client: MailboxClient,
-    events: broadcast::Sender<StashEvent>,
-    background: AsyncMutex<Option<BackgroundSync>>,
-    /// Items whose last local add/edit failed to broadcast.
-    pending_sync: StdMutex<HashSet<ItemId>>,
-    /// Items with a `sync_item` run in progress.
-    syncing: StdMutex<HashSet<ItemId>>,
-    /// Encrypted by `attachment_stage`, waiting for `item_add`.
-    staged: StdMutex<HashMap<BlobId, Attachment>>,
-    /// Blobs uploaded this session, so a retry skips them. `resync_all` clears it.
-    uploaded: StdMutex<HashSet<BlobId>>,
-    /// Set once `StashEvent::RemovedFromGroup` was sent.
-    removal_reported: Arc<StdMutex<bool>>,
-    thumbnails: ThumbnailStore,
-}
-
-/// Marks an item as syncing until dropped. `None` if it already is.
-struct SyncClaim<'a> {
-    syncing: &'a StdMutex<HashSet<ItemId>>,
-    item_id: ItemId,
-}
-
-impl<'a> SyncClaim<'a> {
-    fn new(syncing: &'a StdMutex<HashSet<ItemId>>, item_id: ItemId) -> Option<Self> {
-        syncing
-            .lock()
-            .unwrap()
-            .insert(item_id)
-            .then_some(Self { syncing, item_id })
-    }
-}
-
-impl Drop for SyncClaim<'_> {
-    fn drop(&mut self) {
-        self.syncing.lock().unwrap().remove(&self.item_id);
-    }
+    session: Arc<Session>,
 }
 
 impl StashHandle {
-    async fn from_engine(
-        engine: Engine,
-        thumbnails: ThumbnailStore,
+    async fn start(
+        start: Start,
+        ed25519_seed: Vec<u8>,
+        x25519_secret: Vec<u8>,
+        data_dir: String,
+        storage_key: Vec<u8>,
         relay_url: Option<String>,
         relay_passphrase: Option<String>,
-    ) -> Self {
-        let (events, _) = broadcast::channel(256);
-        // An empty passphrase means no auth, not a token derived from "".
-        // The KDF is slow, so run it on the blocking pool.
-        let auth_token = match relay_passphrase.filter(|p| !p.is_empty()) {
-            Some(p) => Some(
-                tokio::task::spawn_blocking(move || stash_crypto::derive_relay_token(p.as_bytes()))
-                    .await
-                    .expect("relay token derivation never panics"),
-            ),
-            None => None,
+    ) -> Result<Self, ApiError> {
+        let config = SessionConfig {
+            identity: build_identity(ed25519_seed, x25519_secret)?,
+            data_dir: PathBuf::from(data_dir),
+            storage_key: storage_key
+                .try_into()
+                .map_err(|_| err("storage key must be 32 bytes"))?,
+            relay: to_relay(relay_url, relay_passphrase),
         };
-        let mailbox_client = match relay_url {
-            Some(url) => MailboxClient::with_auth(url, auth_token),
-            None => MailboxClient::disabled(),
-        };
-        Self {
-            engine: Arc::new(AsyncMutex::new(engine)),
-            mailbox_client,
-            events,
-            background: AsyncMutex::new(None),
-            pending_sync: StdMutex::new(HashSet::new()),
-            thumbnails,
-            syncing: StdMutex::new(HashSet::new()),
-            staged: StdMutex::new(HashMap::new()),
-            uploaded: StdMutex::new(HashSet::new()),
-            removal_reported: Arc::new(StdMutex::new(false)),
-        }
-    }
-
-    fn emit(&self, event: StashEvent) {
-        let _ = self.events.send(event);
-    }
-
-    /// Sends `RemovedFromGroup` the first time the engine reports a removal.
-    fn report_removal(&self, engine: &Engine) {
-        report_removal(engine, &self.removal_reported, &self.events);
-    }
-
-    fn set_synced(&self, item_id: ItemId, synced: bool) {
-        let mut pending = self.pending_sync.lock().unwrap();
-        if synced {
-            pending.remove(&item_id);
-        } else {
-            pending.insert(item_id);
-        }
-    }
-
-    fn is_synced(&self, item_id: &ItemId) -> bool {
-        !self.pending_sync.lock().unwrap().contains(item_id)
+        Ok(Self {
+            session: Arc::new(Session::open(config, start).await?),
+        })
     }
 
     // --- Identity & lifecycle -------------------------------------------
 
     pub fn generate_identity() -> IdentitySecretBytes {
-        let identity = DeviceIdentity::generate();
-        let (ed25519_seed, x25519_secret) = identity.to_secret_bytes();
+        let (ed25519_seed, x25519_secret) = DeviceIdentity::generate().to_secret_bytes();
         IdentitySecretBytes {
             ed25519_seed: ed25519_seed.to_vec(),
             x25519_secret: x25519_secret.to_vec(),
@@ -248,11 +186,16 @@ impl StashHandle {
         relay_url: Option<String>,
         relay_passphrase: Option<String>,
     ) -> Result<Self, ApiError> {
-        let identity = build_identity(ed25519_seed, x25519_secret)?;
-        let storage_key = build_storage_key(storage_key)?;
-        let engine = Engine::new_genesis_with_storage(identity, Path::new(&data_dir), storage_key).map_err(err)?;
-        let thumbnails = open_thumbnails(&data_dir, storage_key)?;
-        Ok(Self::from_engine(engine, thumbnails, relay_url, relay_passphrase).await)
+        Self::start(
+            Start::Genesis,
+            ed25519_seed,
+            x25519_secret,
+            data_dir,
+            storage_key,
+            relay_url,
+            relay_passphrase,
+        )
+        .await
     }
 
     /// Starts a device that hasn't joined a group yet.
@@ -264,11 +207,16 @@ impl StashHandle {
         relay_url: Option<String>,
         relay_passphrase: Option<String>,
     ) -> Result<Self, ApiError> {
-        let identity = build_identity(ed25519_seed, x25519_secret)?;
-        let storage_key = build_storage_key(storage_key)?;
-        let engine = Engine::new_unpaired_with_storage(identity, Path::new(&data_dir), storage_key).map_err(err)?;
-        let thumbnails = open_thumbnails(&data_dir, storage_key)?;
-        Ok(Self::from_engine(engine, thumbnails, relay_url, relay_passphrase).await)
+        Self::start(
+            Start::Unpaired,
+            ed25519_seed,
+            x25519_secret,
+            data_dir,
+            storage_key,
+            relay_url,
+            relay_passphrase,
+        )
+        .await
     }
 
     /// A wrong `storage_key` returns an error. A wrong `relay_passphrase` only shows up later as sync failures.
@@ -280,11 +228,29 @@ impl StashHandle {
         relay_url: Option<String>,
         relay_passphrase: Option<String>,
     ) -> Result<Self, ApiError> {
-        let identity = build_identity(ed25519_seed, x25519_secret)?;
-        let storage_key = build_storage_key(storage_key)?;
-        let engine = Engine::open(identity, Path::new(&data_dir), storage_key).map_err(err)?;
-        let thumbnails = open_thumbnails(&data_dir, storage_key)?;
-        Ok(Self::from_engine(engine, thumbnails, relay_url, relay_passphrase).await)
+        Self::start(
+            Start::Existing,
+            ed25519_seed,
+            x25519_secret,
+            data_dir,
+            storage_key,
+            relay_url,
+            relay_passphrase,
+        )
+        .await
+    }
+
+    /// Must stay `async`: `#[frb(sync)]` runs without a Tokio runtime, so `tokio::spawn` would panic.
+    pub async fn subscribe_events(&self, sink: StreamSink<StashEvent>) {
+        let mut events = self.session.subscribe();
+        let me = self.session.device_id().await;
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if sink.add(StashEvent::from_session(event, me)).is_err() {
+                    break; // Dart side unsubscribed / stream closed.
+                }
+            }
+        });
     }
 }
 

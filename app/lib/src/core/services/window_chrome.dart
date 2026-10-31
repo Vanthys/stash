@@ -1,0 +1,153 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+enum ResizeEdge {
+  top,
+  bottom,
+  left,
+  right,
+  topLeft,
+  topRight,
+  bottomLeft,
+  bottomRight,
+}
+
+enum WindowButton { minimize, maximize, close }
+
+/// Which window buttons sit on which side of the title bar.
+class WindowButtonLayout {
+  final List<WindowButton> start;
+  final List<WindowButton> end;
+
+  const WindowButtonLayout({this.start = const [], this.end = const []});
+
+  static const windows = WindowButtonLayout(
+    end: [WindowButton.minimize, WindowButton.maximize, WindowButton.close],
+  );
+
+  /// Parses GTK's `gtk-decoration-layout`, e.g. "icon:minimize,maximize,close".
+  /// Entries other than the three buttons (icon, menu, appmenu, spacer) are dropped.
+  factory WindowButtonLayout.parseGtk(String layout) {
+    List<WindowButton> side(String names) => [
+      for (final name in names.split(','))
+        ?WindowButton.values.asNameMap()[name.trim()],
+    ];
+    final colon = layout.indexOf(':');
+    if (colon < 0) return WindowButtonLayout(start: side(layout));
+    return WindowButtonLayout(
+      start: side(layout.substring(0, colon)),
+      end: side(layout.substring(colon + 1)),
+    );
+  }
+}
+
+/// The app-drawn title bar on Windows, Linux and macOS. Talks to the runners
+/// over `stash/window` (see `windows/runner/window_chrome.cpp`,
+/// `linux/runner/window_chrome.cc`, `macos/Runner/MainFlutterWindow.swift`).
+class WindowChrome extends ChangeNotifier {
+  static const _channel = MethodChannel('stash/window');
+  static const _enabledKey = 'stash.custom_title_bar';
+
+  /// Platforms whose runner implements the channel.
+  static bool get platformHasChrome =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.linux ||
+          defaultTargetPlatform == TargetPlatform.macOS);
+
+  /// The user setting. Off uses the system title bar.
+  bool enabled = true;
+
+  /// False when the runner doesn't implement the channel.
+  bool supported = false;
+
+  /// Edges the app draws resize handles for; the rest are handled natively.
+  Set<ResizeEdge> resizeEdges = const {};
+
+  /// Empty when the system draws the buttons itself (macOS).
+  WindowButtonLayout buttonLayout = WindowButtonLayout.windows;
+
+  /// Room the system's own buttons take at the start of the title bar.
+  double systemButtonsWidth = 0;
+
+  bool maximized = false;
+  bool fullscreen = false;
+  bool focused = true;
+
+  bool get isActive => supported && enabled && !fullscreen;
+
+  /// Awaited before `runApp`, so the frame is set before the window first shows.
+  Future<void> load() async {
+    if (!platformHasChrome) return;
+    final prefs = await SharedPreferences.getInstance();
+    enabled = prefs.getBool(_enabledKey) ?? true;
+    _channel.setMethodCallHandler(_onNativeCall);
+    try {
+      final info = await _channel.invokeMapMethod<String, Object?>('getInfo');
+      if (info != null) _applyInfo(info);
+      if (supported) {
+        await _channel.invokeMethod<void>('setCustomFrame', enabled);
+      }
+    } on MissingPluginException {
+      supported = false;
+    }
+    notifyListeners();
+  }
+
+  Future<void> setEnabled(bool on) async {
+    if (on == enabled) return;
+    enabled = on;
+    notifyListeners();
+    if (supported) await _channel.invokeMethod<void>('setCustomFrame', on);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_enabledKey, on);
+  }
+
+  Future<void> startDrag() => _channel.invokeMethod<void>('startDrag');
+
+  Future<void> startResize(ResizeEdge edge) =>
+      _channel.invokeMethod<void>('startResize', edge.name);
+
+  Future<void> minimize() => _channel.invokeMethod<void>('minimize');
+
+  Future<void> toggleMaximize() =>
+      _channel.invokeMethod<void>('toggleMaximize');
+
+  Future<void> close() => _channel.invokeMethod<void>('close');
+
+  /// Opens the system window menu at the pointer.
+  Future<void> showWindowMenu() =>
+      _channel.invokeMethod<void>('showWindowMenu');
+
+  Future<void> _onNativeCall(MethodCall call) async {
+    final args = (call.arguments as Map?)?.cast<String, Object?>() ?? const {};
+    switch (call.method) {
+      case 'stateChanged':
+        maximized = args['maximized'] as bool? ?? maximized;
+        fullscreen = args['fullscreen'] as bool? ?? fullscreen;
+        focused = args['focused'] as bool? ?? focused;
+      case 'infoChanged':
+        _applyInfo(args);
+      default:
+        return;
+    }
+    notifyListeners();
+  }
+
+  void _applyInfo(Map<String, Object?> info) {
+    supported = info['supported'] as bool? ?? false;
+    resizeEdges = {
+      for (final name
+          in (info['resizeEdges'] as List?)?.cast<String>() ?? const <String>[])
+        ?ResizeEdge.values.asNameMap()[name],
+    };
+    final layout = info['buttonLayout'] as String?;
+    buttonLayout = layout == null
+        ? WindowButtonLayout.windows
+        : WindowButtonLayout.parseGtk(layout);
+    systemButtonsWidth = (info['systemButtonsWidth'] as num?)?.toDouble() ?? 0;
+    maximized = info['maximized'] as bool? ?? maximized;
+    fullscreen = info['fullscreen'] as bool? ?? fullscreen;
+  }
+}

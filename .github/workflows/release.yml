@@ -1,0 +1,80 @@
+# Keeps a release PR open on dev, built from the commit titles
+# (release-please-config.json). Merging it tags app-v*/relay-v*, creates the
+# GitHub Releases and opens the dev -> main PR. RELEASE_TOKEN is a PAT: events
+# from GITHUB_TOKEN don't run CI on the release PR or relay-image.yml on tags.
+name: Release
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    outputs:
+      releases_created: ${{ steps.rp.outputs.releases_created }}
+      app_tag: ${{ steps.rp.outputs.release_created == 'true' && steps.rp.outputs.tag_name || '' }}
+      relay_tag: ${{ steps.rp.outputs['server--release_created'] == 'true' && steps.rp.outputs['server--tag_name'] || '' }}
+      pr_branch: ${{ steps.rp.outputs.pr && fromJSON(steps.rp.outputs.pr).headBranchName || '' }}
+    steps:
+      - id: rp
+        uses: googleapis/release-please-action@v5.0.0
+        with:
+          token: ${{ secrets.RELEASE_TOKEN }}
+          target-branch: dev
+
+  # release-please bumps the workspace version but not the lockfile.
+  lockfile:
+    needs: release-please
+    if: needs.release-please.outputs.pr_branch != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.pr_branch }}
+          token: ${{ secrets.RELEASE_TOKEN }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: update Cargo.lock
+        run: |
+          cargo update --workspace
+          git diff --quiet -- Cargo.lock && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: update Cargo.lock" -- Cargo.lock
+          git push
+
+  promote:
+    needs: release-please
+    if: needs.release-please.outputs.releases_created == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: open the dev -> main PR
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAGS: ${{ needs.release-please.outputs.app_tag }} ${{ needs.release-please.outputs.relay_tag }}
+        run: |
+          title="Release"
+          body=""
+          for tag in $TAGS; do
+            title="$title $tag,"
+            notes=$(gh release view "$tag" --json body --jq .body)
+            body="$body## $tag"$'\n\n'"$notes"$'\n\n'
+          done
+          title=${title%,}
+          existing=$(gh pr list --base main --head dev --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "$title" --body "$body"
+          else
+            gh pr create --base main --head dev --title "$title" --body "$body"
+          fi

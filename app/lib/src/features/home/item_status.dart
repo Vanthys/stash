@@ -2,14 +2,18 @@
 import 'package:flutter/material.dart';
 
 import '../../core/services/stash_service.dart';
-import '../../rust_api.dart';
 
 class ItemStatusChip extends StatelessWidget {
   final ItemView item;
   final TransferProgressInfo? progress;
   final VoidCallback? onRetry;
 
-  const ItemStatusChip({super.key, required this.item, this.progress, this.onRetry});
+  const ItemStatusChip({
+    super.key,
+    required this.item,
+    this.progress,
+    this.onRetry,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -17,7 +21,9 @@ class ItemStatusChip extends StatelessWidget {
     final progress = this.progress;
 
     if (progress != null) {
-      final verb = progress.direction == TransferDirection.upload ? 'Uploading' : 'Downloading';
+      final verb = progress.direction == TransferDirection.upload
+          ? 'Uploading'
+          : 'Downloading';
       final pct = progress.fraction;
       return Tooltip(
         message: pct != null ? '$verb — ${(pct * 100).round()}%' : verb,
@@ -39,21 +45,32 @@ class ItemStatusChip extends StatelessWidget {
     final chip = Chip(
       visualDensity: VisualDensity.compact,
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      avatar: Icon(synced ? Icons.cloud_done_outlined : Icons.cloud_off_outlined, size: 16),
+      avatar: Icon(
+        synced ? Icons.cloud_done_outlined : Icons.cloud_off_outlined,
+        size: 16,
+      ),
       label: Text(synced ? 'Synced' : 'Local'),
-      backgroundColor: synced ? scheme.secondaryContainer : scheme.surfaceContainerHighest,
+      backgroundColor: synced
+          ? scheme.secondaryContainer
+          : scheme.surfaceContainerHighest,
       padding: EdgeInsets.zero,
     );
 
     if (synced || onRetry == null) {
       return Tooltip(
-        message: synced ? 'Sent to the group (direct or via relay)' : "Not sent yet - only on this device so far",
+        message: synced
+            ? 'Sent to the group (direct or via relay)'
+            : "Not sent yet - only on this device so far",
         child: chip,
       );
     }
     return Tooltip(
       message: "Not sent yet - tap to retry",
-      child: InkWell(borderRadius: BorderRadius.circular(16), onTap: onRetry, child: chip),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onRetry,
+        child: chip,
+      ),
     );
   }
 }

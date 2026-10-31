@@ -8,7 +8,12 @@ class LinkPreviewCard extends StatefulWidget {
   final Widget fallback;
   final bool compact;
 
-  const LinkPreviewCard({super.key, required this.uri, required this.fallback, this.compact = false});
+  const LinkPreviewCard({
+    super.key,
+    required this.uri,
+    required this.fallback,
+    this.compact = false,
+  });
 
   @override
   State<LinkPreviewCard> createState() => _LinkPreviewCardState();
@@ -16,6 +21,13 @@ class LinkPreviewCard extends StatefulWidget {
 
 class _LinkPreviewCardState extends State<LinkPreviewCard> {
   Future<LinkPreview?>? _future;
+
+  @override
+  void didUpdateWidget(LinkPreviewCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // An edited link keeps this State.
+    if (widget.uri != oldWidget.uri) _future = null;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -28,7 +40,9 @@ class _LinkPreviewCardState extends State<LinkPreviewCard> {
       builder: (context, snapshot) {
         final preview = snapshot.data;
         if (preview == null || preview.isEmpty) return widget.fallback;
-        return widget.compact ? _CompactPreview(uri: widget.uri, preview: preview) : _FullPreview(uri: widget.uri, preview: preview);
+        return widget.compact
+            ? _CompactPreview(uri: widget.uri, preview: preview)
+            : _FullPreview(uri: widget.uri, preview: preview);
       },
     );
   }
@@ -48,7 +62,8 @@ class _Favicon extends StatelessWidget {
       url.toString(),
       width: size,
       height: size,
-      errorBuilder: (context, error, stackTrace) => Icon(Icons.public, size: size),
+      errorBuilder: (context, error, stackTrace) =>
+          Icon(Icons.public, size: size),
     );
   }
 }
@@ -113,7 +128,10 @@ class _CompactPreview extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(padding: const EdgeInsets.only(top: 2), child: _Favicon(url: preview.faviconUrl, size: 14)),
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: _Favicon(url: preview.faviconUrl, size: 14),
+              ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
@@ -165,7 +183,12 @@ class _FullPreview extends StatelessWidget {
             _Favicon(url: preview.faviconUrl, size: 16),
             const SizedBox(width: 8),
             Expanded(
-              child: Text(uri.host, maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall),
+              child: Text(
+                uri.host,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             ),
           ],
         ),
@@ -178,7 +201,8 @@ class _FullPreview extends StatelessWidget {
               fit: BoxFit.cover,
               width: double.infinity,
               height: 180,
-              errorBuilder: (context, error, stackTrace) => const SizedBox.shrink(),
+              errorBuilder: (context, error, stackTrace) =>
+                  const SizedBox.shrink(),
             ),
           ),
         ],
@@ -188,7 +212,12 @@ class _FullPreview extends StatelessWidget {
         ],
         if (preview.description != null) ...[
           const SizedBox(height: 4),
-          Text(preview.description!, maxLines: 3, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall),
+          Text(
+            preview.description!,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
         ],
         const SizedBox(height: 12),
       ],

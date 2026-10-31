@@ -20,14 +20,24 @@ class LogsBody extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Expanded(child: Text(count == 0 ? 'No entries' : '$count entries · newest first')),
+                  Expanded(
+                    child: Text(
+                      count == 0
+                          ? 'No entries'
+                          : '$count entries · newest first',
+                    ),
+                  ),
                   TextButton.icon(
                     onPressed: count == 0
                         ? null
                         : () async {
-                            await Clipboard.setData(ClipboardData(text: log.text));
+                            await Clipboard.setData(
+                              ClipboardData(text: log.text),
+                            );
                             if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Logs copied')));
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Logs copied')),
+                              );
                             }
                           },
                     icon: const Icon(Icons.copy, size: 18),
@@ -44,7 +54,14 @@ class LogsBody extends StatelessWidget {
               if (count == 0)
                 const Text('Nothing has been logged yet.')
               else
-                SelectableText(log.text, style: const TextStyle(fontFamily: 'monospace', fontSize: 12, height: 1.4)),
+                SelectableText(
+                  log.text,
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 12,
+                    height: 1.4,
+                  ),
+                ),
             ],
           ),
         );

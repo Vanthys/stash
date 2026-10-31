@@ -2,7 +2,7 @@
 //! log and HLC clock, optionally persisted under a data directory.
 //! The device's private keys are not persisted here; the caller reloads them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use stash_crdt::{
@@ -15,13 +15,14 @@ use stash_crdt::{
 use stash_crypto::{CryptoError, DeviceIdentity};
 use stash_schema::{
     Attachment, BlobId, DeviceId, DevicePublicIdentity, EpochCatchupRequest, EpochCatchupResponse, EpochRotate,
-    GroupId, ItemId, ItemOp, LogEntry, MAX_INLINE_TEXT, MailboxToken, MembershipOp, PairResponse, StashItem,
-    WireEnvelope,
+    GroupId, ItemId, ItemOp, LogEntry, MAX_INLINE_TEXT, MailboxToken, MembershipOp, PairResponse, RelayUse,
+    SealedBytes, StashItem, Transports, WireEnvelope,
 };
 use stash_search::{GroupKey, Query, SearchIndex};
-use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, StorageError, StorageKey};
+use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, StorageError, StorageKey, TransportsStore};
 
 pub mod background;
+pub mod direct;
 pub mod sync;
 
 /// Fixed nonce is safe because every attachment gets a fresh single-use key.
@@ -35,6 +36,10 @@ pub struct Engine {
     membership: MembershipSet,
     /// `None` until paired or created via `new_genesis`.
     epoch: Option<EpochState>,
+    /// The epoch before `epoch`, to recognise members that missed the rotation.
+    previous_epoch: Option<EpochState>,
+    /// The newest each member announced.
+    transports: HashMap<DeviceId, Transports>,
     items: ItemLog,
     /// Never persisted; kept in step by `apply_item_op`.
     search: SearchIndex,
@@ -43,11 +48,21 @@ pub struct Engine {
     blob_store: Option<BlobStore>,
     membership_store: Option<MembershipOpStore>,
     epoch_store: Option<EpochStore>,
+    transports_store: Option<TransportsStore>,
     /// Devices we've received a valid message from since process start.
     heard_from: HashSet<DeviceId>,
     /// Left out of a rotation. A removal also shows in `membership`, but
     /// the rotation can arrive first.
     excluded: bool,
+    /// Items changed by remote ops since the last `take_remote_changes`.
+    remote_changes: Vec<ItemId>,
+    /// Since the last `take_membership_changes`.
+    membership_changes: Vec<MembershipChange>,
+    /// Rotations this device started after a member left on its own, to
+    /// broadcast. See `take_rotations`.
+    rotations: Vec<EpochRotate>,
+    /// Members whose transports changed since the last `take_transports_changes`.
+    transports_changes: Vec<DeviceId>,
 }
 
 #[derive(Debug)]
@@ -59,13 +74,6 @@ pub enum OpenError {
 impl From<StorageError> for OpenError {
     fn from(e: StorageError) -> Self {
         OpenError::Storage(e)
-    }
-}
-
-/// `MembershipOpStore` still returns plain `rusqlite` errors.
-impl From<rusqlite::Error> for OpenError {
-    fn from(e: rusqlite::Error) -> Self {
-        OpenError::Storage(StorageError::Sqlite(e))
     }
 }
 
@@ -190,6 +198,20 @@ impl std::fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
+/// A mailbox envelope and the member it's for.
+pub type SealedFor = (DeviceId, MailboxToken, WireEnvelope);
+
+/// A control envelope and the member it's for.
+pub type ControlFor = (DeviceId, stash_schema::ControlEnvelope);
+
+/// A change to the group that a remote op made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MembershipChange {
+    Joined(DeviceId),
+    Left(DeviceId),
+    Epoch(u64),
+}
+
 #[derive(Debug)]
 pub enum InboundEvent {
     ItemApplied,
@@ -199,6 +221,7 @@ pub enum InboundEvent {
     /// the current epoch.
     CatchupRequestReceived(EpochCatchupResponse),
     CatchupResponseApplied,
+    TransportsApplied,
 }
 
 impl Engine {
@@ -211,6 +234,8 @@ impl Engine {
 
         Self {
             epoch: None,
+            previous_epoch: None,
+            transports: HashMap::new(),
             identity,
             membership,
             items: ItemLog::new(),
@@ -218,10 +243,15 @@ impl Engine {
             clock,
             heard_from: HashSet::new(),
             excluded: false,
+            remote_changes: Vec::new(),
+            membership_changes: Vec::new(),
+            rotations: Vec::new(),
+            transports_changes: Vec::new(),
             item_store: None,
             blob_store: None,
             membership_store: None,
             epoch_store: None,
+            transports_store: None,
         }
     }
 
@@ -246,6 +276,7 @@ impl Engine {
         let item_store = ItemOpStore::open(data_dir.join("items.sqlite3"), storage_key)?;
         let membership_store = MembershipOpStore::open(data_dir.join("membership.sqlite3"))?;
         let epoch_store = EpochStore::open(data_dir.join("epoch.sqlite3"), storage_key)?;
+        let transports_store = TransportsStore::open(data_dir.join("transports.sqlite3"))?;
         let blob_store = BlobStore::open(data_dir.join("blobs"))?;
 
         membership_store.append(&self_signed_join(&self.identity))?;
@@ -256,6 +287,7 @@ impl Engine {
         self.item_store = Some(item_store);
         self.membership_store = Some(membership_store);
         self.epoch_store = Some(epoch_store);
+        self.transports_store = Some(transports_store);
         self.blob_store = Some(blob_store);
         Ok(())
     }
@@ -305,7 +337,7 @@ impl Engine {
         let mut membership = MembershipSet::new();
         for op in membership_store.all_ops()? {
             if let Err(e) = membership.apply(&op) {
-                eprintln!("stash-engine: failed to replay membership op: {e}");
+                log::warn!("failed to replay membership op: {e}");
             }
         }
         // Older stores may lack this device's own join.
@@ -313,6 +345,12 @@ impl Engine {
 
         let epoch_store = EpochStore::open(data_dir.join("epoch.sqlite3"), storage_key)?;
         let epoch = epoch_store.load()?.map(|(epoch, secret)| EpochState { epoch, secret });
+        let previous_epoch = epoch_store
+            .load_previous()?
+            .map(|(epoch, secret)| EpochState { epoch, secret });
+
+        let transports_store = TransportsStore::open(data_dir.join("transports.sqlite3"))?;
+        let transports = transports_store.all()?.into_iter().collect();
 
         let blob_store = BlobStore::open(data_dir.join("blobs"))?;
         let clock = HlcClock::new(&identity.device_id());
@@ -321,15 +359,22 @@ impl Engine {
             identity,
             membership,
             epoch,
+            previous_epoch,
+            transports,
             items,
             search,
             clock,
             heard_from: HashSet::new(),
             excluded: false,
+            remote_changes: Vec::new(),
+            membership_changes: Vec::new(),
+            rotations: Vec::new(),
+            transports_changes: Vec::new(),
             item_store: Some(item_store),
             blob_store: Some(blob_store),
             membership_store: Some(membership_store),
             epoch_store: Some(epoch_store),
+            transports_store: Some(transports_store),
         })
     }
 
@@ -371,7 +416,7 @@ impl Engine {
         };
         // Best-effort: in-memory state is already correct.
         if let Err(e) = store.append(op) {
-            eprintln!("stash-engine: failed to persist item op: {e}");
+            log::error!("failed to persist item op: {e}");
         }
     }
 
@@ -380,17 +425,28 @@ impl Engine {
             return;
         };
         if let Err(e) = store.append(op) {
-            eprintln!("stash-engine: failed to persist membership op: {e}");
+            log::error!("failed to persist membership op: {e}");
         }
     }
 
-    /// Call after every `self.epoch = Some(...)` assignment.
-    fn persist_epoch(&self) {
-        let (Some(store), Some(epoch)) = (&self.epoch_store, &self.epoch) else {
+    /// Moves to `state`, keeping the epoch it replaces as the previous one.
+    fn set_epoch(&mut self, state: EpochState) {
+        if let Some(replaced) = self.epoch.take().filter(|e| e.epoch != state.epoch) {
+            self.previous_epoch = Some(replaced);
+        }
+        self.epoch = Some(state);
+        let Some(store) = &self.epoch_store else {
             return;
         };
-        if let Err(e) = store.save(epoch.epoch, &epoch.secret) {
-            eprintln!("stash-engine: failed to persist epoch state: {e}");
+        let current = self.epoch.as_ref().map(|e| store.save(e.epoch, &e.secret));
+        let previous = self
+            .previous_epoch
+            .as_ref()
+            .map(|e| store.save_previous(e.epoch, &e.secret));
+        for result in [current, previous].into_iter().flatten() {
+            if let Err(e) = result {
+                log::error!("failed to persist epoch state: {e}");
+            }
         }
     }
 
@@ -408,6 +464,11 @@ impl Engine {
 
     pub fn own_join_op(&self) -> MembershipOp {
         self_signed_join(&self.identity)
+    }
+
+    /// The epoch before the current one, if this device rotated or caught up.
+    pub fn previous_epoch(&self) -> Option<&EpochState> {
+        self.previous_epoch.as_ref()
     }
 
     pub fn current_epoch(&self) -> Option<&EpochState> {
@@ -433,6 +494,49 @@ impl Engine {
         )?)
     }
 
+    /// Encrypts `plaintext` for `recipient` alone, e.g. the relay settings for
+    /// a device joining nearby.
+    pub fn seal_for_device(
+        &self,
+        recipient: &DevicePublicIdentity,
+        plaintext: &[u8],
+    ) -> Result<SealedBytes, EngineError> {
+        let (nonce, ciphertext) = self
+            .identity
+            .wrap_bytes(&recipient.x25519_public, plaintext)
+            .map_err(PairingError::Crypto)?;
+        Ok(SealedBytes { nonce, ciphertext })
+    }
+
+    /// Opens what `sender` sealed with `seal_for_device`. Success also shows
+    /// it came from `sender`.
+    pub fn open_from_device(
+        &self,
+        sender: &DevicePublicIdentity,
+        sealed: &SealedBytes,
+    ) -> Result<Vec<u8>, EngineError> {
+        Ok(self
+            .identity
+            .unwrap_bytes(&sender.x25519_public, &sealed.nonce, &sealed.ciphertext)
+            .map_err(PairingError::Crypto)?)
+    }
+
+    /// Signs for the frames of a LAN connection, see `direct::serve`.
+    pub fn sign_direct_ack(&self, frames: &[Vec<u8>]) -> [u8; 64] {
+        self.identity.sign(&stash_schema::direct_ack_signing_bytes(frames))
+    }
+
+    /// An active member's signing key, to check what it signs.
+    pub fn member_key(&self, device_id: &DeviceId) -> Option<[u8; 32]> {
+        self.membership.get(device_id).map(|d| d.ed25519_public)
+    }
+
+    /// Whether `apply_pair_response` would accept `response`, without applying it.
+    pub fn check_pair_response(&self, response: &PairResponse) -> Result<(), EngineError> {
+        crdt_apply_pair_response(&self.identity, response)?;
+        Ok(())
+    }
+
     /// New device's half: adopts the responder's members and its epoch.
     pub fn apply_pair_response(&mut self, response: &PairResponse) -> Result<(), EngineError> {
         let (sender_join, epoch_state) = crdt_apply_pair_response(&self.identity, response)?;
@@ -440,20 +544,34 @@ impl Engine {
         for op in &response.members {
             // Includes our own join. One bad op shouldn't cost the others.
             if let Err(e) = self.apply_membership_op(op) {
-                eprintln!("stash-engine: skipped a membership op from the pair response: {e}");
+                log::warn!("skipped a membership op from the pair response: {e}");
             }
         }
-        self.epoch = Some(epoch_state);
-        self.persist_epoch();
+        self.set_epoch(epoch_state);
         Ok(())
     }
 
     // --- Membership -----------------------------------------------------
 
+    /// An op this device already has changes nothing and isn't stored again.
     pub fn apply_membership_op(&mut self, op: &MembershipOp) -> Result<(), RotationError> {
+        let known = match op {
+            MembershipOp::Join { device, .. } => self.is_active_member(&device.device_id),
+            // Its remover may have been removed since, which would fail the check.
+            MembershipOp::Leave { device_id, .. } if self.membership.is_removed(device_id) => return Ok(()),
+            MembershipOp::Leave { .. } => false,
+        };
         self.membership.apply(op)?;
-        self.persist_membership_op(op);
+        if !known {
+            self.persist_membership_op(op);
+        }
         Ok(())
+    }
+
+    /// Every op that built this device's view of the group, in an order that
+    /// applies, to catch up a member that may have missed some.
+    pub fn membership_history(&self) -> Vec<MembershipOp> {
+        self.membership.history()
     }
 
     /// Since process start. Used to notice a freshly paired device announcing itself.
@@ -475,30 +593,67 @@ impl Engine {
     }
 
     /// Returns the `Leave` and `EpochRotate` to broadcast (technical.md §9.2).
-    pub fn remove_device(
-        &mut self,
-        target: DeviceId,
-        next_epoch: u64,
-    ) -> Result<(MembershipOp, EpochRotate), RotationError> {
+    pub fn remove_device(&mut self, target: DeviceId) -> Result<(MembershipOp, EpochRotate), RotationError> {
+        let next_epoch = self.epoch.as_ref().map_or(1, |e| e.epoch + 1);
         let leave = signed_leave(&self.identity, target);
         self.membership.apply(&leave)?;
         self.persist_membership_op(&leave);
         let (rotate, new_epoch) = initiate_rotation(&self.identity, &self.membership, target, next_epoch)?;
-        self.epoch = Some(new_epoch);
-        self.persist_epoch();
+        self.set_epoch(new_epoch);
         Ok((leave, rotate))
     }
 
+    /// This device's own `Leave`, to send before wiping. Not applied here:
+    /// the device is about to be reset, and a leave that couldn't be sent
+    /// must leave it a member.
+    pub fn leave_op(&self) -> MembershipOp {
+        signed_leave(&self.identity, self.identity.device_id())
+    }
+
+    /// A device that left on its own can't rotate the epoch it leaves: the
+    /// others would drop the rotation along with its sender. The remaining
+    /// member with the lowest id does it instead, so only one rotates.
+    fn rotate_after_leave(&mut self, left: DeviceId) -> Result<(), RotationError> {
+        let me = self.identity.device_id();
+        let lowest = self.membership.active_members().map(|d| d.device_id).min();
+        let Some(current) = self.epoch.as_ref().map(|e| e.epoch) else {
+            return Ok(());
+        };
+        if lowest != Some(me) {
+            return Ok(());
+        }
+        let (rotate, new_epoch) = initiate_rotation(&self.identity, &self.membership, left, current + 1)?;
+        self.membership_changes.push(MembershipChange::Epoch(new_epoch.epoch));
+        self.set_epoch(new_epoch);
+        self.rotations.push(rotate);
+        Ok(())
+    }
+
+    /// Rotations from `rotate_after_leave` since the last call. Broadcast
+    /// them like `remove_device`'s.
+    pub fn take_rotations(&mut self) -> Vec<EpochRotate> {
+        std::mem::take(&mut self.rotations)
+    }
+
+    /// Rotations arrive twice (mailbox and control channel) and in any order,
+    /// so one that isn't newer than the current epoch is ignored (technical.md §9.3).
     pub fn apply_epoch_rotation(&mut self, rotate: &EpochRotate) -> Result<RotationOutcome, RotationError> {
+        if !self.is_newer_epoch(rotate.epoch) {
+            return Ok(RotationOutcome::Stale);
+        }
         let outcome = apply_rotation(&self.identity, &self.membership, rotate)?;
         match &outcome {
             RotationOutcome::Included(state) => {
-                self.epoch = Some(state.clone());
-                self.persist_epoch();
+                self.set_epoch(state.clone());
             }
             RotationOutcome::Excluded => self.excluded = true,
+            RotationOutcome::Stale => {}
         }
         Ok(outcome)
+    }
+
+    fn is_newer_epoch(&self, epoch: u64) -> bool {
+        self.epoch.as_ref().is_none_or(|current| epoch > current.epoch)
     }
 
     /// technical.md §9.4. `known_epoch` is 0 when this device has none.
@@ -507,6 +662,15 @@ impl Engine {
             requester: self.identity.device_id(),
             known_epoch: self.epoch.as_ref().map(|e| e.epoch).unwrap_or(0),
         }
+    }
+
+    /// The current epoch wrapped for `device_id`, unasked, for a member that
+    /// may have missed a rotation. It ignores one that isn't newer.
+    pub fn catchup_response_for(&self, device_id: DeviceId) -> Result<EpochCatchupResponse, RotationError> {
+        self.handle_catchup_request(&EpochCatchupRequest {
+            requester: device_id,
+            known_epoch: 0,
+        })
     }
 
     pub fn handle_catchup_request(&self, request: &EpochCatchupRequest) -> Result<EpochCatchupResponse, RotationError> {
@@ -519,9 +683,12 @@ impl Engine {
         responder_x25519_public: &[u8; 32],
         response: &EpochCatchupResponse,
     ) -> Result<(), RotationError> {
+        // Several peers may answer, and a late answer can trail a rotation.
+        if !self.is_newer_epoch(response.epoch) {
+            return Ok(());
+        }
         let state = crdt_apply_catchup_response(&self.identity, responder_x25519_public, response)?;
-        self.epoch = Some(state);
-        self.persist_epoch();
+        self.set_epoch(state);
         Ok(())
     }
 
@@ -594,13 +761,13 @@ impl Engine {
         if let Some(store) = &self.item_store {
             let ids: HashSet<ItemId> = expired.iter().map(|item| item.item_id).collect();
             if let Err(e) = store.forget_items(&ids) {
-                eprintln!("stash-engine: failed to forget expired items: {e}");
+                log::warn!("failed to forget expired items: {e}");
             }
         }
         if let Some(blobs) = &self.blob_store {
             for attachment in expired.iter().flat_map(|item| &item.attachments) {
                 if let Err(e) = blobs.delete(&attachment.blob_id) {
-                    eprintln!("stash-engine: failed to delete expired blob: {e}");
+                    log::warn!("failed to delete expired blob: {e}");
                 }
             }
         }
@@ -721,6 +888,10 @@ impl Engine {
         self.items.group_name_ops()
     }
 
+    pub fn remove_ops(&self) -> impl Iterator<Item = ItemOp> + '_ {
+        self.items.remove_ops()
+    }
+
     /// Encrypts `plaintext` under a fresh key into the blob store, for `add_item`.
     pub fn store_attachment(
         &self,
@@ -794,7 +965,93 @@ impl Engine {
         if matches!(&op, ItemOp::Add(item) if item.is_expired(now_ms)) {
             return;
         }
+        match &op {
+            ItemOp::Add(StashItem { item_id, .. }) | ItemOp::Remove { item_id, .. } => {
+                self.remote_changes.push(*item_id)
+            }
+            // Every member shows the group's name.
+            ItemOp::NameGroup { group_id, .. } => self.remote_changes.extend(
+                self.items
+                    .active_items()
+                    .filter(|item| item.group_id == Some(*group_id))
+                    .map(|item| item.item_id),
+            ),
+        }
         self.apply_item_op(&op);
+    }
+
+    /// Items that remote ops added, changed or removed since the last call,
+    /// each once. Callers tell the UI about them.
+    pub fn take_remote_changes(&mut self) -> Vec<ItemId> {
+        let mut seen = HashSet::new();
+        let mut changes = std::mem::take(&mut self.remote_changes);
+        changes.retain(|id| seen.insert(*id));
+        changes
+    }
+
+    /// What `device_id` last announced. `None` if it never did, say on an older version.
+    pub fn member_transports(&self, device_id: &DeviceId) -> Option<Transports> {
+        self.transports.get(device_id).copied()
+    }
+
+    pub fn take_transports_changes(&mut self) -> Vec<DeviceId> {
+        std::mem::take(&mut self.transports_changes)
+    }
+
+    /// This device's transports to announce. A change is stamped after any
+    /// announced before, even if the clock went back since: members keep the
+    /// newest. Unchanged, it keeps its stamp.
+    pub fn stamp_own_transports(&mut self, lan: bool, relay: RelayUse, now_ms: u64) -> Transports {
+        let own = self.device_id();
+        let last = self.transports.get(&own).copied();
+        if let Some(last) = last.filter(|last| (last.lan, last.relay) == (lan, relay)) {
+            return last;
+        }
+        let last = last.map_or(0, |t| t.updated_ms);
+        let transports = Transports {
+            lan,
+            relay,
+            updated_ms: now_ms.max(last + 1),
+        };
+        self.transports.insert(own, transports);
+        if let Some(store) = &self.transports_store
+            && let Err(e) = store.save(&own, &transports)
+        {
+            log::error!("failed to persist this device's transports: {e}");
+        }
+        transports
+    }
+
+    fn apply_transports(&mut self, sender_id: DeviceId, transports: Transports) {
+        // Late, from a device removed since: nothing to answer or hold for it.
+        if !self.is_active_member(&sender_id) {
+            return;
+        }
+        let newer = self
+            .transports
+            .get(&sender_id)
+            .is_none_or(|known| transports.updated_ms > known.updated_ms);
+        if !newer {
+            return;
+        }
+        let changed = self
+            .transports
+            .insert(sender_id, transports)
+            .is_none_or(|known| (known.lan, known.relay) != (transports.lan, transports.relay));
+        if changed {
+            self.transports_changes.push(sender_id);
+        }
+        if let Some(store) = &self.transports_store
+            && let Err(e) = store.save(&sender_id, &transports)
+        {
+            log::error!("failed to persist a member's transports: {e}");
+        }
+    }
+
+    /// Members that remote ops added or removed, and epochs they moved to,
+    /// since the last call, in order. Callers tell the UI about them.
+    pub fn take_membership_changes(&mut self) -> Vec<MembershipChange> {
+        std::mem::take(&mut self.membership_changes)
     }
 
     pub fn active_items(&self) -> impl Iterator<Item = &StashItem> {
@@ -839,12 +1096,16 @@ impl Engine {
     }
 
     /// Mailboxes are per-device, so a broadcast is one envelope per member.
-    pub fn seal_for_all_members(&self, entry: &LogEntry) -> Result<Vec<(MailboxToken, WireEnvelope)>, EngineError> {
+    /// Each comes with its recipient, so it can go over the LAN instead.
+    pub fn seal_for_all_members(&self, entry: &LogEntry) -> Result<Vec<SealedFor>, EngineError> {
         let me = self.identity.device_id();
         self.membership
             .active_members()
             .filter(|member| member.device_id != me)
-            .map(|member| self.seal_for(member.device_id, entry))
+            .map(|member| {
+                let (token, envelope) = self.seal_for(member.device_id, entry)?;
+                Ok((member.device_id, token, envelope))
+            })
             .collect()
     }
 
@@ -877,15 +1138,12 @@ impl Engine {
     }
 
     /// Used to double-deliver `EpochRotate` as a durable breadcrumb.
-    pub fn seal_for_control_all_members(
-        &self,
-        entry: &LogEntry,
-    ) -> Result<Vec<stash_schema::ControlEnvelope>, EngineError> {
+    pub fn seal_for_control_all_members(&self, entry: &LogEntry) -> Result<Vec<ControlFor>, EngineError> {
         let me = self.identity.device_id();
         self.membership
             .active_members()
             .filter(|member| member.device_id != me)
-            .map(|member| self.seal_for_control(member.device_id, entry))
+            .map(|member| Ok((member.device_id, self.seal_for_control(member.device_id, entry)?)))
             .collect()
     }
 
@@ -913,11 +1171,37 @@ impl Engine {
                 Ok(InboundEvent::ItemApplied)
             }
             LogEntry::Membership(op) => {
+                let (device_id, left_on_its_own) = match &op {
+                    MembershipOp::Join { device, .. } => (device.device_id, false),
+                    MembershipOp::Leave {
+                        device_id, removed_by, ..
+                    } => (*device_id, device_id == removed_by),
+                };
+                // Replayed by a catch-up, say. The removal stands.
+                if matches!(op, MembershipOp::Join { .. }) && self.membership.is_removed(&device_id) {
+                    return Ok(InboundEvent::MembershipApplied);
+                }
+                // Ops arrive more than once, so only a change in standing counts.
+                let was_active = self.is_active_member(&device_id);
                 self.apply_membership_op(&op)?;
+                match (was_active, self.is_active_member(&device_id)) {
+                    (false, true) => self.membership_changes.push(MembershipChange::Joined(device_id)),
+                    // This device's own removal shows as `is_removed`.
+                    (true, false) if device_id != self.device_id() => {
+                        self.membership_changes.push(MembershipChange::Left(device_id));
+                        if left_on_its_own {
+                            self.rotate_after_leave(device_id)?;
+                        }
+                    }
+                    _ => {}
+                }
                 Ok(InboundEvent::MembershipApplied)
             }
             LogEntry::EpochRotate(rotate) => {
                 let outcome = self.apply_epoch_rotation(&rotate)?;
+                if let RotationOutcome::Included(state) = &outcome {
+                    self.membership_changes.push(MembershipChange::Epoch(state.epoch));
+                }
                 Ok(InboundEvent::EpochRotationApplied(outcome))
             }
             LogEntry::EpochCatchupRequest(request) => {
@@ -930,8 +1214,19 @@ impl Engine {
                     .get(&sender_id)
                     .map(|d| d.x25519_public)
                     .ok_or(RotationError::NotActiveMember)?;
+                let before = self.current_epoch().map(|e| e.epoch);
                 self.apply_catchup_response(&sender_x25519, &response)?;
+                let after = self.current_epoch().map(|e| e.epoch);
+                if after != before
+                    && let Some(epoch) = after
+                {
+                    self.membership_changes.push(MembershipChange::Epoch(epoch));
+                }
                 Ok(InboundEvent::CatchupResponseApplied)
+            }
+            LogEntry::Transports(transports) => {
+                self.apply_transports(sender_id, transports);
+                Ok(InboundEvent::TransportsApplied)
             }
         }
     }

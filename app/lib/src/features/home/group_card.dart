@@ -5,7 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
-import '../../rust_api.dart';
+import '../../core/widgets/text_prompt_dialog.dart';
 import 'attachment_thumbnail.dart';
 import 'grid_layout.dart';
 import 'item_drag.dart';
@@ -37,8 +37,17 @@ class GroupCard extends StatelessWidget {
     // The two offset cards behind make it read as a stack.
     return Stack(
       children: [
-        Positioned.fill(left: 8, right: 8, child: Card(color: scheme.surfaceContainerHighest)),
-        Positioned.fill(top: 4, left: 4, right: 4, child: Card(color: scheme.surfaceContainerHigh)),
+        Positioned.fill(
+          left: 8,
+          right: 8,
+          child: Card(color: scheme.surfaceContainerHighest),
+        ),
+        Positioned.fill(
+          top: 4,
+          left: 4,
+          right: 4,
+          child: Card(color: scheme.surfaceContainerHigh),
+        ),
         Positioned.fill(
           top: 8,
           child: Card(
@@ -52,16 +61,37 @@ class GroupCard extends StatelessWidget {
                   children: [
                     Expanded(
                       child: cover.attachments.isNotEmpty
-                          ? AttachmentThumbnail(itemId: cover.id, attachment: cover.attachments.first)
-                          : Align(alignment: Alignment.topLeft, child: Icon(kindIcon(cover.kind), size: 28)),
+                          ? AttachmentThumbnail(
+                              // The cover changes when the first member does.
+                              key: ValueKey(cover.attachments.first.blobId),
+                              itemId: cover.id,
+                              attachment: cover.attachments.first,
+                            )
+                          : Align(
+                              alignment: Alignment.topLeft,
+                              child: Icon(kindIcon(cover.kind), size: 28),
+                            ),
                     ),
                     const SizedBox(height: 6),
-                    Text(groupTitle(members), maxLines: 2, overflow: TextOverflow.ellipsis),
+                    Text(
+                      groupTitle(members),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     Row(
                       children: [
-                        Icon(Icons.layers_outlined, size: 14, color: scheme.onSurfaceVariant),
+                        Icon(
+                          Icons.layers_outlined,
+                          size: 14,
+                          color: scheme.onSurfaceVariant,
+                        ),
                         const SizedBox(width: 4),
-                        Expanded(child: Text('${members.length} items', style: Theme.of(context).textTheme.bodySmall)),
+                        Expanded(
+                          child: Text(
+                            '${members.length} items',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
                         _GroupMenu(members: members),
                       ],
                     ),
@@ -114,8 +144,12 @@ class ExpandedGroupPanel extends StatefulWidget {
   State<ExpandedGroupPanel> createState() => _ExpandedGroupPanelState();
 }
 
-class _ExpandedGroupPanelState extends State<ExpandedGroupPanel> with SingleTickerProviderStateMixin {
-  late final _controller = AnimationController(vsync: this, duration: Motion.medium)..forward();
+class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
+    with SingleTickerProviderStateMixin {
+  late final _controller = AnimationController(
+    vsync: this,
+    duration: Motion.medium,
+  )..forward();
   late final _size = CurvedAnimation(parent: _controller, curve: Motion.curve);
 
   @override
@@ -141,7 +175,10 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel> with SingleTick
   Widget _fadeIn(int order, Widget child) {
     final start = (0.25 + order * 0.06).clamp(0.0, 0.6);
     return FadeTransition(
-      opacity: CurvedAnimation(parent: _controller, curve: Interval(start, start + 0.4)),
+      opacity: CurvedAnimation(
+        parent: _controller,
+        curve: Interval(start, start + 0.4),
+      ),
       child: child,
     );
   }
@@ -155,7 +192,9 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel> with SingleTick
     // Exactly as tall as its rows of the outer grid, so expanding never makes
     // a row taller: the header's height comes out of the cards instead.
     final height = metrics.rowsHeight(rows.length);
-    final inner = metrics.withCellHeight(metrics.cellHeight - ExpandedGroupPanel.headerHeight / rows.length);
+    final inner = metrics.withCellHeight(
+      metrics.cellHeight - ExpandedGroupPanel.headerHeight / rows.length,
+    );
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -165,7 +204,10 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel> with SingleTick
           GridRowView(
             cells: row,
             metrics: inner,
-            cellBuilder: (item, _) => _fadeIn(widget.members.indexOf(item) + 1, widget.itemBuilder(item)),
+            cellBuilder: (item, _) => _fadeIn(
+              widget.members.indexOf(item) + 1,
+              widget.itemBuilder(item),
+            ),
           ),
         ],
       ],
@@ -202,8 +244,14 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel> with SingleTick
                   borderRadius: BorderRadius.circular(16),
                   border: switch (widget.drop) {
                     PanelDrop.none => Border.all(color: scheme.outlineVariant),
-                    PanelDrop.add => Border.all(color: scheme.primary, width: 2),
-                    PanelDrop.stay => Border.all(color: scheme.primary.withValues(alpha: 0.5), width: 1.5),
+                    PanelDrop.add => Border.all(
+                      color: scheme.primary,
+                      width: 2,
+                    ),
+                    PanelDrop.stay => Border.all(
+                      color: scheme.primary.withValues(alpha: 0.5),
+                      width: 1.5,
+                    ),
                   },
                 ),
               ),
@@ -247,7 +295,8 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel> with SingleTick
                         'Drop outside to remove from group',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: onColor),
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: onColor),
                       )
                     : Row(
                         children: [
@@ -256,25 +305,35 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel> with SingleTick
                               groupTitle(members),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleSmall?.copyWith(color: onColor),
+                              style: Theme.of(context).textTheme.titleSmall
+                                  ?.copyWith(color: onColor),
                             ),
                           ),
                           const SizedBox(width: 8),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 1,
+                            ),
                             decoration: BoxDecoration(
                               color: scheme.secondaryContainer,
                               borderRadius: BorderRadius.circular(10),
                             ),
                             child: Text(
                               '${members.length}',
-                              style: Theme.of(context).textTheme.labelSmall?.copyWith(color: onColor),
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(color: onColor),
                             ),
                           ),
                         ],
                       ),
               ),
-              _GroupMenu(members: members, iconSize: 20, color: onColor, style: _buttonStyle),
+              _GroupMenu(
+                members: members,
+                iconSize: 20,
+                color: onColor,
+                style: _buttonStyle,
+              ),
               IconButton(
                 icon: Icon(Icons.unfold_less, size: 20, color: onColor),
                 style: _buttonStyle,
@@ -297,28 +356,23 @@ class _GroupMenu extends StatelessWidget {
   final Color? color;
   final ButtonStyle? style;
 
-  const _GroupMenu({required this.members, this.iconSize = 18, this.color, this.style});
+  const _GroupMenu({
+    required this.members,
+    this.iconSize = 18,
+    this.color,
+    this.style,
+  });
 
   Future<void> _rename(BuildContext context) async {
     final service = context.read<ItemsModel>();
-    final controller = TextEditingController(text: members.first.groupName ?? '');
-    final name = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Rename group'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(hintText: groupTitle(members), helperText: 'Leave empty to use the first item'),
-          onSubmitted: (value) => Navigator.pop(context, value),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(context, controller.text), child: const Text('Rename')),
-        ],
-      ),
+    final name = await showTextPrompt(
+      context,
+      title: 'Rename group',
+      confirmLabel: 'Rename',
+      initial: members.first.groupName ?? '',
+      hint: groupTitle(members),
+      helper: 'Leave empty to use the first item',
     );
-    controller.dispose();
     if (name != null) await service.renameGroup(members.first.groupId!, name);
   }
 
@@ -330,10 +384,18 @@ class _GroupMenu extends StatelessWidget {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Remove group?'),
-        content: Text('All $count items in this group are removed on every device.'),
+        content: Text(
+          'All $count items in this group are removed on every device.',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Remove all')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove all'),
+          ),
         ],
       ),
     );
@@ -349,7 +411,8 @@ class _GroupMenu extends StatelessWidget {
       style: style,
       tooltip: 'More',
       onSelected: (action) => action(),
-      itemBuilder: (context) => [
+      // `_`, not `context`: the actions run after the menu's route is gone.
+      itemBuilder: (_) => [
         PopupMenuItem(
           value: () => _rename(context),
           child: const ListTile(

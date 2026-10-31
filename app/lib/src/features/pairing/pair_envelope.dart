@@ -25,9 +25,20 @@ class PairEnvelope {
   /// False for legacy bare base64, where a missing `relayUrl` means unknown, not none.
   bool get carriesRelayInfo => kind != null;
 
+  /// Legacy codes encode back to bare base64, as they were parsed.
   String encode() {
-    final params = <String, String>{'d': base64UrlEncode(bytes), 'relay': ?relayUrl, 'pass': ?relayPassphrase, 'n': ?deviceName};
-    return Uri(scheme: _scheme, host: kind!.name, queryParameters: params).toString();
+    if (kind == null) return base64Encode(bytes);
+    final params = <String, String>{
+      'd': base64UrlEncode(bytes),
+      'relay': ?relayUrl,
+      'pass': ?relayPassphrase,
+      'n': ?deviceName,
+    };
+    return Uri(
+      scheme: _scheme,
+      host: kind!.name,
+      queryParameters: params,
+    ).toString();
   }
 
   static PairEnvelope? tryParse(String text) {
@@ -36,7 +47,9 @@ class PairEnvelope {
       final uri = Uri.tryParse(trimmed);
       final data = uri?.queryParameters['d'];
       if (uri == null || data == null) return null;
-      final kind = PairEnvelopeKind.values.where((k) => k.name == uri.host).firstOrNull;
+      final kind = PairEnvelopeKind.values
+          .where((k) => k.name == uri.host)
+          .firstOrNull;
       if (kind == null) return null;
       try {
         return PairEnvelope(

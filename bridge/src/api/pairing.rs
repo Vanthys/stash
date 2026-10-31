@@ -1,94 +1,94 @@
 use super::*;
-use stash_schema::version::{self, Received};
-
-/// Pairing bytes cross devices as a QR code or pasted text, so they carry the
-/// protocol version like every other message and say so when it doesn't match.
-fn unwrap_pairing<T>(received: Received<T>) -> Result<T, ApiError> {
-    match received {
-        Received::Message(message) => Ok(message),
-        Received::Incompatible(e) => Err(err(e)),
-        Received::Malformed => Err(err("not a stash pairing code")),
-    }
-}
 
 impl StashHandle {
     pub async fn pairing_request_bytes(&self) -> Result<Vec<u8>, ApiError> {
-        let engine = self.engine.lock().await;
-        Ok(version::encode(&engine.pair_request()))
+        Ok(self.session.pairing_request().await)
     }
 
-    /// Existing-device side of pairing. Admits the new device, broadcasts the join,
-    /// and pushes the response to the new device via the relay.
+    /// Existing-device side of pairing. Admits the new device, broadcasts the
+    /// join, pushes the response to it via the relay, and re-sends every item
+    /// in the background so it gets the older ones too.
     pub async fn pairing_accept(&self, request_bytes: Vec<u8>) -> Result<PairAcceptResult, ApiError> {
-        let request: MembershipOp = unwrap_pairing(version::decode(&request_bytes))?;
-        let new_device_id = match &request {
-            MembershipOp::Join { device, .. } => device.device_id.to_vec(),
-            _ => Vec::new(),
-        };
-        let mut engine = self.engine.lock().await;
-        let response = engine.accept_pair_request(&request).map_err(err)?;
-
-        if let Err(e) = sync::broadcast(&engine, &self.mailbox_client, &LogEntry::Membership(request.clone())).await {
-            eprintln!("stash-bridge: failed to broadcast new member join: {e}");
-        }
-        drop(engine);
-        let mut relay_error = None;
-        if let MembershipOp::Join { device, .. } = &request {
-            if let Err(e) = sync::deliver_pair_response(&self.mailbox_client, &device.device_id, &response).await {
-                eprintln!("stash-bridge: failed to deliver pair response via relay (manual QR/paste still works): {e}");
-                relay_error = Some(e.to_string());
-            }
-            self.emit(StashEvent::MemberJoined(DeviceView {
-                device_id: device.device_id.to_vec(),
-                is_self: false,
-            }));
-        }
+        let accepted = self.session.accept_pairing_and_resync(&request_bytes).await?;
         Ok(PairAcceptResult {
-            device_id: new_device_id,
-            response_bytes: version::encode(&response),
-            relay_delivered: relay_error.is_none(),
-            relay_error,
+            device_id: accepted.device_id.map(|id| id_string(&id)).unwrap_or_default(),
+            response_bytes: accepted.response_bytes,
+            relay_delivered: accepted.relay_error.is_none(),
+            relay_error: accepted.relay_error,
         })
     }
 
-    /// New-device side of pairing.
-    pub async fn pairing_apply_response(&self, response_bytes: Vec<u8>) -> Result<(), ApiError> {
-        let response: PairResponse = unwrap_pairing(version::decode(&response_bytes))?;
-        let mut engine = self.engine.lock().await;
-        engine.apply_pair_response(&response).map_err(err)
-    }
-
-    /// Tells the group the join completed. Call only after the relay settings are final,
-    /// since the pair response may switch relays.
-    pub async fn pairing_announce(&self) -> Result<(), ApiError> {
-        let engine = self.engine.lock().await;
-        sync::broadcast(
-            &engine,
-            &self.mailbox_client,
-            &LogEntry::Membership(engine.own_join_op()),
-        )
-        .await
-        .map_err(err)
+    /// New-device side of pairing: joins the group, moves to the group's relay
+    /// if `relay_url` is set, and tells the group.
+    pub async fn pairing_join(
+        &self,
+        response_bytes: Vec<u8>,
+        relay_url: Option<String>,
+        relay_passphrase: Option<String>,
+    ) -> Result<(), ApiError> {
+        let relay = to_relay(relay_url, relay_passphrase);
+        Ok(self.session.join(&response_bytes, relay).await?)
     }
 
     /// Whether `device_id` has sent anything valid since the process started.
-    pub async fn member_heard_from(&self, device_id: Vec<u8>) -> bool {
-        let Ok(id) = <DeviceId>::try_from(device_id.as_slice()) else {
-            return false;
-        };
-        self.engine.lock().await.heard_from(&id)
+    pub async fn member_heard_from(&self, device_id: String) -> bool {
+        match to_device_id(device_id) {
+            Ok(id) => self.session.heard_from(&id).await,
+            Err(_) => false,
+        }
     }
 
     /// Checks the relay for a pair response. `Ok(None)` means nothing yet; keep polling.
     pub async fn pairing_poll_response(&self) -> Result<Option<Vec<u8>>, ApiError> {
-        let own_id = self.engine.lock().await.device_id();
-        let response = sync::poll_pair_response(&self.mailbox_client, &own_id)
-            .await
-            .map_err(err)?;
-        Ok(response.map(|r| version::encode(&r)))
+        Ok(self.session.poll_pair_response().await?)
     }
 
-    pub async fn own_device_id(&self) -> Vec<u8> {
-        self.engine.lock().await.device_id().to_vec()
+    pub async fn own_device_id(&self) -> String {
+        id_string(&self.session.device_id().await)
+    }
+
+    /// While joining: shows this device as `name` on the invite screen of
+    /// devices on the same network. How a pairing goes arrives as
+    /// `StashEvent::Nearby*` events.
+    pub async fn nearby_listen(&self, name: String) -> Result<(), ApiError> {
+        Ok(self.session.nearby_listen(name).await?)
+    }
+
+    pub async fn nearby_listen_stop(&self) {
+        self.session.nearby_listen_stop();
+    }
+
+    /// On the invite screen: looks for devices waiting to join. The list is
+    /// `nearby_pairables`, and `StashEvent::NearbyPairablesChanged` says when
+    /// to read it again.
+    pub async fn nearby_browse(&self) -> Result<(), ApiError> {
+        Ok(self.session.nearby_browse()?)
+    }
+
+    pub async fn nearby_browse_stop(&self) {
+        self.session.nearby_browse_stop();
+    }
+
+    pub async fn nearby_pairables(&self) -> Vec<PairableView> {
+        self.session
+            .nearby_pairables()
+            .into_iter()
+            .map(|p| PairableView { id: p.id, name: p.name })
+            .collect()
+    }
+
+    /// Starts pairing with a device from `nearby_pairables`.
+    pub async fn nearby_pair(&self, id: String) -> Result<(), ApiError> {
+        Ok(self.session.nearby_pair(&id)?)
+    }
+
+    /// The user saw the same code on both devices.
+    pub async fn nearby_confirm(&self) {
+        self.session.nearby_confirm();
+    }
+
+    /// Cancels the pairing in progress. The other device is told.
+    pub async fn nearby_cancel(&self) {
+        self.session.nearby_cancel();
     }
 }

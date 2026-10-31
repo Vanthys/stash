@@ -70,6 +70,14 @@ impl ItemLog {
             })
     }
 
+    /// Every kept tombstone as its op, for a device that missed the removals.
+    pub fn remove_ops(&self) -> impl Iterator<Item = ItemOp> + '_ {
+        self.tombstones.iter().map(|(item_id, tombstone_at)| ItemOp::Remove {
+            item_id: *item_id,
+            tombstone_at: *tombstone_at,
+        })
+    }
+
     fn apply_add(&mut self, item: StashItem) {
         // Tombstones always win, regardless of timestamp.
         if self.tombstones.contains_key(&item.item_id) {
