@@ -10,6 +10,7 @@ import 'package:pdfrx/pdfrx.dart';
 import '../../rust_api.dart';
 import '../utils/byte_lru.dart';
 import '../utils/safe_file_name.dart';
+import '../utils/svg.dart';
 import '../utils/task_queue.dart';
 
 /// Whether this attachment gets a thumbnail at all.
@@ -159,7 +160,14 @@ class AttachmentStore {
   ) async {
     final full =
         _attachments[attachment.blobId] ?? await _fetch(itemId, attachment);
-    return full == null ? null : _downscale(full, _thumbnailWidth);
+    if (full == null) return null;
+    if (!isSvg(attachment.mimeType)) return _downscale(full, _thumbnailWidth);
+    final image = await rasterizeSvg(full, _thumbnailWidth);
+    try {
+      return await _encodeThumbnail(image);
+    } finally {
+      image.dispose();
+    }
   }
 
   /// Null for a corrupt or password-protected PDF.
