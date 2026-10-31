@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -14,6 +15,7 @@ import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/format_bytes.dart';
+import '../../core/utils/svg.dart';
 
 /// Mobile has no user-visible filesystem to save into; the share sheet is the save action there.
 bool get _useShareSheet => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
@@ -200,7 +202,15 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
             if (bytes == null) {
               return const Center(child: Text('Image unavailable'));
             }
-            return InteractiveViewer(child: Center(child: Image.memory(bytes)));
+            Widget unreadable(BuildContext context, Object error, _) =>
+                const Center(child: Text("This image can't be shown"));
+            return InteractiveViewer(
+              child: Center(
+                child: isSvg(_attachment.mimeType)
+                    ? SvgPicture.memory(bytes, errorBuilder: unreadable)
+                    : Image.memory(bytes, errorBuilder: unreadable),
+              ),
+            );
           },
         );
       case ItemKind.video:

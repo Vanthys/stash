@@ -5,6 +5,7 @@ import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../rust_api.dart';
+import '../utils/svg.dart';
 
 /// ThumbHash only keeps this much detail.
 const _maxSide = 100;
@@ -18,6 +19,14 @@ Future<Uint8List?> computePreview({
   String? path,
 }) async {
   try {
+    if (isSvg(mimeType)) {
+      final image = await rasterizeSvg(bytes, _maxSide);
+      try {
+        return await _hash(image);
+      } finally {
+        image.dispose();
+      }
+    }
     if (mimeType.startsWith('image/')) return await _hashEncoded(bytes);
     if (mimeType.startsWith('video/') && path != null && !kIsWeb) {
       final frame = await FcNativeVideoThumbnail().saveThumbnailToBytes(
@@ -45,21 +54,24 @@ Future<Uint8List> _hashEncoded(Uint8List bytes) async {
   );
   final frame = await codec.getNextFrame();
   try {
-    final image = frame.image;
-    final rgba = await image.toByteData(
-      format: ui.ImageByteFormat.rawStraightRgba,
-    );
-    return await thumbhashEncode(
-      rgba: rgba!.buffer.asUint8List(),
-      width: image.width,
-      height: image.height,
-    );
+    return await _hash(frame.image);
   } finally {
     frame.image.dispose();
     codec.dispose();
     descriptor.dispose();
     buffer.dispose();
   }
+}
+
+Future<Uint8List> _hash(ui.Image image) async {
+  final rgba = await image.toByteData(
+    format: ui.ImageByteFormat.rawStraightRgba,
+  );
+  return thumbhashEncode(
+    rgba: rgba!.buffer.asUint8List(),
+    width: image.width,
+    height: image.height,
+  );
 }
 
 final Map<String, Future<Uint8List>> _rendered = {};
