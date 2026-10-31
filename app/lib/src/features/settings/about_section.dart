@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/widgets/app_logo.dart';
 
 const _sourceUrl = 'https://github.com/vanthys/stash';
 
@@ -29,7 +30,6 @@ class _AboutBodyState extends State<AboutBody> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final protocol = context.select<StashService, int?>(
       (s) => s.protocolVersion,
@@ -41,7 +41,7 @@ class _AboutBodyState extends State<AboutBody> {
           padding: const EdgeInsets.all(16),
           child: Row(
             children: [
-              Icon(Icons.inventory_2_outlined, size: 48, color: scheme.primary),
+              const AppLogo(size: 48),
               const SizedBox(width: 16),
               Expanded(
                 child: Column(
@@ -85,13 +85,9 @@ class _AboutBodyState extends State<AboutBody> {
             context: context,
             applicationName: 'Stash',
             applicationVersion: _version,
-            applicationIcon: Padding(
-              padding: const EdgeInsets.all(8),
-              child: Icon(
-                Icons.inventory_2_outlined,
-                size: 48,
-                color: scheme.primary,
-              ),
+            applicationIcon: const Padding(
+              padding: EdgeInsets.all(8),
+              child: AppLogo(size: 48),
             ),
           ),
         ),

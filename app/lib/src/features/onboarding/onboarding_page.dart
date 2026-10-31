@@ -6,6 +6,7 @@ import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/looks_like_url.dart';
+import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/title_bar.dart';
 import '../pairing/pairing_page.dart';
 
@@ -121,7 +122,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.inventory_2_outlined, size: 72),
+          const AppLogo(size: 72),
           const SizedBox(height: 16),
           Text('Stash', style: theme.textTheme.headlineMedium),
           const SizedBox(height: 8),
