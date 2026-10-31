@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
+import 'package:video_player_media_kit/video_player_media_kit.dart';
 
 import 'src/core/services/app_log.dart';
 import 'src/core/services/link_preview.dart';
@@ -22,6 +23,7 @@ import 'src/rust/frb_generated.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   AppLog.install();
+  VideoPlayerMediaKit.ensureInitialized(windows: true, linux: true);
   await RustLib.init();
   final windowChrome = WindowChrome();
   await windowChrome.load();
