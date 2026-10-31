@@ -1941,7 +1941,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stash-bridge"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "flutter_rust_bridge",
@@ -1955,7 +1955,7 @@ dependencies = [
 
 [[package]]
 name = "stash-crdt"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "stash-crypto",
  "stash-schema",
@@ -1964,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "stash-crypto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
@@ -1978,7 +1978,7 @@ dependencies = [
 
 [[package]]
 name = "stash-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "log",
@@ -1995,7 +1995,7 @@ dependencies = [
 
 [[package]]
 name = "stash-schema"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "postcard",
  "serde",
@@ -2004,7 +2004,7 @@ dependencies = [
 
 [[package]]
 name = "stash-search"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "stash-crdt",
  "stash-schema",
@@ -2012,7 +2012,7 @@ dependencies = [
 
 [[package]]
 name = "stash-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "stash-crypto",
@@ -2028,7 +2028,7 @@ dependencies = [
 
 [[package]]
 name = "stash-session"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "log",
@@ -2046,7 +2046,7 @@ dependencies = [
 
 [[package]]
 name = "stash-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "rusqlite",
@@ -2058,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "stash-transport"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "bytes",
