@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:stash/src/core/services/stash_providers.dart';
 import 'package:stash/src/core/services/stash_service.dart';
+import 'package:stash/src/core/services/theme_settings.dart';
 import 'package:stash/src/features/onboarding/onboarding_page.dart';
 
 /// Records what onboarding asks for instead of opening a stash.
@@ -40,7 +41,10 @@ Future<_FakeService> _open(WidgetTester tester) async {
   final service = _FakeService();
   await tester.pumpWidget(
     MultiProvider(
-      providers: stashProviders(() => service),
+      providers: [
+        ...stashProviders(() => service),
+        ChangeNotifierProvider(create: (_) => ThemeSettings()),
+      ],
       child: const MaterialApp(home: OnboardingPage()),
     ),
   );

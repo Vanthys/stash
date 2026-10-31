@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import 'package:stash/src/core/services/stash_providers.dart';
 import 'package:stash/src/core/services/stash_service.dart';
+import 'package:stash/src/core/services/theme_settings.dart';
 import 'package:stash/src/features/onboarding/onboarding_page.dart';
 
 void main() {
@@ -13,7 +14,10 @@ void main() {
   ) async {
     await tester.pumpWidget(
       MultiProvider(
-        providers: stashProviders(StashService.new),
+        providers: [
+          ...stashProviders(StashService.new),
+          ChangeNotifierProvider(create: (_) => ThemeSettings()),
+        ],
         child: const MaterialApp(home: OnboardingPage()),
       ),
     );
