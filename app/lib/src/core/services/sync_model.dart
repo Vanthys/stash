@@ -36,6 +36,15 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
   /// polling once right away.
   bool _pausedInBackground = false;
 
+  /// The last lifecycle state was paused. Unlike [_pausedInBackground], also
+  /// set when there was nothing to pause yet.
+  bool _inBackground = false;
+
+  /// The network can take a moment to come back after the phone unlocks, so
+  /// polls failing right after a resume aren't shown.
+  static const _resumeGrace = Duration(seconds: 20);
+  DateTime? _quietUntil;
+
   /// Pauses and resumes run one at a time, in order: a quick round trip to
   /// the background could otherwise stop LAN sync after it restarted.
   Future<void> _lifecycle = Future.value();
@@ -58,6 +67,8 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
       lanSyncOn = await _startLan();
     }
     notifyListeners();
+    // Paused while attaching, before there was anything to stop.
+    if (_inBackground) _inOrder(_pause);
   }
 
   Future<bool> _startLan() async {
@@ -88,6 +99,7 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     if (lanSyncOn) unawaited(MulticastLock.release());
     lanSyncOn = false;
     _pausedInBackground = false;
+    _quietUntil = null;
     syncing = false;
     syncError = null;
   }
@@ -109,8 +121,11 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void onError(String message) {
-    // From a poll that was still running when the app was paused.
+    // From a poll that was still running when the app was paused, or one
+    // that ran before the network came back.
     if (_pausedInBackground) return;
+    final quietUntil = _quietUntil;
+    if (quietUntil != null && DateTime.now().isBefore(quietUntil)) return;
     // Repeats on every poll. Only rebuild on change.
     if (message == syncError) return;
     syncError = message;
@@ -172,8 +187,10 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
     switch (state) {
       case AppLifecycleState.paused:
+        _inBackground = true;
         _inOrder(_pause);
       case AppLifecycleState.resumed:
+        _inBackground = false;
         _inOrder(_resume);
       default:
         break;
@@ -203,6 +220,7 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _resume() async {
     if (!_pausedInBackground) return;
     _pausedInBackground = false;
+    _quietUntil = DateTime.now().add(_resumeGrace);
     syncError = null;
     notifyListeners();
     if (!_session.hasHandle) return;
