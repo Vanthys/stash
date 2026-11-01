@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
 
 use stash_transport::{MailboxClient, TransportError};
 
@@ -43,6 +44,9 @@ impl BackgroundSync {
             let ticks = ticks.clone();
             tokio::spawn(async move {
                 let mut ticker = tokio::time::interval(poll_interval);
+                // After the process was frozen (a locked phone), poll once
+                // instead of catching up on every missed tick at once.
+                ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
                 loop {
                     ticker.tick().await;
                     let now = now_ms();
