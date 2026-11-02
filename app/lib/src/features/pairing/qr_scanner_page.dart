@@ -57,7 +57,9 @@ class _QrScannerPageState extends State<QrScannerPage> {
               // Unreadable frames are normal while aiming; only report real codes.
               onScan: _onScan,
               onControllerCreated: (controller, error) {
-                if (error != null && mounted) setState(() => _cameraError = error);
+                if (error != null && mounted) {
+                  setState(() => _cameraError = error);
+                }
               },
             ),
           if (_decodeError != null)
