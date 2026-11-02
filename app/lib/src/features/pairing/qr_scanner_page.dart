@@ -1,6 +1,6 @@
-// Only push this on platforms `mobile_scanner` supports; see `_cameraScanAvailable`.
+// Only push this on platforms `flutter_zxing` supports; see `_cameraScanAvailable`.
 import 'package:flutter/material.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:flutter_zxing/flutter_zxing.dart';
 
 import 'pair_envelope.dart';
 
@@ -12,22 +12,14 @@ class QrScannerPage extends StatefulWidget {
 }
 
 class _QrScannerPageState extends State<QrScannerPage> {
-  final _controller = MobileScannerController();
-
   // `onDetect` can fire several times before the pop completes.
   bool _handled = false;
   String? _decodeError;
+  Object? _cameraError;
 
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _onDetect(BarcodeCapture capture) {
+  void _onScan(Code code) {
     if (_handled) return;
-    if (capture.barcodes.isEmpty) return;
-    final raw = capture.barcodes.first.rawValue;
+    final raw = code.text;
     if (raw == null) return;
     if (PairEnvelope.tryParse(raw) != null) {
       _handled = true;
@@ -48,11 +40,26 @@ class _QrScannerPageState extends State<QrScannerPage> {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          MobileScanner(
-            controller: _controller,
-            onDetect: _onDetect,
-            errorBuilder: (context, error) => _PermissionDenied(error: error),
-          ),
+          if (_cameraError != null)
+            _PermissionDenied(error: _cameraError!)
+          else
+            ReaderWidget(
+              codeFormat: Format.qrCode,
+              // Pairing codes are dense, so decode the whole frame at full resolution.
+              tryHarder: true,
+              tryInverted: true,
+              cropPercent: 1.0,
+              resolution: ResolutionPreset.veryHigh,
+              scanDelay: const Duration(milliseconds: 250),
+              scanDelaySuccess: const Duration(milliseconds: 250),
+              showGallery: false,
+              showToggleCamera: false,
+              // Unreadable frames are normal while aiming; only report real codes.
+              onScan: _onScan,
+              onControllerCreated: (controller, error) {
+                if (error != null && mounted) setState(() => _cameraError = error);
+              },
+            ),
           if (_decodeError != null)
             Align(
               alignment: Alignment.bottomCenter,
@@ -73,7 +80,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
 }
 
 class _PermissionDenied extends StatelessWidget {
-  final MobileScannerException error;
+  final Object error;
 
   const _PermissionDenied({required this.error});
 
@@ -93,7 +100,7 @@ class _PermissionDenied extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '${error.errorCode}',
+              '$error',
               style: Theme.of(context).textTheme.bodySmall,
               textAlign: TextAlign.center,
             ),

@@ -15,7 +15,7 @@ import 'nearby_pairing.dart';
 import 'pair_envelope.dart';
 import 'qr_scanner_page.dart';
 
-/// Platforms supported by `mobile_scanner`.
+/// Platforms supported by `flutter_zxing`.
 bool get _cameraScanAvailable =>
     !kIsWeb && (Platform.isAndroid || Platform.isIOS || Platform.isMacOS);
 

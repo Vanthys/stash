@@ -22,7 +22,7 @@ dependencies:
   path_provider: ^2.1.5
 
   qr_flutter: ^4.1.0
-  mobile_scanner: ^7.0.0
+  flutter_zxing: ^2.2.1
 
   file_picker: ^12.1.2
 
