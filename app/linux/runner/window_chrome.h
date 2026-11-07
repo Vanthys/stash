@@ -5,7 +5,8 @@
 #include <gtk/gtk.h>
 
 // Backs the app-drawn title bar over the `stash/window` channel (see
-// lib/src/core/services/window_chrome.dart).
+// lib/src/core/services/window_chrome.dart). Also shows and hides the window
+// for the tray, and can hide it instead of closing.
 
 // Sets up the window's title bar. Call before the window is realized: GTK
 // can't switch to client-side decorations afterwards.

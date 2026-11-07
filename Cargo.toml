@@ -9,6 +9,7 @@ members = [
     "core/transport",
     "core/engine",
     "core/session",
+    "desktop/tray",
     "bridge",
     "server",
 ]

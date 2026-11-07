@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -42,8 +44,8 @@ class WindowButtonLayout {
   }
 }
 
-/// The app-drawn title bar on Windows, Linux and macOS. Talks to the runners
-/// over `stash/window` (see `windows/runner/window_chrome.cpp`,
+/// The app-drawn title bar on Windows, Linux and macOS, and showing or hiding
+/// the window for the tray. Talks to the runners over `stash/window` (see `windows/runner/window_chrome.cpp`,
 /// `linux/runner/window_chrome.cc`, `macos/Runner/MainFlutterWindow.swift`).
 class WindowChrome extends ChangeNotifier {
   static const _channel = MethodChannel('stash/window');
@@ -74,6 +76,10 @@ class WindowChrome extends ChangeNotifier {
   bool maximized = false;
   bool fullscreen = false;
   bool focused = true;
+  bool visible = true;
+
+  /// Windows: the taskbar uses the light theme, so tray icons should be dark.
+  bool taskbarLight = false;
 
   bool get isActive => supported && enabled && !fullscreen;
 
@@ -116,6 +122,36 @@ class WindowChrome extends ChangeNotifier {
 
   Future<void> close() => _channel.invokeMethod<void>('close');
 
+  /// Whether closing the window only hides it, for running in the tray.
+  Future<void> setHideOnClose(bool on) =>
+      _channel.invokeMethod<void>('setHideOnClose', on);
+
+  /// Shows the window, hidden or not, and brings it to the front.
+  Future<void> show() => _channel.invokeMethod<void>('show');
+
+  Future<void> hide() => _channel.invokeMethod<void>('hide');
+
+  /// The tray icon's click: hides the window if it was in front, else shows
+  /// it, also when it's open behind other windows.
+  Future<void> toggle() => _channel.invokeMethod<void>('toggle');
+
+  Color? _background;
+
+  /// Painted before Flutter's first frame after the window shows, so
+  /// reopening it from the tray doesn't flash white. Windows only; repeats
+  /// are skipped.
+  void setBackgroundColor(Color color) {
+    if (!supported || defaultTargetPlatform != TargetPlatform.windows) return;
+    if (color == _background) return;
+    _background = color;
+    unawaited(
+      _channel.invokeMethod<void>('setBackgroundColor', color.toARGB32()),
+    );
+  }
+
+  /// Ends the app, even while closing only hides the window.
+  Future<void> quit() => _channel.invokeMethod<void>('quit');
+
   /// Opens the system window menu at the pointer.
   Future<void> showWindowMenu() =>
       _channel.invokeMethod<void>('showWindowMenu');
@@ -127,6 +163,8 @@ class WindowChrome extends ChangeNotifier {
         maximized = args['maximized'] as bool? ?? maximized;
         fullscreen = args['fullscreen'] as bool? ?? fullscreen;
         focused = args['focused'] as bool? ?? focused;
+        visible = args['visible'] as bool? ?? visible;
+        taskbarLight = args['taskbarLight'] as bool? ?? taskbarLight;
       case 'infoChanged':
         _applyInfo(args);
       default:
@@ -149,5 +187,7 @@ class WindowChrome extends ChangeNotifier {
     systemButtonsWidth = (info['systemButtonsWidth'] as num?)?.toDouble() ?? 0;
     maximized = info['maximized'] as bool? ?? maximized;
     fullscreen = info['fullscreen'] as bool? ?? fullscreen;
+    visible = info['visible'] as bool? ?? visible;
+    taskbarLight = info['taskbarLight'] as bool? ?? taskbarLight;
   }
 }

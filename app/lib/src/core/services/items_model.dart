@@ -32,6 +32,18 @@ class ItemsModel extends ChangeNotifier {
     return null;
   }
 
+  /// The newest item with text, a note or a link: what "Copy latest" copies.
+  ItemView? get latestWithText {
+    ItemView? latest;
+    for (final item in items) {
+      if (item.text.trim().isEmpty) continue;
+      if (latest == null || item.createdAtMs > latest.createdAtMs) {
+        latest = item;
+      }
+    }
+    return latest;
+  }
+
   /// Oldest first, which is the order a group is shown in.
   List<ItemView> itemsInGroup(String groupId) {
     final members = [

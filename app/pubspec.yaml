@@ -73,6 +73,8 @@ flutter:
     # Generated app icon per accent: the icon picker shows them, and the
     # Linux runner loads them to switch icons.
     - assets/icon/app/
+    # Monochrome tray icons, for running in the background.
+    - assets/icon/tray/
 
 # Vendored without its android platform, which breaks on AGP 9. See third_party/README.md.
 dependency_overrides:

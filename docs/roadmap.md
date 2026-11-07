@@ -6,9 +6,8 @@ rediscover in the code.
 
 ## Known limitations
 
-- **iOS / macOS builds aren't wired up.** Windows, Linux and Android build
-  and bundle `stash-bridge`. iOS and macOS only have Flutter's scaffolding.
-  No Apple hardware to test on, so this waits.
+- **iOS builds aren't wired up.** Windows, Linux, macOS and Android build
+  and bundle `stash-bridge`. iOS only has Flutter's scaffolding.
 - **Thumbnails need a C library.** They're lossy WebP, encoded by libwebp
   through the `webp` crate, which compiles libwebp from source with `cc`. So
   the app build needs a C compiler on every target. The pure-Rust
@@ -18,7 +17,8 @@ rediscover in the code.
   background fetch or push wakeups. Deliberate: a fixed-interval poller
   gives the relay a stable per-device timing signal, which defeats the
   per-epoch `mailbox_token` rotation (technical.md §9.2/§9.6). Revisit with
-  jittered polling, or once direct sync reduces relay use.
+  jittered polling, or once direct sync reduces relay use. On desktop, the tray
+  can keep the app running with its window closed.
 - **LAN discovery needs multicast.** Devices find each other over mDNS,
   which some networks (guest Wi-Fi, client isolation) block. They then sync
   through the relay, or not at all without one. Apple targets will also need

@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/services/tray_service.dart';
 import '../compose/compose.dart';
 import '../settings/settings_page.dart';
 import 'grid_layout.dart';
@@ -30,10 +31,19 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   bool _searching = false;
   final _searchFocus = FocusNode();
+  StreamSubscription<TrayRequest>? _trayRequests;
+  ItemsModel? _trayItems;
 
   @override
   void initState() {
     super.initState();
+    if (TrayService.platformHasTray) {
+      _trayRequests = context.read<TrayService>().requests.listen(
+        _onTrayRequest,
+      );
+      _trayItems = context.read<ItemsModel>()..addListener(_updateTrayLatest);
+      _updateTrayLatest();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final notice = context.read<StashService>().takeNotice();
       if (notice != null && mounted) {
@@ -45,9 +55,44 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    unawaited(_trayRequests?.cancel());
+    _trayItems?.removeListener(_updateTrayLatest);
     _searchFocus.dispose();
     super.dispose();
   }
+
+  /// Previews what the tray's "Copy latest" would copy.
+  void _updateTrayLatest() =>
+      context.read<TrayService>().setLatest(_trayItems?.latestWithText?.text);
+
+  Future<void> _onTrayRequest(TrayRequest request) async {
+    switch (request) {
+      case TrayRequest.newNote:
+        if (!composeSheetOpen) await showComposeSheet(context);
+      case TrayRequest.paste:
+        await _composeFromClipboard();
+      case TrayRequest.copyLatest:
+        final latest = context.read<ItemsModel>().latestWithText;
+        if (latest != null) {
+          await Clipboard.setData(ClipboardData(text: latest.text));
+        }
+    }
+  }
+
+  /// Ctrl+V outside a text field, and the tray's Paste: compose, filled in
+  /// with the clipboard's text.
+  Future<void> _composeFromClipboard() async {
+    if (composeSheetOpen) return;
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
+    await showComposeSheet(context, text: data?.text ?? '');
+  }
+
+  /// Text fields keep Ctrl+V for themselves.
+  bool get _editingText =>
+      FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<EditableText>() !=
+      null;
 
   void _openSearch() {
     if (_searching) {
@@ -80,74 +125,91 @@ class _HomePageState extends State<HomePage> {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _closeSearch();
       },
-      child: CallbackShortcuts(
-        bindings: {
-          const SingleActivator(LogicalKeyboardKey.keyF, control: true):
-              _openSearch,
-          const SingleActivator(LogicalKeyboardKey.keyF, meta: true):
-              _openSearch,
+      child: Shortcuts(
+        shortcuts: const {
+          SingleActivator(LogicalKeyboardKey.keyV, control: true):
+              _PasteIntent(),
+          SingleActivator(LogicalKeyboardKey.keyV, meta: true): _PasteIntent(),
         },
-        child: Focus(
-          autofocus: true,
-          child: Scaffold(
-            appBar: _searching
-                ? _searchAppBar()
-                : _defaultAppBar(context, syncing, hasItems),
-            body: Column(
-              children: [
-                if (removed)
-                  _StatusBanner(
-                    icon: Icons.person_off_outlined,
-                    text:
-                        'This device was removed from the stash and no longer syncs. '
-                        'Reset it to start over or join again.',
-                    actionLabel: 'Reset',
-                    isError: true,
-                    onAction: () => _confirmReset(context),
-                  )
-                // Without a relay, syncing on the network is a full setup.
-                else if (!hasRelay && !lanSyncOn)
-                  _StatusBanner(
-                    icon: Icons.cloud_off_outlined,
-                    text: 'No relay and network sync is off — items stay on this device.',
-                    actionLabel: 'Set up relay',
-                    onAction: () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => const SettingsPage(focusRelay: true),
-                      ),
-                    ),
-                  )
-                else if (syncError != null)
-                  _StatusBanner(
-                    icon: Icons.sync_problem_outlined,
-                    text: 'Background sync is failing: $syncError',
-                    actionLabel: 'Relay settings',
-                    isError: true,
-                    onAction: () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => const SettingsPage(focusRelay: true),
-                      ),
-                    ),
-                  ),
-                Expanded(
-                  child: RefreshIndicator(
-                    onRefresh: () => _syncNow(context),
-                    child: _HomeDropTarget(
-                      child: _ItemGrid(
-                        groups: items.results,
-                        pending: items.pendingItems,
-                        query: items.query,
-                        stashEmpty: !hasItems && items.pendingItems.isEmpty,
-                        filtering: items.isFiltering,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+        child: Actions(
+          actions: {
+            _PasteIntent: _PasteAction(
+              isEditingText: () => _editingText,
+              onPaste: _composeFromClipboard,
             ),
-            floatingActionButton: FloatingActionButton(
-              onPressed: () => showComposeSheet(context),
-              child: const Icon(Icons.add),
+          },
+          child: CallbackShortcuts(
+            bindings: {
+              const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+                  _openSearch,
+              const SingleActivator(LogicalKeyboardKey.keyF, meta: true):
+                  _openSearch,
+            },
+            child: Focus(
+              autofocus: true,
+              child: Scaffold(
+                appBar: _searching
+                    ? _searchAppBar()
+                    : _defaultAppBar(context, syncing, hasItems),
+                body: Column(
+                  children: [
+                    if (removed)
+                      _StatusBanner(
+                        icon: Icons.person_off_outlined,
+                        text:
+                            'This device was removed from the stash and no longer syncs. '
+                            'Reset it to start over or join again.',
+                        actionLabel: 'Reset',
+                        isError: true,
+                        onAction: () => _confirmReset(context),
+                      )
+                    // Without a relay, syncing on the network is a full setup.
+                    else if (!hasRelay && !lanSyncOn)
+                      _StatusBanner(
+                        icon: Icons.cloud_off_outlined,
+                        text: 'No relay and network sync is off — items stay on this device.',
+                        actionLabel: 'Set up relay',
+                        onAction: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                const SettingsPage(focusRelay: true),
+                          ),
+                        ),
+                      )
+                    else if (syncError != null)
+                      _StatusBanner(
+                        icon: Icons.sync_problem_outlined,
+                        text: 'Background sync is failing: $syncError',
+                        actionLabel: 'Relay settings',
+                        isError: true,
+                        onAction: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                const SettingsPage(focusRelay: true),
+                          ),
+                        ),
+                      ),
+                    Expanded(
+                      child: RefreshIndicator(
+                        onRefresh: () => _syncNow(context),
+                        child: _HomeDropTarget(
+                          child: _ItemGrid(
+                            groups: items.results,
+                            pending: items.pendingItems,
+                            query: items.query,
+                            stashEmpty: !hasItems && items.pendingItems.isEmpty,
+                            filtering: items.isFiltering,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                floatingActionButton: FloatingActionButton(
+                  onPressed: () => showComposeSheet(context),
+                  child: const Icon(Icons.add),
+                ),
+              ),
             ),
           ),
         ),
@@ -656,4 +718,22 @@ class _EmptyState extends StatelessWidget {
       ),
     );
   }
+}
+
+class _PasteIntent extends Intent {
+  const _PasteIntent();
+}
+
+/// Disabled while a text field has focus, so the key reaches the field.
+class _PasteAction extends Action<_PasteIntent> {
+  _PasteAction({required this.isEditingText, required this.onPaste});
+
+  final bool Function() isEditingText;
+  final Future<void> Function() onPaste;
+
+  @override
+  bool isEnabled(_PasteIntent intent) => !isEditingText();
+
+  @override
+  Object? invoke(_PasteIntent intent) => onPaste();
 }
