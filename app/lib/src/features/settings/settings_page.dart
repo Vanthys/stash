@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -7,6 +8,7 @@ import '../../core/services/link_preview.dart';
 import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/services/theme_settings.dart';
+import '../../core/services/tray_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/relative_time.dart';
 import '../devices/nodes.dart';
@@ -14,6 +16,7 @@ import 'about_section.dart';
 import 'appearance_section.dart';
 import 'debug_section.dart';
 import 'logs_section.dart';
+import 'desktop_section.dart';
 import 'relay_page.dart';
 
 enum _Group {
@@ -21,6 +24,7 @@ enum _Group {
   sync('Sync & relay', Icons.sync),
   devices('Devices', Icons.devices_other),
   links('Link previews', Icons.link),
+  desktop('Desktop', Icons.desktop_windows_outlined),
   logs('Logs', Icons.receipt_long_outlined),
   debug('Debug', Icons.bug_report_outlined),
   about('About', Icons.info_outline),
@@ -31,6 +35,12 @@ enum _Group {
   const _Group(this.title, this.icon);
 
   bool get startsSection => this == logs || this == about || this == leave;
+
+  /// Groups this platform has.
+  static List<_Group> get shown => [
+    for (final group in values)
+      if (group != desktop || TrayService.platformHasTray) group,
+  ];
 }
 
 /// Material 3's "expanded" window class.
@@ -55,6 +65,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _Group.sync => const _SyncRelayBody(),
     _Group.devices => DevicesPage(embedded: embedded),
     _Group.links => const _LinkPreviewsSection(),
+    _Group.desktop => const DesktopBody(),
     _Group.logs => const LogsBody(),
     _Group.debug => const DebugBody(),
     _Group.about => const AboutBody(),
@@ -104,6 +115,13 @@ class _SettingsPageState extends State<SettingsPage> {
         return '$count device${count == 1 ? '' : 's'}${pending > 0 ? ' · $pending waiting to connect' : ''}';
       case _Group.links:
         return links.enabled ? 'On' : 'Off';
+      case _Group.desktop:
+        final tray = context.read<TrayService>();
+        final name = defaultTargetPlatform == TargetPlatform.macOS
+            ? 'Menu bar'
+            : 'Tray';
+        if (!tray.available || !tray.enabled) return 'Window and $name';
+        return tray.closeToTray ? '$name on · keeps running' : '$name on';
       case _Group.logs:
         final n = AppLog.instance.entries.length;
         return n == 0 ? 'Nothing logged yet' : '$n entries';
@@ -190,6 +208,8 @@ class _SettingsPageState extends State<SettingsPage> {
     context.watch<DevicesModel>();
     final theme = context.watch<ThemeSettings>();
     final links = context.watch<LinkPreviewService>();
+    // For the tray summary.
+    if (TrayService.platformHasTray) context.watch<TrayService>();
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= _twoPaneBreakpoint;
@@ -200,7 +220,7 @@ class _SettingsPageState extends State<SettingsPage> {
           });
         }
         final list = <Widget>[
-          for (final group in _Group.values) ...[
+          for (final group in _Group.shown) ...[
             if (group.startsSection) const Divider(indent: 16, endIndent: 16),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),

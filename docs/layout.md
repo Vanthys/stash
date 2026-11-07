@@ -1,5 +1,5 @@
 stash/
-├── Cargo.toml                       # Single workspace manifest: members = ["core/*", "bridge", "server"]
+├── Cargo.toml                       # Single workspace manifest: members = ["core/*", "desktop/tray", "bridge", "server"]
 ├── Cargo.lock
 ├── flutter_rust_bridge.yaml         # Config for codegen between engine & app
 ├── justfile                         # Task runner (build, test, codegen, run)
@@ -41,8 +41,11 @@ stash/
 │           ├── syncing.rs           # Background loop, sync now, peer changes as events
 │           └── tests.rs             # Protocol tests over a real relay
 │
+├── desktop/
+│   └── tray/                        # stash-tray: desktop tray icon via tray-icon; knows nothing about stash
+│
 ├── bridge/                          # Rust <-> Dart FFI boundary: type conversion over Session, nothing else
-│   ├── Cargo.toml                   # Depends on stash-session & flutter_rust_bridge only
+│   ├── Cargo.toml                   # Depends on stash-session, stash-tray & flutter_rust_bridge
 │   └── src/
 │       ├── api/                     # Everything flutter_rust_bridge exposes to Dart
 │       │   ├── mod.rs               # StashHandle, ApiError, identity & lifecycle
@@ -54,6 +57,7 @@ stash/
 │       │   ├── members.rs
 │       │   ├── syncing.rs
 │       │   ├── thumbnails.rs        # WebP and ThumbHash encoding, thumbnail cache
+│       │   ├── tray.rs              # Tray icon wrappers, `#[frb(sync)]` for the main thread
 │       │   └── tests.rs             # Conversions and codecs
 │       └── lib.rs
 │
@@ -84,6 +88,7 @@ stash/
         │   │       ├── stash_service.dart  # Session: Rust handle, lifecycle, relay, routes events to the models
         │   │       ├── items_model.dart    # Items, query, attachments, transfer progress
         │   │       ├── sync_model.dart     # Sync status and the background loop
+        │   │       ├── tray_service.dart   # Tray icon, keep running when closed, icon colour
         │   │       └── devices_model.dart  # Members, pending devices, nicknames
         │   └── features/            # Feature-first UI
         │       ├── home/            # Item grid, cards & viewer

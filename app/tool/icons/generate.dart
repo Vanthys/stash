@@ -278,8 +278,8 @@ void main() {
     );
   }
 
-  // Tray icons, for when there is a tray: white for dark taskbars, black for
-  // light ones. Not bundled until something uses them.
+  // Tray icons: white for dark taskbars, black for light ones and as the
+  // macOS template.
   for (final (tone, ink) in [('white', 0xFFFFFF), ('black', 0x000000)]) {
     const sizes = [16, 20, 24, 32, 48];
     for (final size in sizes) {

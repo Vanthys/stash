@@ -9,6 +9,7 @@ pub mod members;
 pub mod pairing;
 pub mod syncing;
 pub mod thumbnails;
+pub mod tray;
 pub mod types;
 
 pub use types::*;

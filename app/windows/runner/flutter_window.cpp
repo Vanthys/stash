@@ -26,7 +26,11 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   window_chrome_ = std::make_unique<WindowChrome>(
-      GetHandle(), flutter_controller_->engine()->messenger());
+      GetHandle(), flutter_controller_->engine()->messenger(),
+      [this](std::function<void()> shown) {
+        flutter_controller_->engine()->SetNextFrameCallback(std::move(shown));
+        flutter_controller_->ForceRedraw();
+      });
   app_icon_ = std::make_unique<AppIcon>(
       GetHandle(), flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
@@ -57,6 +61,10 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_CLOSE && window_chrome_ && window_chrome_->InterceptClose()) {
+    return 0;
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

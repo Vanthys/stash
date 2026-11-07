@@ -4,6 +4,7 @@
 
 #include "flutter_window.h"
 #include "utils.h"
+#include "window_chrome.h"
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
@@ -12,6 +13,24 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
   }
+
+  // One instance at a time: a second one would open the same stash. Launching
+  // again shows the running one's window, which may be hidden in the tray.
+  // The mutex is released when the process exits.
+  ::CreateMutex(nullptr, FALSE, L"Local\\com.vanthys.stash");
+  if (::GetLastError() == ERROR_ALREADY_EXISTS) {
+    HWND running = ::FindWindow(L"FLUTTER_RUNNER_WIN32_WINDOW", L"stash");
+    if (running != nullptr) {
+      DWORD process = 0;
+      ::GetWindowThreadProcessId(running, &process);
+      // Lets the running instance bring itself to the front.
+      ::AllowSetForegroundWindow(process);
+      ::PostMessage(running, WindowChrome::ActivateMessage(), 0, 0);
+    }
+    return EXIT_SUCCESS;
+  }
+
+  WindowChrome::FollowSystemMenuTheme();
 
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.

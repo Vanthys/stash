@@ -7,17 +7,30 @@ import 'package:provider/provider.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 
-Future<void> showComposeSheet(BuildContext context) {
-  return showModalBottomSheet(
-    context: context,
-    isScrollControlled: true,
-    builder: (_) => const _ComposeSheet(),
-  );
+/// Whether a compose sheet is showing, so the tray and paste don't stack a
+/// second one.
+bool get composeSheetOpen => _openSheets > 0;
+int _openSheets = 0;
+
+/// Opens compose, with [text] already filled in.
+Future<void> showComposeSheet(BuildContext context, {String text = ''}) async {
+  _openSheets++;
+  try {
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _ComposeSheet(initialText: text),
+    );
+  } finally {
+    _openSheets--;
+  }
 }
 
 /// A note, a link, files, or any mix: text plus attachments, like an email.
 class _ComposeSheet extends StatefulWidget {
-  const _ComposeSheet();
+  final String initialText;
+
+  const _ComposeSheet({this.initialText = ''});
 
   @override
   State<_ComposeSheet> createState() => _ComposeSheetState();
@@ -31,7 +44,7 @@ const _ttlPresets = [
 ];
 
 class _ComposeSheetState extends State<_ComposeSheet> {
-  final _textController = TextEditingController();
+  late final _textController = TextEditingController(text: widget.initialText);
   final List<PlatformFile> _files = [];
 
   /// Each file as its own item in one group, instead of one item with all files.

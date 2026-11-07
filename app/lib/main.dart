@@ -12,6 +12,7 @@ import 'src/core/services/share_intent_service.dart';
 import 'src/core/services/stash_providers.dart';
 import 'src/core/services/stash_service.dart';
 import 'src/core/services/theme_settings.dart';
+import 'src/core/services/tray_service.dart';
 import 'src/core/services/window_chrome.dart';
 import 'src/core/theme.dart';
 import 'src/core/utils/looks_like_url.dart';
@@ -27,22 +28,39 @@ Future<void> main() async {
   await RustLib.init();
   final windowChrome = WindowChrome();
   await windowChrome.load();
-  runApp(StashApp(windowChrome: windowChrome));
+  final themeSettings = ThemeSettings()..load();
+  final tray = TrayService(windowChrome, themeSettings);
+  unawaited(tray.load());
+  runApp(
+    StashApp(
+      windowChrome: windowChrome,
+      themeSettings: themeSettings,
+      tray: tray,
+    ),
+  );
 }
 
 class StashApp extends StatelessWidget {
   final WindowChrome windowChrome;
+  final ThemeSettings themeSettings;
+  final TrayService tray;
 
-  const StashApp({super.key, required this.windowChrome});
+  const StashApp({
+    super.key,
+    required this.windowChrome,
+    required this.themeSettings,
+    required this.tray,
+  });
 
   @override
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
         ...stashProviders(() => StashService()..bootstrap()),
-        ChangeNotifierProvider(create: (_) => ThemeSettings()..load()),
+        ChangeNotifierProvider.value(value: themeSettings),
         ChangeNotifierProvider(create: (_) => LinkPreviewService()..load()),
         ChangeNotifierProvider.value(value: windowChrome),
+        ChangeNotifierProvider.value(value: tray),
       ],
       child: Builder(
         builder: (context) {

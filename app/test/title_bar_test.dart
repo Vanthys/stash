@@ -8,7 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:stash/src/core/services/theme_settings.dart';
 import 'package:stash/src/core/services/window_chrome.dart';
 import 'package:stash/src/core/widgets/title_bar.dart';
-import 'package:stash/src/features/settings/appearance_section.dart';
+import 'package:stash/src/features/settings/desktop_section.dart';
 
 const _channel = MethodChannel('stash/window');
 
@@ -250,9 +250,7 @@ void main() {
     final calls = _mockRunner();
     final chrome = await _pump(
       tester,
-      home: const Scaffold(
-        body: SingleChildScrollView(child: AppearanceBody()),
-      ),
+      home: const Scaffold(body: TitleBarSwitch()),
     );
     await tester.tap(find.text('App title bar'));
     await tester.pumpAndSettle();

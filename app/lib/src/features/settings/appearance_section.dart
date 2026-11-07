@@ -5,7 +5,6 @@ import '../../core/icon/design.dart' show IconTint;
 import '../../core/icon/render.dart';
 import '../../core/services/app_icon.dart';
 import '../../core/services/theme_settings.dart';
-import '../../core/services/window_chrome.dart';
 
 class AppearanceBody extends StatelessWidget {
   const AppearanceBody({super.key});
@@ -88,13 +87,6 @@ class AppearanceBody extends StatelessWidget {
           ),
         ),
         if (AppIcon.supported) const _IconPicker(),
-        if (WindowChrome.platformHasChrome) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
-            child: Text('Window', style: label),
-          ),
-          const _TitleBarSwitch(),
-        ],
         const SizedBox(height: 16),
       ],
     );
@@ -221,25 +213,6 @@ class _IconTile extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-class _TitleBarSwitch extends StatelessWidget {
-  const _TitleBarSwitch();
-
-  @override
-  Widget build(BuildContext context) {
-    final chrome = context.watch<WindowChrome>();
-    return SwitchListTile(
-      title: const Text('App title bar'),
-      subtitle: Text(
-        chrome.supported
-            ? 'Off uses the system title bar.'
-            : 'Not available on this system.',
-      ),
-      value: chrome.supported && chrome.enabled,
-      onChanged: chrome.supported ? chrome.setEnabled : null,
     );
   }
 }

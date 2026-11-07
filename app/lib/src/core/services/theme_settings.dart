@@ -84,6 +84,10 @@ class ThemeSettings extends ChangeNotifier {
   /// Whether the theme comes from [system] rather than [accent].
   bool get systemColorsActive => useSystemColors && system.accent != null;
 
+  /// The accent the theme is built from: the system's while it sets the
+  /// theme, else the chosen one.
+  Color get accentColor => systemColorsActive ? system.accent! : accent.seed;
+
   /// The pre-made icon to show. System colors have none of their own, so
   /// they get the closest one.
   AccentColor get effectiveIcon =>

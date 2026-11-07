@@ -18,6 +18,21 @@ class MainFlutterWindow: NSWindow {
     super.awakeFromNib()
   }
 
+  func show() {
+    windowChrome?.show()
+  }
+
+  // The red button and the app-drawn close both end here. While stash runs
+  // in the tray, closing only hides the window.
+  override func close() {
+    guard let windowChrome, windowChrome.hideOnClose else {
+      super.close()
+      return
+    }
+    orderOut(nil)
+    windowChrome.sendState()
+  }
+
   // A drag only starts from the press that began it, and the channel call
   // arrives after that press has been handled.
   override func sendEvent(_ event: NSEvent) {
@@ -54,8 +69,9 @@ class MainFlutterWindow: NSWindow {
 // The app-drawn title bar over `stash/window` (see
 // lib/src/core/services/window_chrome.dart). The content extends under a
 // transparent title bar, and the traffic lights stay native, moved to sit
-// centred in the app bar. AppKit keeps the resize edges.
-private class WindowChrome {
+// centred in the app bar. AppKit keeps the resize edges. Also shows and hides
+// the window for the tray.
+fileprivate class WindowChrome {
   // The desktop toolbarHeight in lib/src/core/theme.dart.
   private static let titleBarHeight: CGFloat = 48
   // As in windows with a unified toolbar.
@@ -76,6 +92,8 @@ private class WindowChrome {
   private var frameObservers: [NSObjectProtocol] = []
   private var isLayingOut = false
   var lastMouseDown: NSEvent?
+  // Closing hides the window instead, while stash runs in the tray.
+  var hideOnClose = false
 
   init(window: NSWindow, messenger: FlutterBinaryMessenger) {
     self.window = window
@@ -87,6 +105,8 @@ private class WindowChrome {
     for name in [
       NSWindow.didResizeNotification, NSWindow.didExitFullScreenNotification,
       NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+      // Also when the window first shows or is hidden, for `visible`.
+      NSWindow.didChangeOcclusionStateNotification,
     ] {
       center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
         self?.layoutButtons()
@@ -142,6 +162,28 @@ private class WindowChrome {
     case "showWindowMenu":
       // macOS has no window menu.
       result(nil)
+    case "setHideOnClose":
+      hideOnClose = call.arguments as? Bool ?? false
+      result(nil)
+    case "show":
+      show()
+      result(nil)
+    case "toggle":
+      // Only from code: a click on a menu bar icon opens its menu.
+      if window.isVisible && !window.isMiniaturized && NSApp.isActive {
+        window.orderOut(nil)
+        sendState()
+      } else {
+        show()
+      }
+      result(nil)
+    case "hide":
+      window.orderOut(nil)
+      sendState()
+      result(nil)
+    case "quit":
+      NSApp.terminate(nil)
+      result(nil)
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -152,10 +194,17 @@ private class WindowChrome {
       "maximized": window.isZoomed,
       "fullscreen": fullscreen ?? window.styleMask.contains(.fullScreen),
       "focused": window.isKeyWindow,
+      "visible": window.isVisible,
     ]
   }
 
-  private func sendState(fullscreen: Bool? = nil) {
+  func show() {
+    NSApp.activate(ignoringOtherApps: true)
+    window.makeKeyAndOrderFront(nil)
+    sendState()
+  }
+
+  func sendState(fullscreen: Bool? = nil) {
     channel.invokeMethod("stateChanged", arguments: state(fullscreen: fullscreen))
   }
 
