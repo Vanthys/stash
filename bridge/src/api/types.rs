@@ -79,6 +79,7 @@ pub enum _ItemKind {
     Link,
     Image,
     Video,
+    Audio,
     Pdf,
     File,
 }

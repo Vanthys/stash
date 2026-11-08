@@ -56,6 +56,7 @@ stash/
 │       │   ├── pairing.rs
 │       │   ├── members.rs
 │       │   ├── syncing.rs
+│       │   ├── audio.rs             # Audio duration and waveform via symphonia, for audio cards
 │       │   ├── thumbnails.rs        # WebP and ThumbHash encoding, thumbnail cache
 │       │   ├── tray.rs              # Tray icon wrappers, `#[frb(sync)]` for the main thread
 │       │   └── tests.rs             # Conversions and codecs

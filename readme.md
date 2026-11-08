@@ -9,7 +9,7 @@ can still change between versions.
 
 ## Features
 
-- Notes in Markdown (with math), links, images, videos, PDFs and other files
+- Notes in Markdown (with math), links, images, videos, audio, PDFs and other files
 - Search, filters and grouping on the dashboard
 - Notes are edited in place, with a warning if another device changed them
 - Pair a device by scanning a QR code; removing one rotates the group key
@@ -59,7 +59,7 @@ Prerequisites:
 - `flutter_rust_bridge_codegen` **2.13.0**, matching the pinned runtime:
   `cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked`
   (codegen also installs `cargo-expand` on first run)
-- Linux only: libmpv for video playback (`sudo apt install libmpv-dev`), also
+- Linux only: libmpv for video and audio playback (`sudo apt install libmpv-dev`), also
   needed at runtime
 - Android only: an Android NDK, `cargo install cargo-ndk`, and
   `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android`

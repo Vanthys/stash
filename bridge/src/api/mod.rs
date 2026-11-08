@@ -3,6 +3,7 @@
 //! No domain logic here.
 
 pub mod attachments;
+pub mod audio;
 pub mod items;
 pub mod logging;
 pub mod members;
