@@ -80,7 +80,9 @@ class _AboutBodyState extends State<AboutBody> {
         ListTile(
           leading: const Icon(Icons.description_outlined),
           title: const Text('Open source licenses'),
-          subtitle: const Text('Flutter and Dart packages used by this app'),
+          subtitle: const Text(
+            'Flutter, Dart and Rust packages used by this app',
+          ),
           onTap: () => showLicensePage(
             context: context,
             applicationName: 'Stash',

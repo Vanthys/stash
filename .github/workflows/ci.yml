@@ -103,6 +103,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --workspace
 
+      - uses: taiki-e/install-action@v2
+        if: ${{ !cancelled() }}
+        with:
+          tool: cargo-about
+
+      - name: license notices up to date
+        if: ${{ !cancelled() }}
+        run: |
+          cargo about generate -m bridge/Cargo.toml -c about.toml --fail about.hbs -o app/assets/licenses/rust.txt
+          git diff --exit-code -- app/assets/licenses || { echo "run \`just licenses\`" >&2; exit 1; }
+
   flutter:
     name: Flutter (analyze, test, format)
     runs-on: ubuntu-latest

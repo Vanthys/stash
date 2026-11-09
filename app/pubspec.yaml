@@ -75,6 +75,8 @@ flutter:
     - assets/icon/app/
     # Monochrome tray icons, for running in the background.
     - assets/icon/tray/
+    # Rust crate license notices, from `just licenses`.
+    - assets/licenses/
 
 # Vendored without its android platform, which breaks on AGP 9. See third_party/README.md.
 dependency_overrides:

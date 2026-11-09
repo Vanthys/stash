@@ -3,6 +3,7 @@ name = "stash-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [dependencies]
 stash-crypto = { path = "../crypto" }
