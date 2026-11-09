@@ -116,6 +116,10 @@ build-app target: _ensure-codegen
 run-server:
     cargo run -p stash-server
 
+# Regenerate the Rust license notices shown on the app's license page (needs cargo-about)
+licenses:
+    cargo about generate -m bridge/Cargo.toml -c about.toml --fail about.hbs -o app/assets/licenses/rust.txt
+
 # Regenerate the app icon for every platform from app/tool/icons/generate.dart
 gen-icons:
     cd app && dart run tool/icons/generate.dart

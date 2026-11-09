@@ -8,6 +8,7 @@ import 'package:video_player_media_kit/video_player_media_kit.dart';
 
 import 'src/core/services/app_log.dart';
 import 'src/core/services/link_preview.dart';
+import 'src/core/services/rust_licenses.dart';
 import 'src/core/services/share_intent_service.dart';
 import 'src/core/services/stash_providers.dart';
 import 'src/core/services/stash_service.dart';
@@ -24,6 +25,7 @@ import 'src/rust/frb_generated.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   AppLog.install();
+  registerRustLicenses();
   VideoPlayerMediaKit.ensureInitialized(windows: true, linux: true);
   await RustLib.init();
   final windowChrome = WindowChrome();

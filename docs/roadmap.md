@@ -48,8 +48,6 @@ Roughly in priority order.
 ### 2. Project hygiene
 - `dart format` check in CI. The Dart code isn't consistently formatted yet.
 - More app-side tests. Few cover `StashService`, pairing or sync from Dart.
-- Rust crate license notices. The license page only lists Flutter and Dart
-  packages. libwebp (BSD) needs its notice shipped with the binary.
 
 ## Decisions
 
