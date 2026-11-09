@@ -8,15 +8,17 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import '../../rust_api.dart';
+import '../utils/audio_wave.dart';
 import '../utils/byte_lru.dart';
 import '../utils/safe_file_name.dart';
 import '../utils/svg.dart';
 import '../utils/task_queue.dart';
 
-/// Whether this attachment gets a thumbnail at all.
+/// Whether this attachment gets a thumbnail at all. Audio's is an
+/// [AudioWave], not an image.
 bool hasThumbnail(AttachmentView attachment) => switch (attachment.kind) {
   ItemKind.image || ItemKind.pdf => true,
-  ItemKind.video => !kIsWeb,
+  ItemKind.video || ItemKind.audio => !kIsWeb,
   _ => false,
 };
 
@@ -120,6 +122,7 @@ class AttachmentStore {
       final bytes = switch (attachment.kind) {
         ItemKind.image => await _imageThumbnail(itemId, attachment),
         ItemKind.video => await _videoThumbnail(itemId, attachment),
+        ItemKind.audio => await _audioWave(itemId, attachment),
         _ => await _pdfThumbnail(itemId, attachment),
       };
       if (bytes != null) await _cacheThumbnail(attachment, bytes);
@@ -205,6 +208,33 @@ class AttachmentStore {
   }
 
   /// Decrypts the whole video, since the protocol can't fetch a partial slice.
+  /// Bars in an audio card's waveform.
+  static const _waveBars = 48;
+
+  /// An encoded [AudioWave]. Kept even without bars, e.g. for Opus, which
+  /// can't be decoded, so the duration shows and it isn't retried.
+  Future<Uint8List?> _audioWave(
+    String itemId,
+    AttachmentView attachment,
+  ) async {
+    final path = await tempFilePath(itemId, attachment);
+    if (path == null) return null;
+    try {
+      final summary = await audioSummary(path: path, bars: _waveBars);
+      final ms = summary.durationMs;
+      return AudioWave(
+        duration: ms == null ? null : Duration(milliseconds: ms),
+        peaks: summary.peaks,
+      ).encode();
+    } on ApiError catch (e) {
+      // Unreadable, so it shows as plain audio rather than retrying.
+      debugPrint('audioWave: ${e.message}');
+      return AudioWave(duration: null, peaks: Uint8List(0)).encode();
+    } finally {
+      releaseTempFile(path);
+    }
+  }
+
   Future<Uint8List?> _videoThumbnail(
     String itemId,
     AttachmentView attachment,

@@ -10,6 +10,7 @@ String kindLabel(ItemKind kind) => switch (kind) {
   ItemKind.link => 'Links',
   ItemKind.image => 'Images',
   ItemKind.video => 'Videos',
+  ItemKind.audio => 'Audio',
   ItemKind.pdf => 'PDFs',
   ItemKind.file => 'Files',
 };

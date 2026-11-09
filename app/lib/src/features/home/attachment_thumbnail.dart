@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 import '../../core/services/attachment_store.dart';
 import '../../core/services/previews.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/utils/audio_wave.dart';
+import 'audio_wave_view.dart';
 
 export '../../core/services/attachment_store.dart' show hasThumbnail;
 
@@ -12,6 +14,7 @@ IconData kindIcon(ItemKind kind) => switch (kind) {
   ItemKind.link => Icons.link,
   ItemKind.image => Icons.image_outlined,
   ItemKind.video => Icons.videocam_outlined,
+  ItemKind.audio => Icons.audiotrack_outlined,
   ItemKind.pdf => Icons.picture_as_pdf_outlined,
   ItemKind.file => Icons.attach_file,
   ItemKind.text => Icons.notes,
@@ -88,6 +91,19 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
   Widget build(BuildContext context) {
     if (!hasThumbnail(_attachment)) return _nameTile(context);
     final kind = _attachment.kind;
+    if (kind == ItemKind.audio) {
+      return FutureBuilder<Uint8List?>(
+        future: _thumbnail,
+        builder: (context, snapshot) {
+          final bytes = snapshot.data;
+          return AudioTile(
+            name: _attachment.name,
+            wave: bytes == null ? null : AudioWave.decode(bytes),
+            loading: snapshot.connectionState != ConnectionState.done,
+          );
+        },
+      );
+    }
     // A page is taller than the tile: show its top, not its middle.
     final alignment = kind == ItemKind.pdf
         ? Alignment.topCenter
