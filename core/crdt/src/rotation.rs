@@ -14,6 +14,8 @@ pub enum RotationError {
     NotActiveMember,
     /// A join for a device that was removed. Rejoining takes a reset, which gives a new identity.
     Removed,
+    /// A device id that isn't the hash of its key, or a second join with other keys.
+    IdentityMismatch,
     Crypto(CryptoError),
 }
 
@@ -29,12 +31,23 @@ impl std::fmt::Display for RotationError {
             RotationError::BadSignature => write!(f, "signature verification failed"),
             RotationError::NotActiveMember => write!(f, "device is not an active member"),
             RotationError::Removed => write!(f, "device was removed from the group"),
+            RotationError::IdentityMismatch => write!(f, "device id and keys don't belong together"),
             RotationError::Crypto(e) => write!(f, "crypto error: {e}"),
         }
     }
 }
 
 impl std::error::Error for RotationError {}
+
+/// Checks a join's self-signature and that its device id is the hash of its
+/// signing key, so nobody can claim another device's id with keys of their own.
+pub fn verify_join(device: &DevicePublicIdentity, signature: &[u8; 64]) -> Result<(), RotationError> {
+    if stash_crypto::derive_device_id(&device.ed25519_public) != device.device_id {
+        return Err(RotationError::IdentityMismatch);
+    }
+    verify_signature(&device.ed25519_public, &device.signing_bytes(), signature)
+        .map_err(|_| RotationError::BadSignature)
+}
 
 pub fn self_signed_join(identity: &DeviceIdentity) -> MembershipOp {
     let device = DevicePublicIdentity {
@@ -75,12 +88,27 @@ impl MembershipSet {
     /// `Join` only proves key possession; admission is gated by out-of-band
     /// pairing. `Leave` requires `removed_by` to be an active member.
     pub fn apply(&mut self, op: &MembershipOp) -> Result<(), RotationError> {
+        self.apply_op(op, false)
+    }
+
+    /// Like `apply`, for an op an active member vouches for, say inside its
+    /// rotation, or one this device accepted before: a leave also counts if
+    /// its remover was removed since. Whether that leave reached this device
+    /// before or after the remover's own removal then makes no difference.
+    pub fn apply_vouched(&mut self, op: &MembershipOp) -> Result<(), RotationError> {
+        self.apply_op(op, true)
+    }
+
+    fn apply_op(&mut self, op: &MembershipOp, vouched: bool) -> Result<(), RotationError> {
         match op {
             MembershipOp::Join { device, signature } => {
-                verify_signature(&device.ed25519_public, &device.signing_bytes(), signature)
-                    .map_err(|_| RotationError::BadSignature)?;
+                verify_join(device, signature)?;
                 if self.removed.contains(&device.device_id) {
                     return Err(RotationError::Removed);
+                }
+                // The first join stands: a device can't swap its keys later.
+                if self.identity(&device.device_id).is_some_and(|known| known != device) {
+                    return Err(RotationError::IdentityMismatch);
                 }
                 self.members.insert(device.device_id, device.clone());
                 self.joins.entry(device.device_id).or_insert_with(|| op.clone());
@@ -91,7 +119,12 @@ impl MembershipSet {
                 removed_by,
                 signature,
             } => {
-                let remover = self.members.get(removed_by).ok_or(RotationError::NotActiveMember)?;
+                let remover = if vouched {
+                    self.identity(removed_by)
+                } else {
+                    self.members.get(removed_by)
+                }
+                .ok_or(RotationError::NotActiveMember)?;
                 verify_signature(
                     &remover.ed25519_public,
                     &leave_signing_bytes(device_id, removed_by),
@@ -126,6 +159,11 @@ impl MembershipSet {
             .map(|(_, op)| op.clone())
             .chain(self.leaves.iter().cloned())
             .collect()
+    }
+
+    /// Every applied leave, in apply order.
+    pub fn leaves(&self) -> &[MembershipOp] {
+        &self.leaves
     }
 
     pub fn get(&self, device_id: &DeviceId) -> Option<&DevicePublicIdentity> {
@@ -195,21 +233,17 @@ pub enum RotationOutcome {
     Stale,
 }
 
-/// Wraps a fresh epoch secret for every active member except `removed`.
-/// The caller must emit the matching `MembershipOp::Leave` separately.
+/// Wraps a fresh epoch secret for every active member. The caller applies
+/// the removal to `membership` first: the rotation carries every leave in it.
 pub fn initiate_rotation(
     identity: &DeviceIdentity,
     membership: &MembershipSet,
-    removed: DeviceId,
     next_epoch: u64,
 ) -> Result<(EpochRotate, EpochState), RotationError> {
     let secret = stash_crypto::random_secret();
 
     let mut wraps = Vec::new();
     for member in membership.active_members() {
-        if member.device_id == removed {
-            continue;
-        }
         let (nonce, ciphertext) = identity.wrap_secret(&member.x25519_public, &secret)?;
         wraps.push(EpochWrap {
             recipient: member.device_id,
@@ -221,7 +255,7 @@ pub fn initiate_rotation(
     let mut rotate = EpochRotate {
         epoch: next_epoch,
         initiator: identity.device_id(),
-        removed,
+        leaves: membership.leaves().to_vec(),
         wraps,
         signature: [0u8; 64],
     };
@@ -236,16 +270,25 @@ pub fn initiate_rotation(
     ))
 }
 
+/// Whether an active member signed `rotate`.
+pub fn verify_rotation(membership: &MembershipSet, rotate: &EpochRotate) -> Result<(), RotationError> {
+    let initiator = membership
+        .get(&rotate.initiator)
+        .ok_or(RotationError::NotActiveMember)?;
+    verify_signature(&initiator.ed25519_public, &rotate.signing_bytes(), &rotate.signature)
+        .map_err(|_| RotationError::BadSignature)
+}
+
+/// The caller applies `rotate.leaves` to `membership` first.
 pub fn apply_rotation(
     identity: &DeviceIdentity,
     membership: &MembershipSet,
     rotate: &EpochRotate,
 ) -> Result<RotationOutcome, RotationError> {
+    verify_rotation(membership, rotate)?;
     let initiator = membership
         .get(&rotate.initiator)
         .ok_or(RotationError::NotActiveMember)?;
-    verify_signature(&initiator.ed25519_public, &rotate.signing_bytes(), &rotate.signature)
-        .map_err(|_| RotationError::BadSignature)?;
 
     let my_id = identity.device_id();
     match rotate.wraps.iter().find(|w| w.recipient == my_id) {
@@ -362,7 +405,8 @@ mod tests {
         membership.apply(&signed_leave(&a, c.device_id())).unwrap();
         assert!(!membership.is_active(&c.device_id()));
 
-        let (rotate, a_epoch2) = initiate_rotation(&a, &membership, c.device_id(), 2).unwrap();
+        let (rotate, a_epoch2) = initiate_rotation(&a, &membership, 2).unwrap();
+        assert_eq!(rotate.leaves, vec![signed_leave(&a, c.device_id())]);
         assert_eq!(rotate.wraps.len(), 2); // A and B, not C
 
         let b_outcome = apply_rotation(&b, &membership, &rotate).unwrap();
@@ -432,6 +476,66 @@ mod tests {
         let active: Vec<_> = rebuilt.active_members().map(|d| d.device_id).collect();
         assert_eq!(active, vec![a.device_id()]);
         assert!(rebuilt.is_removed(&b.device_id()) && rebuilt.is_removed(&c.device_id()));
+    }
+
+    #[test]
+    fn a_join_under_another_devices_id_is_rejected() {
+        let b = DeviceIdentity::generate();
+        let evil = DeviceIdentity::generate();
+        let mut membership = MembershipSet::new();
+        membership.apply(&self_signed_join(&b)).unwrap();
+
+        let device = DevicePublicIdentity {
+            device_id: b.device_id(),
+            ed25519_public: evil.ed25519_public_bytes(),
+            x25519_public: evil.x25519_public_bytes(),
+        };
+        let signature = evil.sign(&device.signing_bytes());
+        assert!(matches!(
+            membership.apply(&MembershipOp::Join { device, signature }),
+            Err(RotationError::IdentityMismatch)
+        ));
+        assert_eq!(
+            membership.get(&b.device_id()).unwrap().ed25519_public,
+            b.ed25519_public_bytes()
+        );
+    }
+
+    #[test]
+    fn a_second_join_cannot_swap_a_devices_encryption_key() {
+        let b = DeviceIdentity::generate();
+        let mut membership = MembershipSet::new();
+        membership.apply(&self_signed_join(&b)).unwrap();
+
+        let device = DevicePublicIdentity {
+            device_id: b.device_id(),
+            ed25519_public: b.ed25519_public_bytes(),
+            x25519_public: DeviceIdentity::generate().x25519_public_bytes(),
+        };
+        let signature = b.sign(&device.signing_bytes());
+        assert!(matches!(
+            membership.apply(&MembershipOp::Join { device, signature }),
+            Err(RotationError::IdentityMismatch)
+        ));
+        // The same join again is fine.
+        membership.apply(&self_signed_join(&b)).unwrap();
+    }
+
+    #[test]
+    fn a_vouched_leave_counts_after_its_remover_was_removed() {
+        let a = DeviceIdentity::generate();
+        let b = DeviceIdentity::generate();
+        let c = DeviceIdentity::generate();
+        let mut membership = MembershipSet::new();
+        for identity in [&a, &b, &c] {
+            membership.apply(&self_signed_join(identity)).unwrap();
+        }
+        // This device heard that A removed B before it heard that B had removed C.
+        membership.apply(&signed_leave(&a, b.device_id())).unwrap();
+        let late = signed_leave(&b, c.device_id());
+        assert!(matches!(membership.apply(&late), Err(RotationError::NotActiveMember)));
+        membership.apply_vouched(&late).unwrap();
+        assert!(membership.is_removed(&c.device_id()));
     }
 
     #[test]

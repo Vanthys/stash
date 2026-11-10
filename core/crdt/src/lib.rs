@@ -21,5 +21,5 @@ pub use pairing::{
 };
 pub use rotation::{
     EpochState, MembershipSet, RotationError, RotationOutcome, apply_catchup_response, apply_rotation,
-    handle_catchup_request, initiate_rotation, self_signed_join, signed_leave,
+    handle_catchup_request, initiate_rotation, self_signed_join, signed_leave, verify_rotation,
 };

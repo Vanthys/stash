@@ -77,9 +77,7 @@ pub fn open_log_entry(
     let LogEntry::Membership(MembershipOp::Join { device, signature }) = &entry else {
         return Err(EnvelopeError::UnknownSender);
     };
-    if device.device_id != envelope.sender_id
-        || verify_signature(&device.ed25519_public, &device.signing_bytes(), signature).is_err()
-    {
+    if device.device_id != envelope.sender_id || crate::rotation::verify_join(device, signature).is_err() {
         return Err(EnvelopeError::UnknownSender);
     }
     verify_signature(&device.ed25519_public, &envelope.signing_bytes(), &envelope.signature)

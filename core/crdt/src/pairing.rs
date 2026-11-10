@@ -46,8 +46,7 @@ pub fn verified_join(join: &MembershipOp) -> Result<&DevicePublicIdentity, Pairi
     let MembershipOp::Join { device, signature } = join else {
         return Err(PairingError::InvalidRequest);
     };
-    verify_signature(&device.ed25519_public, &device.signing_bytes(), signature)
-        .map_err(|_| PairingError::InvalidRequest)?;
+    crate::rotation::verify_join(device, signature).map_err(|_| PairingError::InvalidRequest)?;
     Ok(device)
 }
 

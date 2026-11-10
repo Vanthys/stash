@@ -10,7 +10,7 @@ use stash_crdt::{
     RotationOutcome, accept_pair_request as crdt_accept_pair_request,
     apply_catchup_response as crdt_apply_catchup_response, apply_pair_response as crdt_apply_pair_response,
     apply_rotation, handle_catchup_request as crdt_handle_catchup_request, initiate_rotation, new_item_id,
-    open_log_entry, seal_log_entry, self_signed_join, signed_leave,
+    open_log_entry, seal_log_entry, self_signed_join, signed_leave, verify_rotation,
 };
 use stash_crypto::{CryptoError, DeviceIdentity};
 use stash_schema::{
@@ -51,14 +51,11 @@ pub struct Engine {
     transports_store: Option<TransportsStore>,
     /// Devices we've received a valid message from since process start.
     heard_from: HashSet<DeviceId>,
-    /// Left out of a rotation. A removal also shows in `membership`, but
-    /// the rotation can arrive first.
-    excluded: bool,
     /// Items changed by remote ops since the last `take_remote_changes`.
     remote_changes: Vec<ItemId>,
     /// Since the last `take_membership_changes`.
     membership_changes: Vec<MembershipChange>,
-    /// Rotations this device started after a member left on its own, to
+    /// Rotations this device started on its own, see `rotate_if_lowest`, to
     /// broadcast. See `take_rotations`.
     rotations: Vec<EpochRotate>,
     /// Members whose transports changed since the last `take_transports_changes`.
@@ -242,7 +239,6 @@ impl Engine {
             search: SearchIndex::new(),
             clock,
             heard_from: HashSet::new(),
-            excluded: false,
             remote_changes: Vec::new(),
             membership_changes: Vec::new(),
             rotations: Vec::new(),
@@ -336,7 +332,8 @@ impl Engine {
         let membership_store = MembershipOpStore::open(data_dir.join("membership.sqlite3"))?;
         let mut membership = MembershipSet::new();
         for op in membership_store.all_ops()? {
-            if let Err(e) = membership.apply(&op) {
+            // Each was accepted once, some inside a rotation.
+            if let Err(e) = membership.apply_vouched(&op) {
                 log::warn!("failed to replay membership op: {e}");
             }
         }
@@ -365,7 +362,6 @@ impl Engine {
             search,
             clock,
             heard_from: HashSet::new(),
-            excluded: false,
             remote_changes: Vec::new(),
             membership_changes: Vec::new(),
             rotations: Vec::new(),
@@ -555,17 +551,57 @@ impl Engine {
 
     /// An op this device already has changes nothing and isn't stored again.
     pub fn apply_membership_op(&mut self, op: &MembershipOp) -> Result<(), RotationError> {
+        self.apply_membership(op, false)
+    }
+
+    /// `vouched` is for a leave inside an active member's rotation, see
+    /// `MembershipSet::apply_vouched`.
+    fn apply_membership(&mut self, op: &MembershipOp, vouched: bool) -> Result<(), RotationError> {
         let known = match op {
             MembershipOp::Join { device, .. } => self.is_active_member(&device.device_id),
             // Its remover may have been removed since, which would fail the check.
             MembershipOp::Leave { device_id, .. } if self.membership.is_removed(device_id) => return Ok(()),
             MembershipOp::Leave { .. } => false,
         };
-        self.membership.apply(op)?;
+        if vouched {
+            self.membership.apply_vouched(op)?;
+        } else {
+            self.membership.apply(op)?;
+        }
         if !known {
             self.persist_membership_op(op);
         }
         Ok(())
+    }
+
+    /// Applies an op from another device and records what it changed.
+    /// Returns whether it made an active member leave.
+    fn apply_remote_membership(&mut self, op: &MembershipOp, vouched: bool) -> Result<bool, RotationError> {
+        let device_id = match op {
+            MembershipOp::Join { device, .. } => device.device_id,
+            MembershipOp::Leave { device_id, .. } => *device_id,
+        };
+        // Replayed by a catch-up, say. The removal stands.
+        if matches!(op, MembershipOp::Join { .. }) && self.membership.is_removed(&device_id) {
+            return Ok(false);
+        }
+        // Ops arrive more than once, so only a change in standing counts.
+        let was_active = self.is_active_member(&device_id);
+        self.apply_membership(op, vouched)?;
+        match (was_active, self.is_active_member(&device_id)) {
+            (false, true) => {
+                self.membership_changes.push(MembershipChange::Joined(device_id));
+                Ok(false)
+            }
+            (true, false) => {
+                // This device's own removal shows as `is_removed`.
+                if device_id != self.device_id() {
+                    self.membership_changes.push(MembershipChange::Left(device_id));
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// Every op that built this device's view of the group, in an order that
@@ -589,7 +625,7 @@ impl Engine {
 
     /// Another member removed this device. It can't rejoin with this identity.
     pub fn is_removed(&self) -> bool {
-        self.excluded || self.membership.is_removed(&self.identity.device_id())
+        self.membership.is_removed(&self.identity.device_id())
     }
 
     /// Returns the `Leave` and `EpochRotate` to broadcast (technical.md §9.2).
@@ -598,7 +634,7 @@ impl Engine {
         let leave = signed_leave(&self.identity, target);
         self.membership.apply(&leave)?;
         self.persist_membership_op(&leave);
-        let (rotate, new_epoch) = initiate_rotation(&self.identity, &self.membership, target, next_epoch)?;
+        let (rotate, new_epoch) = initiate_rotation(&self.identity, &self.membership, next_epoch)?;
         self.set_epoch(new_epoch);
         Ok((leave, rotate))
     }
@@ -610,10 +646,16 @@ impl Engine {
         signed_leave(&self.identity, self.identity.device_id())
     }
 
-    /// A device that left on its own can't rotate the epoch it leaves: the
-    /// others would drop the rotation along with its sender. The remaining
-    /// member with the lowest id does it instead, so only one rotates.
-    fn rotate_after_leave(&mut self, left: DeviceId) -> Result<(), RotationError> {
+    /// Moves the group to a fresh epoch when the current one can't stay:
+    /// - A device left on its own. It can't rotate the epoch it leaves, since
+    ///   the others would drop the rotation along with its sender.
+    /// - Two members rotated at once, so the group is on two secrets, or on
+    ///   one that was wrapped for a device the other rotation removed.
+    ///
+    /// The remaining member with the lowest id does it, so only one rotates.
+    /// Members that disagree on who that is for a moment rotate at once, and
+    /// that is settled the same way.
+    fn rotate_if_lowest(&mut self) -> Result<(), RotationError> {
         let me = self.identity.device_id();
         let lowest = self.membership.active_members().map(|d| d.device_id).min();
         let Some(current) = self.epoch.as_ref().map(|e| e.epoch) else {
@@ -622,32 +664,97 @@ impl Engine {
         if lowest != Some(me) {
             return Ok(());
         }
-        let (rotate, new_epoch) = initiate_rotation(&self.identity, &self.membership, left, current + 1)?;
+        let (rotate, new_epoch) = initiate_rotation(&self.identity, &self.membership, current + 1)?;
         self.membership_changes.push(MembershipChange::Epoch(new_epoch.epoch));
         self.set_epoch(new_epoch);
         self.rotations.push(rotate);
         Ok(())
     }
 
-    /// Rotations from `rotate_after_leave` since the last call. Broadcast
+    /// Rotations from `rotate_if_lowest` since the last call. Broadcast
     /// them like `remove_device`'s.
     pub fn take_rotations(&mut self) -> Vec<EpochRotate> {
         std::mem::take(&mut self.rotations)
     }
 
-    /// Rotations arrive twice (mailbox and control channel) and in any order,
-    /// so one that isn't newer than the current epoch is ignored (technical.md §9.3).
+    /// Rotations arrive twice (mailbox and control channel) and in any order
+    /// (technical.md §9.3). The removals a rotation carries are applied
+    /// first, whatever becomes of the rotation itself.
+    ///
+    /// - Newer than the current epoch: this device moves to it.
+    /// - Older: ignored.
+    /// - The same epoch with the same secret: the second copy, ignored.
+    /// - The same epoch with another secret: two members rotated at once. The
+    ///   lower secret wins, so everyone in both lands on the same one.
+    ///
+    /// Afterwards the lowest member rotates again if the epoch this device
+    /// ends up on can't stay, see `rotate_if_lowest`.
     pub fn apply_epoch_rotation(&mut self, rotate: &EpochRotate) -> Result<RotationOutcome, RotationError> {
-        if !self.is_newer_epoch(rotate.epoch) {
-            return Ok(RotationOutcome::Stale);
+        let current = self.epoch.as_ref().map(|e| e.epoch);
+        let older = current.is_some_and(|current| rotate.epoch < current);
+        match verify_rotation(&self.membership, rotate) {
+            Ok(()) => {}
+            // Say from a device removed since.
+            Err(_) if older => return Ok(RotationOutcome::Stale),
+            Err(e) => return Err(e),
         }
-        let outcome = apply_rotation(&self.identity, &self.membership, rotate)?;
-        match &outcome {
+        let mut someone_left = false;
+        for leave in rotate
+            .leaves
+            .iter()
+            .filter(|op| matches!(op, MembershipOp::Leave { .. }))
+        {
+            match self.apply_remote_membership(leave, true) {
+                Ok(left) => someone_left |= left,
+                Err(_) if older => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if self.is_removed() {
+            return Ok(RotationOutcome::Excluded);
+        }
+
+        let outcome = if older {
+            RotationOutcome::Stale
+        } else {
+            apply_rotation(&self.identity, &self.membership, rotate)?
+        };
+        let same_epoch = current == Some(rotate.epoch);
+        let (outcome, split) = match outcome {
+            RotationOutcome::Included(state) if same_epoch => {
+                let held = self.epoch.as_ref().map(|e| e.secret);
+                if held == Some(state.secret) {
+                    (RotationOutcome::Stale, false)
+                } else if held.is_some_and(|held| state.secret < held) {
+                    self.set_epoch(state.clone());
+                    (RotationOutcome::Included(state), true)
+                } else {
+                    (RotationOutcome::Stale, true)
+                }
+            }
             RotationOutcome::Included(state) => {
                 self.set_epoch(state.clone());
+                (RotationOutcome::Included(state), false)
             }
-            RotationOutcome::Excluded => self.excluded = true,
-            RotationOutcome::Stale => {}
+            // No wrap at the epoch this device is on: it joined after, and
+            // has that epoch from whoever invited it.
+            RotationOutcome::Excluded if same_epoch => (RotationOutcome::Stale, false),
+            other => (other, false),
+        };
+
+        let adopted = matches!(outcome, RotationOutcome::Included(_));
+        // The epoch this device is on was wrapped for a removed device: by
+        // this rotation if it moved to it, by an earlier one if it didn't.
+        let leaked = if adopted {
+            rotate
+                .wraps
+                .iter()
+                .any(|wrap| self.membership.is_removed(&wrap.recipient))
+        } else {
+            someone_left
+        };
+        if split || leaked {
+            self.rotate_if_lowest()?;
         }
         Ok(outcome)
     }
@@ -1171,29 +1278,13 @@ impl Engine {
                 Ok(InboundEvent::ItemApplied)
             }
             LogEntry::Membership(op) => {
-                let (device_id, left_on_its_own) = match &op {
-                    MembershipOp::Join { device, .. } => (device.device_id, false),
-                    MembershipOp::Leave {
-                        device_id, removed_by, ..
-                    } => (*device_id, device_id == removed_by),
-                };
-                // Replayed by a catch-up, say. The removal stands.
-                if matches!(op, MembershipOp::Join { .. }) && self.membership.is_removed(&device_id) {
-                    return Ok(InboundEvent::MembershipApplied);
-                }
-                // Ops arrive more than once, so only a change in standing counts.
-                let was_active = self.is_active_member(&device_id);
-                self.apply_membership_op(&op)?;
-                match (was_active, self.is_active_member(&device_id)) {
-                    (false, true) => self.membership_changes.push(MembershipChange::Joined(device_id)),
-                    // This device's own removal shows as `is_removed`.
-                    (true, false) if device_id != self.device_id() => {
-                        self.membership_changes.push(MembershipChange::Left(device_id));
-                        if left_on_its_own {
-                            self.rotate_after_leave(device_id)?;
-                        }
-                    }
-                    _ => {}
+                let left_on_its_own = matches!(
+                    &op,
+                    MembershipOp::Leave { device_id, removed_by, .. } if device_id == removed_by
+                );
+                // A member that removes another rotates itself.
+                if self.apply_remote_membership(&op, false)? && left_on_its_own && !self.is_removed() {
+                    self.rotate_if_lowest()?;
                 }
                 Ok(InboundEvent::MembershipApplied)
             }

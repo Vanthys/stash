@@ -834,9 +834,10 @@ fn remote_membership_changes_are_reported_once_each() {
     deliver(&a, &mut b, &LogEntry::Membership(leave)).unwrap();
     assert_eq!(
         b.take_membership_changes(),
+        // The rotation carries the removal, which is applied first.
         vec![
-            MembershipChange::Epoch(rotate.epoch),
-            MembershipChange::Left(c.device_id())
+            MembershipChange::Left(c.device_id()),
+            MembershipChange::Epoch(rotate.epoch)
         ]
     );
     assert!(b.take_membership_changes().is_empty());
@@ -957,4 +958,114 @@ fn the_previous_epoch_and_member_transports_survive_a_restart() {
     // The clock went back, but a change still comes after the last.
     let stamped = reopened.stamp_own_transports(false, stash_schema::RelayUse::None, 500);
     assert_eq!(stamped.updated_ms, 1_001);
+}
+
+/// A device paired into `inviter`'s group.
+fn joined(inviter: &mut Engine) -> Engine {
+    let mut device = Engine::new_unpaired(DeviceIdentity::generate());
+    let response = inviter.accept_pair_request(&device.pair_request()).unwrap();
+    device.apply_pair_response(&response).unwrap();
+    device
+}
+
+/// Everyone learns every join `source` has.
+fn share_joins(source: &Engine, others: &mut [&mut Engine]) {
+    for other in others {
+        for op in source.membership_history() {
+            let _ = other.apply_membership_op(&op);
+        }
+    }
+}
+
+#[test]
+fn a_removed_device_cannot_move_a_member_that_missed_its_removal() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = joined(&mut a);
+    let mut c = joined(&mut a);
+    share_joins(&a, &mut [&mut b]);
+
+    // B was offline for the removal and only gets the rotation's control copy.
+    let (_leave, rotate) = a.remove_device(c.device_id()).unwrap();
+    let copy = a
+        .seal_for_control(b.device_id(), &LogEntry::EpochRotate(rotate))
+        .unwrap();
+    b.open_from_control(now(), &copy).unwrap();
+    assert!(!b.is_active_member(&c.device_id()), "the rotation brings the removal");
+
+    // C, never told, rotates on its own and answers a catch-up.
+    c.remove_device(a.device_id()).unwrap();
+    let (_, forged) = c.remove_device([9u8; 32]).unwrap();
+    let catchup = c.catchup_response_for(b.device_id()).unwrap();
+    for entry in [LogEntry::EpochRotate(forged), LogEntry::EpochCatchupResponse(catchup)] {
+        let envelope = c.seal_for_control(b.device_id(), &entry).unwrap();
+        assert!(b.open_from_control(now(), &envelope).is_err());
+    }
+    assert_eq!(b.current_epoch(), a.current_epoch());
+}
+
+#[test]
+fn two_members_rotating_at_once_end_on_one_epoch_without_the_removed() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = joined(&mut a);
+    let mut e = joined(&mut a);
+    let c = joined(&mut a);
+    let d = joined(&mut a);
+    share_joins(&a, &mut [&mut b, &mut e]);
+
+    let (_, rotate_a) = a.remove_device(c.device_id()).unwrap();
+    let (_, rotate_b) = b.remove_device(d.device_id()).unwrap();
+    assert_eq!(rotate_a.epoch, rotate_b.epoch);
+
+    // Each gets the other's, E gets both, in a different order each.
+    a.apply_epoch_rotation(&rotate_b).unwrap();
+    b.apply_epoch_rotation(&rotate_a).unwrap();
+    e.apply_epoch_rotation(&rotate_b).unwrap();
+    e.apply_epoch_rotation(&rotate_a).unwrap();
+
+    // Whichever secret won was wrapped for a removed device, so the lowest
+    // member has rotated once more, and only that one.
+    let mut follow_ups = Vec::new();
+    for engine in [&mut a, &mut b, &mut e] {
+        follow_ups.extend(engine.take_rotations());
+    }
+    assert_eq!(follow_ups.len(), 1);
+    let follow_up = &follow_ups[0];
+    assert_eq!(follow_up.epoch, rotate_a.epoch + 1);
+    let mut wrapped: Vec<DeviceId> = follow_up.wraps.iter().map(|w| w.recipient).collect();
+    wrapped.sort();
+    let mut remaining = vec![a.device_id(), b.device_id(), e.device_id()];
+    remaining.sort();
+    assert_eq!(wrapped, remaining);
+
+    for engine in [&mut a, &mut b, &mut e] {
+        if engine.device_id() != follow_up.initiator {
+            engine.apply_epoch_rotation(follow_up).unwrap();
+        }
+    }
+    assert_eq!(a.current_epoch(), b.current_epoch());
+    assert_eq!(a.current_epoch(), e.current_epoch());
+    assert_eq!(a.current_epoch().unwrap().epoch, follow_up.epoch);
+    for engine in [&mut a, &mut b, &mut e] {
+        assert_eq!(member_ids(engine), remaining);
+        assert!(engine.take_rotations().is_empty());
+    }
+}
+
+#[test]
+fn a_join_cannot_take_over_a_members_id() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let b = joined(&mut a);
+    let evil = DeviceIdentity::generate();
+    let device = DevicePublicIdentity {
+        device_id: b.device_id(),
+        ed25519_public: evil.ed25519_public_bytes(),
+        x25519_public: evil.x25519_public_bytes(),
+    };
+    let signature = evil.sign(&device.signing_bytes());
+
+    assert!(
+        a.apply_membership_op(&MembershipOp::Join { device, signature })
+            .is_err()
+    );
+    assert_eq!(a.member_key(&b.device_id()), Some(b.public_identity().ed25519_public));
 }

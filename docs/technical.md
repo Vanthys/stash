@@ -140,7 +140,7 @@ Items are managed using an Observed-Remove Set (OR-Set) with Last-Write-Wins (LW
 
 * **No Directory Cycles:** Items are addressed by stable ID, avoiding recursive folder conflict resolutions.
 * **Tombstone Compaction:** Deletion tombstones are garbage-collected locally once an epoch boundary or a 30-day window passes.
-* **Clock Skew Safety:** `modified_at` is a Hybrid Logical Clock value, not a raw Unix timestamp — a device with clock skew or a wrong RTC can no longer silently and permanently win or lose every future LWW conflict. It is packed as `(physical_ms: 48 bits | logical: 12 bits | device_id_low_bits: 4 bits)` inside the existing `uint64 modified_at` field (section 3), so the wire schema's shape doesn't change — only how the field is generated (`physical_ms` still tracks wall-clock time so LWW stays roughly "latest edit wins" for humans; `logical` guarantees strict per-device monotonicity even under clock rollback) and compared (lexicographic on the packed tuple, not on `physical_ms` alone). Implemented in `core/crdt/src/hlc.rs` (`HlcClock::next`/`observe`); `ItemLog::apply_add` (`core/crdt/src/items.rs`) resolves LWW on the full `(modified_at, created_at, item_id)` tuple so every replica converges on the same winner even in a three-way tie.
+* **Clock Skew Safety:** `modified_at` is a Hybrid Logical Clock value, not a raw Unix timestamp — a device with clock skew or a wrong RTC can no longer silently and permanently win or lose every future LWW conflict. It is packed as `(physical_ms: 48 bits | logical: 12 bits | device_id_low_bits: 4 bits)` inside the existing `uint64 modified_at` field (section 3), so the wire schema's shape doesn't change — only how the field is generated (`physical_ms` still tracks wall-clock time so LWW stays roughly "latest edit wins" for humans; `logical` guarantees strict per-device monotonicity even under clock rollback) and compared (lexicographic on the packed tuple, not on `physical_ms` alone). Implemented in `core/crdt/src/hlc.rs` (`HlcClock::next`/`observe`); `ItemLog::apply_add` (`core/crdt/src/items.rs`) resolves LWW on `modified_at` and breaks a tie on the encoded item, so every replica converges on the same winner even when two edits carry the same timestamp.
 
 ---
 
@@ -228,6 +228,9 @@ the item log does; no rotation logic is needed just to agree on membership.
 * **Joining through any member:** `PAIR_RESPONSE` carries the inviter's full membership
   history (every signed join, then the leaves in order), so a new device knows every
   member, not just the one that invited it.
+* **Identity binding:** a join counts only if its device id is the SHA-256 of its signing
+  key, so nobody can claim another device's id with keys of their own. The first join for
+  an id stands: a later one with other keys is refused.
 * **Missed joins:** an envelope from a sender that isn't a member yet is accepted only if
   it decrypts under the current epoch and carries that sender's own self-signed join.
   Holding the epoch secret means some member admitted it; this device just missed the join.
@@ -266,11 +269,23 @@ Device R (removes C)
    ├─ generates fresh epoch_secret (random, 256-bit)
    ├─ for each remaining device D in {A, B, R}:
    │     wrap[D] = AEAD_Seal(
-   │                 key = HKDF(X25519(R.priv, D.x25519_pub), "stash-epoch-wrap"),
+   │                 key = HKDF(X25519(R.priv, D.x25519_pub), "stash-epoch-wrap" ‖ R.x25519_pub ‖ D.x25519_pub),
    │                 pt  = epoch_secret)
-   ├─ signs EPOCH_ROTATE { epoch = N+1, removed = C, wraps = {A: wrap[A], B: wrap[B], R: wrap[R]} }
+   ├─ signs EPOCH_ROTATE { epoch = N+1, leaves = [every removal R knows, C's last], wraps = {A: wrap[A], B: wrap[B], R: wrap[R]} }
    └─ appends to the log, propagates like any other entry (LAN direct or mailbox)
 ```
+
+The rotation carries the signed removals themselves, and a receiver applies them before
+anything else. A member that was offline for the removal therefore learns of it from the
+same message that moves it to the new epoch, and drops whatever `C` sends it afterwards.
+Without that, `C` could answer such a member with a rotation or catch-up of its own and
+pull it onto an epoch only `C` controls. A leave inside a rotation also counts if its
+remover has been removed since, so the order in which a device hears of two removals
+makes no difference.
+
+The wrap key takes both public keys, sender first, so the two directions of a pair use
+different keys and a wrap can't be handed back to its sender as the other's. The same
+holds for the control channel (section 9.6).
 
 `C` receives the `EPOCH_ROTATE` event same as everyone — hiding control-plane metadata
 from a removed device is not a goal — but has no `wrap[C]` entry and cannot derive
@@ -289,12 +304,26 @@ against content AEAD, or vice versa:
 
 Membership churn in a personal-device group is rare, so this favors simplicity over
 throughput rather than attempting an atomic multi-way commit (à la MLS/TreeKEM). If two
-devices concurrently remove two different peers, both `EPOCH_ROTATE` events are valid
-and replicate; every device that observes both applies only the one with the higher
-epoch (deterministic tiebreak by log-entry hash) and treats it as still needing to fold
-in the other removal. Whichever device notices the fold-in is incomplete just issues a
-follow-up rotation. Given expected group sizes (a handful of personal devices) this
-costs at most one extra round of wraps and never risks correctness.
+devices concurrently remove two different peers, both `EPOCH_ROTATE` events carry the
+same epoch number and different secrets. A device that sees both
+(`Engine::apply_epoch_rotation`):
+
+* applies the removals of both;
+* keeps the lower of the two secrets, so everyone in both rotations is on the same one
+  again and can keep syncing;
+* knows that secret was wrapped for a device the other rotation removed. The remaining
+  member with the lowest device id therefore rotates once more, to an epoch wrapped only
+  for the members left. The same member rotates after a device leaves on its own, and
+  whenever a rotation that didn't move it brings a removal it hadn't heard of.
+
+A second copy of a rotation (same epoch, same secret) and an older one change nothing.
+Given expected group sizes (a handful of personal devices) this costs one extra round
+of wraps.
+
+**Limitation — mutual removal:** if two members remove *each other* at once, each
+remaining device follows whichever removal it hears first, and the group splits.
+Letting a removed device's removals count would let a lost device take revenge on the
+one that removed it, so this stays first-come.
 
 **Limitation — no quorum on removal, symmetric power:** any active member can call
 `initiate_rotation` and evict any other active member unilaterally — there is no

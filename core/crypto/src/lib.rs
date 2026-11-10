@@ -83,15 +83,28 @@ impl DeviceIdentity {
         self.signing_key.sign(message).to_bytes()
     }
 
+    /// The key for what `sender` seals for `recipient`. Both public keys go
+    /// into the derivation, so the two directions of a pair use different
+    /// keys and a message can't be handed back to its sender as the other's.
+    fn pairwise_key(&self, their_public: &[u8; 32], label: &[u8], sending: bool) -> [u8; 32] {
+        let shared = self.x25519_secret.diffie_hellman(&X25519Public::from(*their_public));
+        let own_public = self.x25519_public_bytes();
+        let (sender, recipient) = if sending {
+            (&own_public, their_public)
+        } else {
+            (their_public, &own_public)
+        };
+        let info = [label, sender.as_slice(), recipient.as_slice()].concat();
+        hkdf_derive(shared.as_bytes(), &info)
+    }
+
     /// X25519 ECDH + HKDF + AEAD. Returns `(nonce, ciphertext)`.
     pub fn wrap_secret(
         &self,
         recipient_x25519_public: &[u8; 32],
         secret: &[u8; 32],
     ) -> Result<([u8; 12], Vec<u8>), CryptoError> {
-        let their_public = X25519Public::from(*recipient_x25519_public);
-        let shared = self.x25519_secret.diffie_hellman(&their_public);
-        let wrap_key = hkdf_derive(shared.as_bytes(), b"stash-epoch-wrap");
+        let wrap_key = self.pairwise_key(recipient_x25519_public, b"stash-epoch-wrap", true);
         let nonce = random_nonce();
         let ciphertext = aead_seal(&wrap_key, &nonce, secret)?;
         Ok((nonce, ciphertext))
@@ -103,9 +116,7 @@ impl DeviceIdentity {
         nonce: &[u8; 12],
         ciphertext: &[u8],
     ) -> Result<[u8; 32], CryptoError> {
-        let their_public = X25519Public::from(*sender_x25519_public);
-        let shared = self.x25519_secret.diffie_hellman(&their_public);
-        let wrap_key = hkdf_derive(shared.as_bytes(), b"stash-epoch-wrap");
+        let wrap_key = self.pairwise_key(sender_x25519_public, b"stash-epoch-wrap", false);
         let plaintext = aead_open(&wrap_key, nonce, ciphertext)?;
         plaintext.try_into().map_err(|_| CryptoError::Aead)
     }
@@ -117,9 +128,7 @@ impl DeviceIdentity {
         recipient_x25519_public: &[u8; 32],
         plaintext: &[u8],
     ) -> Result<([u8; 12], Vec<u8>), CryptoError> {
-        let their_public = X25519Public::from(*recipient_x25519_public);
-        let shared = self.x25519_secret.diffie_hellman(&their_public);
-        let key = hkdf_derive(shared.as_bytes(), b"stash-pairwise-wrap");
+        let key = self.pairwise_key(recipient_x25519_public, b"stash-pairwise-wrap", true);
         let nonce = random_nonce();
         let ciphertext = aead_seal(&key, &nonce, plaintext)?;
         Ok((nonce, ciphertext))
@@ -132,9 +141,7 @@ impl DeviceIdentity {
         nonce: &[u8; 12],
         ciphertext: &[u8],
     ) -> Result<Vec<u8>, CryptoError> {
-        let their_public = X25519Public::from(*sender_x25519_public);
-        let shared = self.x25519_secret.diffie_hellman(&their_public);
-        let key = hkdf_derive(shared.as_bytes(), b"stash-pairwise-wrap");
+        let key = self.pairwise_key(sender_x25519_public, b"stash-pairwise-wrap", false);
         aead_open(&key, nonce, ciphertext)
     }
 }
@@ -322,6 +329,16 @@ mod tests {
                 .unwrap_bytes(&sender.x25519_public_bytes(), &nonce, &ciphertext)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_message_cannot_be_handed_back_to_its_sender() {
+        let a = DeviceIdentity::generate();
+        let b = DeviceIdentity::generate();
+        let (nonce, ciphertext) = a.wrap_bytes(&b.x25519_public_bytes(), b"from a").unwrap();
+        // As if B had sent it to A.
+        assert!(a.unwrap_bytes(&b.x25519_public_bytes(), &nonce, &ciphertext).is_err());
+        assert!(b.unwrap_bytes(&a.x25519_public_bytes(), &nonce, &ciphertext).is_ok());
     }
 
     #[test]

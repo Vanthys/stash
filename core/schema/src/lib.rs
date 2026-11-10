@@ -9,7 +9,7 @@ use serde_big_array::BigArray;
 /// only sync with equal versions. The relay carries these messages as opaque
 /// bytes, so its own API is versioned separately. `golden_tests` fails when
 /// an encoding changes, as a reminder.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 pub type DeviceId = [u8; 32];
 
@@ -407,7 +407,10 @@ pub struct EpochWrap {
 pub struct EpochRotate {
     pub epoch: u64,
     pub initiator: DeviceId,
-    pub removed: DeviceId,
+    /// Every removal the initiator knows, in the order it applied them. A
+    /// receiver applies them before anything else, so a device this epoch
+    /// shuts out can't reach a member that hasn't heard of its removal yet.
+    pub leaves: Vec<MembershipOp>,
     pub wraps: Vec<EpochWrap>,
     #[serde(with = "BigArray")]
     pub signature: [u8; 64],
@@ -420,7 +423,9 @@ impl EpochRotate {
         buf.extend_from_slice(b"stash-epoch-rotate");
         buf.extend_from_slice(&self.epoch.to_be_bytes());
         buf.extend_from_slice(&self.initiator);
-        buf.extend_from_slice(&self.removed);
+        let leaves = wire::encode(&self.leaves).unwrap_or_default();
+        buf.extend_from_slice(&(leaves.len() as u32).to_be_bytes());
+        buf.extend_from_slice(&leaves);
         buf.extend_from_slice(&(self.wraps.len() as u32).to_be_bytes());
         for wrap in &self.wraps {
             buf.extend_from_slice(&wrap.recipient);
@@ -646,7 +651,11 @@ mod signed_type_wire_tests {
         let rotate = EpochRotate {
             epoch: 2,
             initiator: [1u8; 32],
-            removed: [2u8; 32],
+            leaves: vec![MembershipOp::Leave {
+                device_id: [2u8; 32],
+                removed_by: [1u8; 32],
+                signature: [6u8; 64],
+            }],
             wraps: vec![EpochWrap {
                 recipient: [3u8; 32],
                 nonce: [4u8; 12],
@@ -745,7 +754,7 @@ mod golden_tests {
     #[test]
     fn protocol_version() {
         assert_eq!(
-            PROTOCOL_VERSION, 2,
+            PROTOCOL_VERSION, 3,
             "update the golden bytes below together with the version"
         );
     }
