@@ -4,9 +4,10 @@
 //! timestamp. Group names are a second LWW map, keyed by group id.
 //! See technical.md section 5.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use stash_schema::{GroupId, HlcTimestamp, ItemId, ItemOp, StashItem};
+use stash_schema::{GroupId, HlcTimestamp, ItemId, ItemOp, StashItem, wire};
 
 /// Time-sortable UUID v7.
 pub fn new_item_id() -> ItemId {
@@ -87,11 +88,15 @@ impl ItemLog {
             None => {
                 self.active.insert(item.item_id, item);
             }
-            // LWW on modified_at, tiebreak on (created_at, item_id) so all replicas pick the same winner.
+            // LWW on modified_at. Two edits can carry the same one, so the
+            // encoded item breaks the tie and all replicas pick the same winner.
             Some(current) => {
-                if (item.modified_at, item.created_at, item.item_id)
-                    > (current.modified_at, current.created_at, current.item_id)
-                {
+                let newer = match item.modified_at.cmp(&current.modified_at) {
+                    Ordering::Greater => true,
+                    Ordering::Less => false,
+                    Ordering::Equal => item != *current && wire::encode(&item).ok() > wire::encode(current).ok(),
+                };
+                if newer {
                     self.active.insert(item.item_id, item);
                 }
             }
@@ -188,6 +193,21 @@ mod tests {
         out_of_order.apply(ItemOp::Add(late_edit));
         out_of_order.apply(ItemOp::Add(early_edit));
         assert_eq!(out_of_order.get(&id).unwrap().text, "v2");
+    }
+
+    #[test]
+    fn two_edits_with_the_same_timestamp_converge() {
+        let id = [6u8; 16];
+        let (one, two) = (item(id, 1, 5, "one"), item(id, 1, 5, "two"));
+
+        let mut first = ItemLog::new();
+        first.apply(ItemOp::Add(one.clone()));
+        first.apply(ItemOp::Add(two.clone()));
+        let mut second = ItemLog::new();
+        second.apply(ItemOp::Add(two));
+        second.apply(ItemOp::Add(one));
+
+        assert_eq!(first.get(&id), second.get(&id));
     }
 
     #[test]

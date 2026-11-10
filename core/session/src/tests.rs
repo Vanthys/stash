@@ -1063,18 +1063,19 @@ async fn a_peers_join_and_removal_arrive_as_events() {
 
     a.remove_member(c_id).await.unwrap();
     b.sync_now().await.unwrap();
-    let epoch = next_event(&mut events, |e| match e {
-        SessionEvent::EpochChanged(epoch) => Some(epoch),
-        _ => None,
-    })
-    .await;
-    assert!(epoch > 0);
+    // The rotation carries the removal, which is applied first.
     let left = next_event(&mut events, |e| match e {
         SessionEvent::MemberLeft(device_id) => Some(device_id),
         _ => None,
     })
     .await;
     assert_eq!(left, c_id);
+    let epoch = next_event(&mut events, |e| match e {
+        SessionEvent::EpochChanged(epoch) => Some(epoch),
+        _ => None,
+    })
+    .await;
+    assert!(epoch > 0);
 }
 
 #[tokio::test]
