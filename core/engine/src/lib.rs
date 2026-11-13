@@ -9,14 +9,14 @@ use stash_crdt::{
     ControlError, EnvelopeError, EpochState, HlcClock, ItemLog, MembershipSet, PairingError, RotationError,
     RotationOutcome, accept_pair_request as crdt_accept_pair_request,
     apply_catchup_response as crdt_apply_catchup_response, apply_pair_response as crdt_apply_pair_response,
-    apply_rotation, handle_catchup_request as crdt_handle_catchup_request, initiate_rotation, new_item_id,
-    open_log_entry, seal_log_entry, self_signed_join, signed_leave, verify_rotation,
+    apply_rotation, initiate_rotation, new_item_id, open_log_entry, reconcile, seal_log_entry, self_signed_join,
+    signed_leave, verify_rotation, wrap_current_epoch,
 };
 use stash_crypto::{CryptoError, DeviceIdentity};
 use stash_schema::{
-    Attachment, BlobId, DeviceId, DevicePublicIdentity, EpochCatchupRequest, EpochCatchupResponse, EpochRotate,
-    GroupId, ItemId, ItemOp, LogEntry, MAX_INLINE_TEXT, MailboxToken, MembershipOp, PairResponse, RelayUse,
-    SealedBytes, StashItem, Transports, WireEnvelope,
+    Attachment, BlobId, DeviceId, DevicePublicIdentity, Digest, EpochCatchupResponse, EpochRotate, GroupId, IdEntry,
+    IdList, ItemId, ItemOp, LogEntry, MAX_INLINE_TEXT, MailboxToken, MembershipOp, PairResponse, RelayUse, SealedBytes,
+    StashItem, Transports, WireEnvelope,
 };
 use stash_search::{GroupKey, Query, SearchIndex};
 use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, StorageError, StorageKey, TransportsStore};
@@ -62,6 +62,8 @@ pub struct Engine {
     transports_changes: Vec<DeviceId>,
     /// Blobs this device has that members asked for, see `take_blob_requests`.
     blob_requests: Vec<BlobId>,
+    /// Reconciliation messages from members, see `take_reconcile`.
+    reconcile_inbox: Vec<(DeviceId, Reconcile)>,
 }
 
 #[derive(Debug)]
@@ -216,12 +218,31 @@ pub enum InboundEvent {
     ItemApplied,
     MembershipApplied,
     EpochRotationApplied(RotationOutcome),
-    /// Send `response` back via `seal_for_control`: the requester isn't on
-    /// the current epoch.
-    CatchupRequestReceived(EpochCatchupResponse),
     CatchupResponseApplied,
     TransportsApplied,
     BlobWanted,
+    /// Kept for `take_reconcile`.
+    Reconcile,
+}
+
+/// A member's part in finding out what this device and it hold differently.
+/// Answered by the caller, see `Engine::answer_digest`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reconcile {
+    Digest(Digest),
+    IdList(IdList),
+    Wanted(Vec<ItemId>),
+}
+
+/// What to send a member whose digest differs from this device's.
+#[derive(Debug, Default)]
+pub struct DigestAnswer {
+    /// For the control channel, which it can open on any epoch: the
+    /// membership history and the current epoch if it's behind, then the id
+    /// lists of the buckets that differ.
+    pub control: Vec<LogEntry>,
+    /// Every group name, if those differ.
+    pub names: Vec<ItemOp>,
 }
 
 impl Engine {
@@ -247,6 +268,7 @@ impl Engine {
             rotations: Vec::new(),
             transports_changes: Vec::new(),
             blob_requests: Vec::new(),
+            reconcile_inbox: Vec::new(),
             item_store: None,
             blob_store: None,
             membership_store: None,
@@ -371,6 +393,7 @@ impl Engine {
             rotations: Vec::new(),
             transports_changes: Vec::new(),
             blob_requests: Vec::new(),
+            reconcile_inbox: Vec::new(),
             item_store: Some(item_store),
             blob_store: Some(blob_store),
             membership_store: Some(membership_store),
@@ -768,26 +791,113 @@ impl Engine {
         self.epoch.as_ref().is_none_or(|current| epoch > current.epoch)
     }
 
-    /// technical.md §9.4. `known_epoch` is 0 when this device has none.
-    pub fn request_catchup(&self) -> EpochCatchupRequest {
-        EpochCatchupRequest {
-            requester: self.identity.device_id(),
-            known_epoch: self.epoch.as_ref().map(|e| e.epoch).unwrap_or(0),
+    /// The current epoch wrapped for `device_id`, unasked, for a member that
+    /// may have missed a rotation (technical.md §9.4). It ignores one that
+    /// isn't newer. Errors for a device that isn't an active member.
+    pub fn catchup_response_for(&self, device_id: DeviceId) -> Result<EpochCatchupResponse, RotationError> {
+        let current = self.epoch.as_ref().ok_or(RotationError::NotActiveMember)?;
+        wrap_current_epoch(&self.identity, &self.membership, current, device_id)
+    }
+
+    // --- Reconciliation ---------------------------------------------------
+
+    /// What this device holds, as hashes, to send every member now and then.
+    pub fn digest(&self, now_ms: u64) -> Digest {
+        Digest {
+            epoch: self.epoch.as_ref().map_or(0, |e| e.epoch),
+            membership: reconcile::membership_hash(&self.membership.history()),
+            group_names: self.items.group_names_hash(),
+            buckets: self.items.bucket_hashes(now_ms),
         }
     }
 
-    /// The current epoch wrapped for `device_id`, unasked, for a member that
-    /// may have missed a rotation. It ignores one that isn't newer.
-    pub fn catchup_response_for(&self, device_id: DeviceId) -> Result<EpochCatchupResponse, RotationError> {
-        self.handle_catchup_request(&EpochCatchupRequest {
-            requester: device_id,
-            known_epoch: 0,
-        })
+    /// Reconciliation messages from active members since the last call, in order.
+    pub fn take_reconcile(&mut self) -> Vec<(DeviceId, Reconcile)> {
+        std::mem::take(&mut self.reconcile_inbox)
     }
 
-    pub fn handle_catchup_request(&self, request: &EpochCatchupRequest) -> Result<EpochCatchupResponse, RotationError> {
-        let current = self.epoch.as_ref().ok_or(RotationError::NotActiveMember)?;
-        crdt_handle_catchup_request(&self.identity, &self.membership, current, request)
+    /// What `sender` needs, going by its digest. A member behind on the
+    /// epoch or the membership gets those, over the control channel. Items
+    /// are only compared on the same epoch: it couldn't open them otherwise.
+    /// At most `max_lists` buckets are listed, newest first, in lists of
+    /// `max_entries`. The rest follow its next digest.
+    pub fn answer_digest(
+        &self,
+        now_ms: u64,
+        sender: DeviceId,
+        theirs: &Digest,
+        max_lists: usize,
+        max_entries: usize,
+    ) -> DigestAnswer {
+        let mut answer = DigestAnswer::default();
+        if !self.is_active_member(&sender) || self.is_removed() {
+            return answer;
+        }
+        let ours = self.digest(now_ms);
+        let behind = theirs.epoch < ours.epoch;
+        if behind || theirs.membership != ours.membership {
+            answer
+                .control
+                .extend(self.membership_history().into_iter().map(LogEntry::Membership));
+        }
+        if behind && let Ok(response) = self.catchup_response_for(sender) {
+            answer.control.push(LogEntry::EpochCatchupResponse(response));
+        }
+        if theirs.epoch != ours.epoch {
+            return answer;
+        }
+        let ours_by_bucket: HashMap<u32, [u8; 32]> = ours.buckets.iter().copied().collect();
+        let theirs_by_bucket: HashMap<u32, [u8; 32]> = theirs.buckets.iter().copied().collect();
+        let mut differing: Vec<u32> = ours_by_bucket
+            .keys()
+            .chain(theirs_by_bucket.keys())
+            .filter(|bucket| ours_by_bucket.get(bucket) != theirs_by_bucket.get(bucket))
+            .copied()
+            .collect();
+        differing.sort_unstable_by(|a, b| b.cmp(a));
+        differing.dedup();
+        for bucket in differing.into_iter().take(max_lists) {
+            answer.control.extend(
+                self.items
+                    .id_lists(now_ms, bucket, None, None, true, max_entries)
+                    .into_iter()
+                    .map(LogEntry::IdList),
+            );
+        }
+        if theirs.group_names != ours.group_names {
+            answer.names = self.group_name_ops().collect();
+        }
+        answer
+    }
+
+    /// What a member's id list has that this device lacks, and whether this
+    /// device holds more in the list's range.
+    pub fn compare_id_list(&self, now_ms: u64, list: &IdList) -> reconcile::Comparison {
+        self.items.compare(now_ms, list)
+    }
+
+    /// This device's own lists over the range of `list`, to send back.
+    pub fn id_lists_over(&self, now_ms: u64, list: &IdList, max_entries: usize) -> Vec<IdList> {
+        self.items
+            .id_lists(now_ms, list.bucket, list.after, list.to, false, max_entries)
+    }
+
+    /// Whether this device still lacks what `entry` names.
+    pub fn lacks(&self, entry: &IdEntry) -> bool {
+        self.items.lacks(entry)
+    }
+
+    /// The op that brings a member up to date on each id it asked for.
+    pub fn ops_for_items(&self, now_ms: u64, item_ids: &[ItemId]) -> Vec<ItemOp> {
+        self.items.ops_for(now_ms, item_ids)
+    }
+
+    fn receive_reconcile(&mut self, sender_id: DeviceId, message: Reconcile) -> InboundEvent {
+        // Nothing to work out with a device removed since.
+        if self.is_active_member(&sender_id) && sender_id != self.device_id() {
+            self.reconcile_inbox.push((sender_id, message));
+        }
+        InboundEvent::Reconcile
     }
 
     pub fn apply_catchup_response(
@@ -1314,10 +1424,6 @@ impl Engine {
                 }
                 Ok(InboundEvent::EpochRotationApplied(outcome))
             }
-            LogEntry::EpochCatchupRequest(request) => {
-                let response = self.handle_catchup_request(&request)?;
-                Ok(InboundEvent::CatchupRequestReceived(response))
-            }
             LogEntry::EpochCatchupResponse(response) => {
                 let sender_x25519 = self
                     .membership
@@ -1350,6 +1456,9 @@ impl Engine {
                 }
                 Ok(InboundEvent::BlobWanted)
             }
+            LogEntry::Digest(digest) => Ok(self.receive_reconcile(sender_id, Reconcile::Digest(digest))),
+            LogEntry::IdList(list) => Ok(self.receive_reconcile(sender_id, Reconcile::IdList(list))),
+            LogEntry::ItemsWanted(item_ids) => Ok(self.receive_reconcile(sender_id, Reconcile::Wanted(item_ids))),
         }
     }
 }

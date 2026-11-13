@@ -217,9 +217,9 @@ impl Session {
         Some(snapshot)
     }
 
-    /// Re-broadcasts every active item and re-uploads every blob. Needed because the
-    /// relay mailbox is a bounded ring buffer, so late joiners miss old broadcasts and
-    /// failed uploads never retry. Returns the item count.
+    /// Re-broadcasts every active item and re-uploads every blob within the
+    /// upload limit. By hand: digests bring a member what the relay lost
+    /// without it, see `reconcile`. Returns the item count.
     pub async fn resync_all(&self) -> Result<usize, SessionError> {
         self.uploaded.lock().unwrap().clear();
         let (item_ids, sealed_names) = {

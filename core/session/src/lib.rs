@@ -10,6 +10,7 @@ mod lan;
 mod members;
 mod nearby;
 mod pairing;
+mod reconcile;
 mod syncing;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -354,6 +355,10 @@ pub struct Session {
     blob_requests: StdMutex<Vec<BlobId>>,
     /// Held while those uploads and downloads run, so only one run does.
     transfers: AsyncMutex<()>,
+    /// What this device lacks from each member, see `reconcile`.
+    reconciling: StdMutex<reconcile::Reconciling>,
+    /// Held by the background reconciliation, so only one runs.
+    reconcile_run: AsyncMutex<()>,
     /// Membership messages the relay didn't take, oldest first. Session-local.
     unsent: StdMutex<Vec<(Outbound, String)>>,
     /// Per member, see `Held`.
@@ -403,6 +408,8 @@ impl Session {
             wanted: StdMutex::default(),
             blob_requests: StdMutex::default(),
             transfers: AsyncMutex::new(()),
+            reconciling: StdMutex::default(),
+            reconcile_run: AsyncMutex::new(()),
             unsent: StdMutex::default(),
             held: StdMutex::default(),
             paused: AsyncMutex::new(None),
@@ -574,6 +581,7 @@ impl Session {
         let rotations = engine.take_rotations();
         let transports_changed = engine.take_transports_changes();
         let blob_requests = engine.take_blob_requests();
+        let reconcile = engine.take_reconcile();
         drop(engine);
         // Uploaded by `run_transfers`.
         self.blob_requests.lock().unwrap().extend(blob_requests);
@@ -590,6 +598,7 @@ impl Session {
             self.announce_transports(Some(device_id)).await;
             self.flush_held(device_id).await;
         }
+        self.reconcile_inbound(reconcile).await;
     }
 }
 

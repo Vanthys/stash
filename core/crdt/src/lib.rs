@@ -9,6 +9,7 @@ pub mod envelope;
 pub mod hlc;
 pub mod items;
 pub mod pairing;
+pub mod reconcile;
 pub mod rotation;
 
 pub use control::{ControlError, control_token, open_control_entry, seal_control_entry};
@@ -21,5 +22,5 @@ pub use pairing::{
 };
 pub use rotation::{
     EpochState, MembershipSet, RotationError, RotationOutcome, apply_catchup_response, apply_rotation,
-    handle_catchup_request, initiate_rotation, self_signed_join, signed_leave, verify_rotation,
+    initiate_rotation, self_signed_join, signed_leave, verify_rotation, wrap_current_epoch,
 };

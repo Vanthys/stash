@@ -177,7 +177,11 @@ Routing is per recipient: each envelope goes to a member over the LAN when it's 
 * **Presence:** the advert's TXT record carries only `HMAC(lan_key, "presence:" ‖ device_id ‖ epoch ‖ hour)`, with `lan_key = HKDF(epoch_secret, "stash-lan")`. Members match it against every member's token for this hour and the ones either side, to allow for clock skew, under the current epoch and the one before it, so a member that missed the last rotation is still found and caught up; every address in the advert is tried, IPv4 first; anyone else sees bytes that change every hour and every epoch. The instance name is random per run. mDNS reports an advert only once, so one that matches no member is kept and checked again when membership or the epoch changes, e.g. right after joining.
 * **No TLS:** frames are the same sealed, signed envelopes the relay carries, so the connection adds no confidentiality or authenticity of its own. Unknown senders are rejected when the envelope is opened.
 * **Delivery ack:** anyone can replay an advert with their own address. So a connection is one exchange: the sender writes its frames and closes its side, and the receiver applies them and, only if every one applied, answers with an Ed25519 signature over all of them. A frame it can't open yet, for example from an epoch it hasn't caught up to, gets no ack, so the envelope also waits in the relay mailbox. The sender counts the delivery only if the intended member signed it, and otherwise uses the relay and passes over the peer for 30 seconds. The ack is signed, not keyed to the epoch, so it also works between devices on different epochs, which is when rotations and catch-up messages travel.
-* **Catch-up:** when a member appears on the network, each side sends its transports, its whole membership history and the current epoch wrapped for that member (control frames, applied first, so a member that missed a rotation can open the rest), then every item, removal and group name, in deliveries of about 256 KiB, each acked. Then it resends its unsent membership messages and unsynced items. The full set goes over the LAN only, never to the relay: what a polling member missed is already in its mailbox, and what was held for one is covered. A member whose delivery failed is caught up again once its cooldown runs out, when it's found again, when this device moves to a new epoch, or on "Sync now".
+* **Catch-up:** when a member appears on the network, each side sends its transports, its whole membership history and the current epoch wrapped for that member (control frames, applied first, so a member that missed a rotation can open the rest), then every item, removal and group name, in deliveries of about 256 KiB, each acked. Then it resends its unsent membership messages and unsynced items. The full set goes over the LAN only, never to the relay, where devices reconcile instead (next point). A member whose delivery failed is caught up again once its cooldown runs out, when it's found again, when this device moves to a new epoch, or on "Sync now".
+* **Reconciliation over the relay:** the relay is lossy. It drops messages that are older than its retention or more than a mailbox holds, and a device that moved to a new epoch never reads its old mailbox again. So devices repair themselves, and a lost message only delays convergence until the next digest:
+  * **Digest.** Each device sends every member a `DIGEST` when it starts syncing and then every 30 minutes, or every third of the relay's mailbox retention if that is shorter (from `/health`, at least every minute). It holds the sender's epoch number, a hash over its membership history, a hash over its group names, and one hash per bucket over `(item_id, modified_at)` of the items and the ids of the removals in it. An item's bucket is the 30 days its id was made in (ids are UUID v7), so old buckets stop changing. Expired items are left out. Devices that hold the same exchange nothing else.
+  * **Control channel.** Digests, id lists and requests travel on the control channel (section 9.6), so they reach a member on another epoch and aren't pushed out by a burst of items. A member that sees a lower epoch in a digest answers with its membership history and the current epoch secret wrapped for the sender (`EPOCH_CATCHUP_RESPONSE`), if the sender is still a member. One that sees another membership hash answers with its history.
+  * **Repair.** Items are only compared between members on the same epoch. For each bucket whose hash differs (at most 16 per digest, newest first), the receiver sends an `ID_LIST`: the ids it holds there with their versions, in lists of at most 2000 that each say which id range they cover. The other side compares, asks for what it lacks with `ITEMS_WANTED`, and sends its own list back if it holds something the first one lacks. Requests are small batches: at most 64 ids, or a quarter of what the relay's mailboxes hold if that is less. The next batch goes out when the last one has arrived, or after 2 minutes. Each id is answered with the item or its removal as an ordinary `LOG_PUSH`. Group names that differ are all sent again.
 * **Blobs:** a device opening an attachment it doesn't have asks nearby members first (`BlobRequest`, answered in 1 MiB chunks), then the relay. If neither has it, it asks every member to upload it (`BLOB_WANTED`, section 4). The blob store is content-addressed, so wrong bytes never land under the requested id.
 * **Nearby pairing** (`core/session/src/nearby.rs`): a device on the join screen advertises a separate service, `_stash-pair._tcp`, with the name it suggests (unverified) and its own listener. A member on the invite screen browses for it and connects. On that one connection (`PairFrame`):
   1. The inviter sends a commitment `HMAC("stash-pair-commit", inviter_join ‖ nonce_i)`.
@@ -197,9 +201,11 @@ Routing is per recipient: each envelope goes to a member over the LAN when it's 
 | --- | --- | --- |
 | **Membership** | `PAIR_REQUEST` / `_RESPONSE` | Out-of-band QR/code handshake establishing shared group secrets, or the same over a direct connection with a compared 6-digit code (nearby pairing, section 6). |
 |  | `EPOCH_ROTATE` | Broadcasts a fresh epoch secret after a membership change, individually wrapped (X25519 ECDH) per remaining device. Double-delivered — regular channel *and* every recipient's stable control token. See sections 9 and 9.6. |
-|  | `EPOCH_CATCHUP_REQUEST` / `_RESPONSE` | Lets a device that missed a rotation (offline, or newly joined) request a fresh per-device wrap of the *current* epoch secret from any active peer. Travels exclusively over the control channel — see section 9.6. |
+|  | `EPOCH_CATCHUP_RESPONSE` | A fresh per-device wrap of the *current* epoch secret, sent unasked to a member that missed a rotation: over the LAN in a catch-up, or over the relay when its `DIGEST` shows an older epoch. Travels over the control channel, see section 9.6. |
 | **Sync Log** | `LOG_PUSH` | Pushes a batch of signed item mutations (adds/edits/deletions). |
-|  | `LOG_PULL` | Requests missing log items based on local state vectors. |
+|  | `DIGEST` | Hashes over what the sender holds, sent to every member now and then over the control channel. See section 6. |
+|  | `ID_LIST` | The ids and versions the sender holds in one bucket, in answer to a digest that differs. |
+|  | `ITEMS_WANTED` | Asks for a few items by id. Answered with `LOG_PUSH`. |
 | **Blob Storage** | `BLOB_PUT` | Uploads an encrypted binary attachment with bounded TTL. |
 |  | `BLOB_GET` | Fetches an encrypted blob by its `blob_id`. |
 |  | `BLOB_WANTED` | Sent between devices, in the item log's channel: asks members that have a blob to upload it to the relay. See section 4. |
@@ -226,7 +232,7 @@ just removed).
 ### 9.1 Membership convergence (no consensus needed)
 
 A small `MembershipLog` — an OR-Set of `(device_id, ed25519_public, x25519_public)` —
-replicates through the same `LOG_PUSH`/`LOG_PULL` machinery as the item log (section 6/7).
+replicates through the same `LOG_PUSH` machinery as the item log, and is repaired by the same digests (section 6/7).
 Any device can emit a signed `DeviceJoin` or `DeviceLeave`. This converges the same way
 the item log does; no rotation logic is needed just to agree on membership.
 
@@ -340,23 +346,28 @@ the protocol treats all devices as equally trusted by construction.
 ### 9.4 Self-healing catch-up
 
 A device that was offline during a rotation, or joins after one, wasn't a wrap
-recipient and can't compute `epoch_secret` from history. It asks any reachable peer
-that already holds the current epoch for a fresh wrap targeted at its own key:
+recipient and can't compute `epoch_secret` from history. It doesn't ask for it: it
+can't know it's behind. Any member that holds the current epoch and notices sends it a
+fresh wrap targeted at its key:
 
 ```
-Device D (missing epoch N)                Any peer P holding epoch N
-        │  EPOCH_CATCHUP_REQUEST(D.device_id, N)
+Device D (on epoch N-1)                   Any peer P holding epoch N
+        │  DIGEST(epoch N-1, ...)
         ├───────────────────────────────────────►
         │                                          checks D is active per MembershipLog
-        │  EPOCH_CATCHUP_RESPONSE(wrap[D])         (refuses if D was removed)
+        │  membership history,                     (sends nothing if D was removed)
+        │  EPOCH_CATCHUP_RESPONSE(wrap[D])
         ◄───────────────────────────────────────┤
 ```
 
+Over the LAN the same goes out unasked in every catch-up (section 6). `D` ignores a
+wrap for an epoch that isn't newer than its own.
+
 This makes rotation delivery itself store-and-forward-friendly: `EPOCH_ROTATE`'s wraps
 are only a snapshot at rotation time, but any active member can re-mint a wrap for any
-other active member on demand.
+other active member.
 
-Getting the request and response there at all, though, needs its own channel — see
+Getting the digest and the response there at all, though, needs its own channel — see
 section 9.6. It is *not* "the same way a device catches up on the item log": a device
 missing an epoch can't seal anything under a `content_key` it doesn't have, and can't
 even compute the `mailbox_token` a peer would address a regular message to, since both
@@ -385,7 +396,7 @@ Section 9.4 elided a real problem: a device offline for a rotation can't just "c
 the moment it reconnects" over the regular path, because the message that would tell it
 a rotation happened is itself sealed under the new epoch's `content_key` and addressed
 to the new epoch's `mailbox_token` — both things a device stuck on the *old* epoch
-cannot compute. The rotation announcement, and any catch-up request/response, are
+cannot compute. The rotation announcement, and any catch-up response, are
 therefore unreachable to exactly the device that needs them, by construction. Missing
 one rotation while offline — the normal case for a phone with Wi-Fi off, not an edge
 case — would otherwise mean permanent, silent lockout with no path back except a full
@@ -403,9 +414,9 @@ nothing else does.
 (reaching members who are online right now), and once to every member's control token,
 as a durable breadcrumb a reconnecting device finds by polling its own control token —
 which, unlike its regular mailbox token, it can *always* compute, however far behind it
-has fallen. `PAIR_REQUEST`/`PAIR_RESPONSE`'s siblings, `EPOCH_CATCHUP_REQUEST` and
-`EPOCH_CATCHUP_RESPONSE`, travel *exclusively* this way — there is no other path for
-them, since neither side of that exchange is on the same epoch by definition.
+has fallen. If the relay dropped that breadcrumb too, the device's next `DIGEST` shows
+a member that it is behind, and `EPOCH_CATCHUP_RESPONSE` comes back the same way. There
+is no other path for these, since the two sides aren't on the same epoch.
 
 Content on the control channel is sealed pairwise (X25519 ECDH between sender and
 recipient specifically, same construction as an `EPOCH_WRAP` — see section 9.2), not
@@ -417,6 +428,6 @@ so it doubles as authentication with no separate signature field required.
 correlate a device's control-channel traffic across epochs — unlike a regular
 `mailbox_token`, which is unlinkable and fresh every epoch. The relay still never learns
 a device's actual identity or any message content, only that "the same pseudonymous
-address received control messages more than once." Only rotation announcements and
-catch-up traffic pay this cost; the bulk of traffic (items, membership) stays on the
+address received control messages more than once." Rotation announcements, transports,
+digests and the id lists and requests that follow them pay this cost; the bulk of traffic (items, membership) stays on the
 fully rotating, unlinkable path.

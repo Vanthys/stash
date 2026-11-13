@@ -1,5 +1,5 @@
-//! Stable, epoch-independent channel for `EpochRotate` breadcrumbs and epoch
-//! catch-up, whose two ends by definition don't share an epoch.
+//! Stable, epoch-independent channel for `EpochRotate` breadcrumbs, digests
+//! and epoch catch-up, whose two ends may not share an epoch.
 //!
 //! Trade-off: `control_token` never rotates, so a relay can link a device's
 //! control traffic across epochs. It still learns no identity or content.
@@ -75,7 +75,7 @@ pub fn open_control_entry(
 mod tests {
     use super::*;
     use crate::rotation::self_signed_join;
-    use stash_schema::{EpochCatchupRequest, ItemOp};
+    use stash_schema::ItemOp;
 
     fn membership_of(identities: &[&DeviceIdentity]) -> MembershipSet {
         let mut membership = MembershipSet::new();
@@ -105,10 +105,7 @@ mod tests {
         let recipient = DeviceIdentity::generate();
         let membership = membership_of(&[&sender, &recipient]);
 
-        let entry = LogEntry::EpochCatchupRequest(EpochCatchupRequest {
-            requester: recipient.device_id(),
-            known_epoch: 3,
-        });
+        let entry = LogEntry::ItemsWanted(vec![[3u8; 16]]);
         let envelope = seal_control_entry(&sender, &membership, recipient.device_id(), &entry).unwrap();
         assert_eq!(envelope.control_token, control_token(&recipient.device_id()));
 

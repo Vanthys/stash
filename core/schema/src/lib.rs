@@ -9,7 +9,7 @@ use serde_big_array::BigArray;
 /// only sync with equal versions. The relay carries these messages as opaque
 /// bytes, so its own API is versioned separately. `golden_tests` fails when
 /// an encoding changes, as a reminder.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 pub type DeviceId = [u8; 32];
 
@@ -437,13 +437,8 @@ impl EpochRotate {
     }
 }
 
-/// Sent by a device that missed a rotation, asking a peer for the current epoch secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EpochCatchupRequest {
-    pub requester: DeviceId,
-    pub known_epoch: u64,
-}
-
+/// The current epoch secret, wrapped for a member that missed a rotation.
+/// Sent unasked, to a member whose `Digest` shows an older epoch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EpochCatchupResponse {
     pub epoch: u64,
@@ -508,18 +503,61 @@ impl Transports {
     }
 }
 
+/// What a device holds, as hashes, so a member can tell whether it holds the
+/// same without either sending it all. Sent now and then to every member,
+/// on the control channel, so it also reaches one on another epoch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Digest {
+    /// 0 with none.
+    pub epoch: u64,
+    /// Over the membership history.
+    pub membership: [u8; 32],
+    pub group_names: [u8; 32],
+    /// A hash over the items and removals of each 30 days that has any, by
+    /// when the item was made, in order. See `stash_crdt::reconcile`.
+    pub buckets: Vec<(u32, [u8; 32])>,
+}
+
+/// An item at a version, or its removal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdEntry {
+    pub item_id: ItemId,
+    /// `None` for a removed item.
+    pub modified_at: Option<HlcTimestamp>,
+}
+
+/// Everything the sender holds in a bucket, between two ids. The receiver
+/// asks for what it lacks with `ItemsWanted`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdList {
+    pub bucket: u32,
+    /// The list covers the ids after this one. `None` is from the start.
+    pub after: Option<ItemId>,
+    /// Up to and including this one. `None` is to the end.
+    pub to: Option<ItemId>,
+    /// Sorted by id.
+    pub entries: Vec<IdEntry>,
+    /// Whether a receiver that holds more in this range should send its own
+    /// list back. Not set on such an answer.
+    pub answer: bool,
+}
+
 /// Plaintext of an envelope's ciphertext.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LogEntry {
     Item(ItemOp),
     Membership(MembershipOp),
     EpochRotate(EpochRotate),
-    EpochCatchupRequest(EpochCatchupRequest),
     EpochCatchupResponse(EpochCatchupResponse),
     Transports(Transports),
     /// The sender wants this attachment and couldn't get it. A member that
     /// has it uploads it to the relay.
     BlobWanted(BlobId),
+    Digest(Digest),
+    IdList(IdList),
+    /// Asks for the current version of each item, or its removal. Few at a
+    /// time, so the answers fit the sender's mailbox.
+    ItemsWanted(Vec<ItemId>),
 }
 
 /// `ciphertext` is an encoded `LogEntry` sealed under the epoch's content key.
@@ -688,12 +726,35 @@ mod signed_type_wire_tests {
 
     #[test]
     fn log_entry_wraps_each_variant() {
-        let entry = LogEntry::EpochCatchupRequest(EpochCatchupRequest {
-            requester: [1u8; 32],
-            known_epoch: 5,
-        });
-        let bytes = wire::encode(&entry).unwrap();
-        assert_eq!(wire::decode::<LogEntry>(&bytes).unwrap(), entry);
+        for entry in [
+            LogEntry::BlobWanted([1u8; 32]),
+            LogEntry::Digest(Digest {
+                epoch: 5,
+                membership: [1u8; 32],
+                group_names: [2u8; 32],
+                buckets: vec![(7, [3u8; 32])],
+            }),
+            LogEntry::IdList(IdList {
+                bucket: 7,
+                after: None,
+                to: Some([4u8; 16]),
+                entries: vec![
+                    IdEntry {
+                        item_id: [3u8; 16],
+                        modified_at: Some(9),
+                    },
+                    IdEntry {
+                        item_id: [4u8; 16],
+                        modified_at: None,
+                    },
+                ],
+                answer: true,
+            }),
+            LogEntry::ItemsWanted(vec![[3u8; 16]]),
+        ] {
+            let bytes = wire::encode(&entry).unwrap();
+            assert_eq!(wire::decode::<LogEntry>(&bytes).unwrap(), entry);
+        }
     }
 
     #[test]
@@ -757,7 +818,7 @@ mod golden_tests {
     #[test]
     fn protocol_version() {
         assert_eq!(
-            PROTOCOL_VERSION, 3,
+            PROTOCOL_VERSION, 4,
             "update the golden bytes below together with the version"
         );
     }
@@ -821,6 +882,46 @@ mod golden_tests {
             named_at: 3,
         });
         golden(&entry, "000201010101010101010101010101010101047472697003");
+    }
+
+    #[test]
+    fn reconcile_entries() {
+        golden(
+            &LogEntry::BlobWanted([1u8; 32]),
+            "050101010101010101010101010101010101010101010101010101010101010101",
+        );
+        golden(
+            &LogEntry::Digest(Digest {
+                epoch: 5,
+                membership: [1u8; 32],
+                group_names: [2u8; 32],
+                buckets: vec![(7, [3u8; 32])],
+            }),
+            "06050101010101010101010101010101010101010101010101010101010101010101020202020202020202020202020202020202020202020202020202020202020201070303030303030303030303030303030303030303030303030303030303030303",
+        );
+        golden(
+            &LogEntry::IdList(IdList {
+                bucket: 7,
+                after: None,
+                to: Some([4u8; 16]),
+                entries: vec![
+                    IdEntry {
+                        item_id: [3u8; 16],
+                        modified_at: Some(9),
+                    },
+                    IdEntry {
+                        item_id: [4u8; 16],
+                        modified_at: None,
+                    },
+                ],
+                answer: true,
+            }),
+            "070700010404040404040404040404040404040402030303030303030303030303030303030109040404040404040404040404040404040001",
+        );
+        golden(
+            &LogEntry::ItemsWanted(vec![[3u8; 16]]),
+            "080103030303030303030303030303030303",
+        );
     }
 
     #[test]

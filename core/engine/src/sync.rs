@@ -3,8 +3,8 @@
 //!
 //! `EpochRotate` is delivered twice: on the regular mailbox and on each
 //! member's stable control token. A device that missed a rotation can't read
-//! the regular copy, since it's sealed under the epoch it lacks. Catch-up
-//! requests and responses use the control channel for the same reason.
+//! the regular copy, since it's sealed under the epoch it lacks. Digests
+//! and the epoch they bring back use the control channel for the same reason.
 
 use stash_schema::version::{self, Received, VersionError};
 use stash_schema::{DeviceId, LogEntry, WireEnvelope};

@@ -29,8 +29,14 @@ rediscover in the code.
   scale better.
 - **The relay is lossy, by design.** Its mailboxes are in memory unless
   the operator turns persistence on, and it drops what is old or over its
-  limits. The relay stays disposable. Devices resend (`resync_all`)
-  instead of the relay guaranteeing storage.
+  limits. The relay stays disposable. Devices compare digests and fetch
+  what they lack instead of the relay guaranteeing storage, so a lost
+  message shows up late, by up to the digest interval (30 minutes).
+- **The `synced` flag doesn't know about digests.** An item reads as
+  synced once it was handed to the relay, not once a member's digest
+  shows it arrived.
+- **Tombstones are kept forever.** They could be dropped once every
+  member's digest has them.
 - **Web is not a target.** `app/web/` is unused scaffolding: no wasm build,
   several plugins without web support. Every paired device is a full,
   equal member (technical.md §9.1), and browser storage has no hardware

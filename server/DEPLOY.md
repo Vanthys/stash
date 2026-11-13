@@ -70,7 +70,7 @@ versions and the settings below:
 
 ```sh
 curl http://127.0.0.1:7420/health
-# {"status":"ok","version":"0.1.1","protocol":3,"mailbox_retention_secs":604800,
+# {"status":"ok","version":"0.1.1","protocol":4,"mailbox_retention_secs":604800,
 #  "blob_retention_secs":604800,"mailbox_persistent":false,"max_blob_bytes":104857600,
 #  "max_message_bytes":1048576,"max_mailbox_messages":256}
 ```
@@ -110,8 +110,9 @@ proxy with a lower body limit of its own wins: raise it to match.
 
 - Blobs live in `data/` and expire after the blob retention. Mailbox
   messages are in memory and vanish on restart, unless
-  `STASH_RELAY_PERSIST_MAILBOXES` is on; devices send again what didn't
-  arrive.
+  `STASH_RELAY_PERSIST_MAILBOXES` is on. Devices notice what didn't arrive
+  and fetch it from each other, within about a third of the mailbox
+  retention (30 minutes at most), so a shorter retention means more traffic.
 - Update: `docker compose pull && docker compose up -d`. Logs:
   `docker compose logs -f`. The log starts with a stash logo and the relay
   and protocol versions, so you can tell the instance apart; set

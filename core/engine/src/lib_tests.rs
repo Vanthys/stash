@@ -104,7 +104,7 @@ fn a_late_catchup_response_does_not_roll_the_epoch_back() {
     let c = Engine::new_genesis(DeviceIdentity::generate());
     two_members_and_a_third(&mut a, &mut b, &c);
 
-    let old_answer = a.handle_catchup_request(&b.request_catchup()).unwrap();
+    let old_answer = a.catchup_response_for(b.device_id()).unwrap();
     let (_, rotate_2) = a.remove_device(c.device_id()).unwrap();
     b.apply_epoch_rotation(&rotate_2).unwrap();
 
