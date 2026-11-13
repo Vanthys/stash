@@ -357,7 +357,7 @@ pub struct DevicePublicIdentity {
     pub x25519_public: [u8; 32],
 }
 
-/// Membership change, replicated as an OR-Set. See technical.md section 9.1.
+/// Membership change. A removal is final. See technical.md section 9.1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MembershipOp {
     /// Self-signed by `device` as proof of possession. Admission is gated by pairing, not here.
