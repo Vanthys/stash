@@ -292,6 +292,21 @@ impl MailboxClient {
         Ok(Some(buf))
     }
 
+    /// Whether the relay has the blob, without downloading it.
+    pub async fn has_blob(&self, blob_id: &[u8; 32]) -> Result<bool, TransportError> {
+        let url = format!("{}/blob/{}", self.base_url_or_disabled()?, hex::encode(blob_id));
+        let resp = self
+            .authorize(self.http.head(url))
+            .timeout(HEALTH_TIMEOUT)
+            .send()
+            .await?;
+        match resp.status() {
+            reqwest::StatusCode::NOT_FOUND => Ok(false),
+            status if status.is_success() => Ok(true),
+            status => Err(TransportError::Server(status.as_u16())),
+        }
+    }
+
     /// `LOG_PUSH`.
     pub async fn push(&self, token: &MailboxToken, payload: Vec<u8>) -> Result<(), TransportError> {
         let url = format!("{}/mailbox/{}", self.base_url_or_disabled()?, hex::encode(token));
@@ -414,7 +429,9 @@ mod tests {
         let (base_url, _dir) = spawn_test_relay().await;
         let client = MailboxClient::new(base_url);
 
+        assert!(!client.has_blob(&[9u8; 32]).await.unwrap());
         let blob_id = client.put_blob(b"ciphertext".to_vec()).await.unwrap();
+        assert!(client.has_blob(&blob_id).await.unwrap());
         assert_eq!(client.get_blob(&blob_id).await.unwrap().unwrap(), b"ciphertext");
     }
 

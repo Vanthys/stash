@@ -370,6 +370,11 @@ class ItemsModel extends ChangeNotifier {
     AttachmentView attachment,
   ) => _attachments.bytes(itemId, attachment);
 
+  /// Where each of the item's attachments can be fetched from, by blob id.
+  /// Asks the relay about those this device doesn't have.
+  Future<Map<String, AttachmentLocation>> attachmentLocations(String itemId) =>
+      _attachments.locations(itemId);
+
   /// Null if it has none or can't make one, and, without generating, if
   /// [cancelled] by its turn. A cache miss decrypts the whole attachment.
   Future<Uint8List?> thumbnail(

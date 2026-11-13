@@ -367,34 +367,151 @@ async fn a_synced_peer_can_fetch_an_attachment_it_never_uploaded() {
     assert_eq!(plaintext, b"real bytes");
 }
 
+/// Two paired sessions on one relay, and a client to look at the relay with.
+async fn pair_on(
+    relay_url: &str,
+) -> (
+    Arc<Session>,
+    Arc<Session>,
+    MailboxClient,
+    (tempfile::TempDir, tempfile::TempDir),
+) {
+    let (a, a_dir) = new_session(relay_url).await;
+    let (b, b_dir) = new_unpaired_session(relay_url).await;
+    pair(&a, &b).await;
+    (a, b, MailboxClient::new(relay_url), (a_dir, b_dir))
+}
+
 #[tokio::test]
-async fn an_attachment_the_relay_refuses_as_too_large_is_reported_and_its_item_still_syncs() {
-    for (limit, size) in [(1000, 5000), (2 * 1024 * 1024, 3 * 1024 * 1024)] {
-        let config = stash_server::RelayConfig {
-            max_blob_bytes: limit,
-            ..Default::default()
-        };
-        let (relay_url, _relay_dir) = spawn_relay_with(None, config).await;
-        let (a, _a_dir) = new_session(&relay_url).await;
-        let (b, _b_dir) = new_unpaired_session(&relay_url).await;
-        pair(&a, &b).await;
+async fn an_attachment_over_the_upload_limit_is_uploaded_only_when_a_device_asks() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, b, relay, _dirs) = pair_on(&relay_url).await;
+    a.set_upload_limit(Some(1000));
 
-        let mut events = a.subscribe();
-        let added = add_file(&a, "big.bin", "application/octet-stream", &vec![7u8; size]).await;
-        let synced = a.sync_item(id(&added)).await.unwrap();
-        assert!(synced.synced, "the item goes out without its blob");
-        let message = next_event(&mut events, |e| match e {
-            SessionEvent::SyncError(message) => Some(message),
-            _ => None,
-        })
-        .await;
-        assert!(message.contains("too large"), "unexpected message: {message}");
+    let bytes = vec![7u8; 5000];
+    let added = add_file(&a, "big.bin", "application/octet-stream", &bytes).await;
+    let (item_id, blob_id) = (id(&added), added.item.attachments[0].blob_id);
+    assert!(
+        a.sync_item(item_id).await.unwrap().synced,
+        "the item goes out without its blob"
+    );
+    assert!(!relay.has_blob(&blob_id).await.unwrap());
+    assert_eq!(
+        a.attachment_locations(item_id).await,
+        vec![(blob_id, BlobLocation::ThisDevice)]
+    );
 
-        b.sync_now().await.unwrap();
-        let received = b.items().await;
-        assert_eq!(received.len(), 1);
-        assert_eq!(received[0].item.attachments.len(), 1);
+    b.sync_now().await.unwrap();
+    assert_eq!(b.items().await.len(), 1);
+    assert_eq!(
+        b.attachment_locations(item_id).await,
+        vec![(blob_id, BlobLocation::OtherDevice)]
+    );
+    // Looking without asking, as a thumbnail does, doesn't get it uploaded.
+    assert!(matches!(
+        b.attachment_if_available(item_id, blob_id).await,
+        Err(SessionError::BlobElsewhere)
+    ));
+    a.sync_now().await.unwrap();
+    assert!(!relay.has_blob(&blob_id).await.unwrap());
+    assert!(matches!(
+        b.attachment(item_id, blob_id).await,
+        Err(SessionError::BlobRequested)
+    ));
+    assert!(
+        !relay.has_blob(&blob_id).await.unwrap(),
+        "nobody has seen the request yet"
+    );
+
+    // A gets the request and uploads.
+    a.sync_now().await.unwrap();
+    assert_eq!(
+        b.attachment_locations(item_id).await,
+        vec![(blob_id, BlobLocation::Relay)]
+    );
+
+    // B's next sync brings it in and tells the app.
+    let mut events = b.subscribe();
+    b.sync_now().await.unwrap();
+    next_event(&mut events, |e| match e {
+        SessionEvent::ItemUpsert(s) if s.item.item_id == item_id => Some(()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        b.attachment_locations(item_id).await,
+        vec![(blob_id, BlobLocation::ThisDevice)]
+    );
+    assert_eq!(b.attachment(item_id, blob_id).await.unwrap().unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn an_attachment_within_the_upload_limit_is_uploaded_right_away() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _b, relay, _dirs) = pair_on(&relay_url).await;
+    a.set_upload_limit(Some(5016));
+
+    let added = add_file(&a, "fits.bin", "application/octet-stream", &vec![7u8; 5000]).await;
+    a.sync_item(id(&added)).await.unwrap();
+    assert!(relay.has_blob(&added.item.attachments[0].blob_id).await.unwrap());
+}
+
+#[tokio::test]
+async fn the_relays_own_limit_caps_the_upload_limit() {
+    let config = stash_server::RelayConfig {
+        max_blob_bytes: 1000,
+        ..Default::default()
+    };
+    let (relay_url, _relay_dir) = spawn_relay_with(None, config).await;
+    let (a, b, relay, _dirs) = pair_on(&relay_url).await;
+    a.set_upload_limit(None);
+
+    let mut events = a.subscribe();
+    let added = add_file(&a, "big.bin", "application/octet-stream", &vec![7u8; 5000]).await;
+    let (item_id, blob_id) = (id(&added), added.item.attachments[0].blob_id);
+    assert!(a.sync_item(item_id).await.unwrap().synced);
+    assert!(!relay.has_blob(&blob_id).await.unwrap());
+    // Not tried, so nothing to report.
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, SessionEvent::SyncError(_)), "{event:?}");
     }
+
+    // Asking doesn't get it there either: it stays on the other device.
+    b.sync_now().await.unwrap();
+    assert!(matches!(
+        b.attachment(item_id, blob_id).await,
+        Err(SessionError::BlobRequested)
+    ));
+    a.sync_now().await.unwrap();
+    assert_eq!(
+        b.attachment_locations(item_id).await,
+        vec![(blob_id, BlobLocation::OtherDevice)]
+    );
+}
+
+#[tokio::test]
+async fn a_blob_the_relay_dropped_is_uploaded_again_when_a_device_asks() {
+    let (relay_url, relay_dir) = spawn_test_relay().await;
+    let (a, b, relay, _dirs) = pair_on(&relay_url).await;
+
+    let added = add_file(&a, "photo.png", "image/png", b"real bytes").await;
+    let (item_id, blob_id) = (id(&added), added.item.attachments[0].blob_id);
+    a.sync_item(item_id).await.unwrap();
+    assert!(relay.has_blob(&blob_id).await.unwrap());
+
+    // The relay loses it, as after its retention.
+    let hex = stash_schema::hex::encode(&blob_id);
+    std::fs::remove_file(relay_dir.path().join(&hex[..2]).join(&hex[2..])).unwrap();
+
+    b.sync_now().await.unwrap();
+    assert!(matches!(
+        b.attachment(item_id, blob_id).await,
+        Err(SessionError::BlobRequested)
+    ));
+    a.sync_now().await.unwrap();
+    assert!(relay.has_blob(&blob_id).await.unwrap());
+    b.sync_now().await.unwrap();
+    assert_eq!(b.attachment(item_id, blob_id).await.unwrap().unwrap(), b"real bytes");
 }
 
 #[tokio::test]

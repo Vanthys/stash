@@ -104,7 +104,7 @@ proxy with a lower body limit of its own wins: raise it to match.
 | `502` | The proxy is up but the container isn't: `docker compose ps`, `docker compose logs`. Also check `data/` ownership. |
 | `401` | Passphrase doesn't match the relay's token. |
 | `404` | The URL has a path; it must point at the relay's root. |
-| `413`, or "too large" | An attachment or message is over the relay's limit, or the proxy's. The item still syncs; its attachment is fetched from a nearby device. |
+| `413`, or "too large" | An attachment or message is over the relay's limit, or the proxy's. The item still syncs; its attachment is fetched from a nearby device. Devices normally don't try: they read the limit from `/health`. |
 
 ## Notes
 

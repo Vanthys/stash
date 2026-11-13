@@ -18,6 +18,13 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
 
   static const _backgroundSyncKey = 'stash.background_sync_enabled';
   static const _lanSyncKey = 'stash.lan_sync_enabled';
+  static const _uploadLimitKey = 'stash.upload_limit_bytes';
+
+  /// Attachments up to this size go to the relay right away.
+  static const defaultUploadLimit = 20 * 1024 * 1024;
+
+  /// What [uploadLimit] is stored as when there is none.
+  static const _noUploadLimit = 0;
 
   SyncSummaryView? lastSyncSummary;
   SyncPathView? lastSyncPath;
@@ -27,6 +34,10 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
   /// Syncing with devices on the same network. On by default.
   bool lanSyncOn = false;
   bool syncing = false;
+
+  /// Larger attachments are uploaded to the relay only when another device
+  /// asks for them. Null uploads everything the relay accepts.
+  int? uploadLimit = defaultUploadLimit;
 
   /// Cleared by the next successful poll.
   String? syncError;
@@ -53,6 +64,9 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> attach() async {
     final prefs = await SharedPreferences.getInstance();
+    final storedLimit = prefs.getInt(_uploadLimitKey) ?? defaultUploadLimit;
+    uploadLimit = storedLimit == _noUploadLimit ? null : storedLimit;
+    await _session.handle.setUploadLimit(bytes: uploadLimit);
     if (prefs.getBool(_backgroundSyncKey) ?? false) {
       try {
         await _session.handle.syncStart();
@@ -177,6 +191,14 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_lanSyncKey, on);
+  }
+
+  Future<void> setUploadLimit(int? bytes) async {
+    await _session.handle.setUploadLimit(bytes: bytes);
+    uploadLimit = bytes;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_uploadLimitKey, bytes ?? _noUploadLimit);
   }
 
   /// For newly joined devices. Also retries failed blob uploads.

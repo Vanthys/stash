@@ -127,7 +127,7 @@ pub fn build_router(state: AppState) -> Router {
             "/blob",
             post(put_blob).layer(DefaultBodyLimit::max(state.config.max_blob_bytes)),
         )
-        .route("/blob/:blob_id", get(get_blob))
+        .route("/blob/:blob_id", get(get_blob).head(has_blob))
         .route(
             "/mailbox/:token",
             get(pull_mailbox)
@@ -169,6 +169,19 @@ async fn get_blob(State(state): State<AppState>, Path(blob_id_hex): Path<String>
         Ok(Some(bytes)) => (StatusCode::OK, bytes).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => fail("get_blob failed", e, StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+/// Whether the blob is here, without sending it.
+async fn has_blob(State(state): State<AppState>, Path(blob_id_hex): Path<String>) -> Response {
+    let blob_id = match decode_token_or_bad_request("has_blob", &blob_id_hex) {
+        Ok(id) => id,
+        Err(status) => return status.into_response(),
+    };
+    if state.blobs.lock().unwrap().contains(&blob_id) {
+        StatusCode::OK.into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
     }
 }
 

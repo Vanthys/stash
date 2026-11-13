@@ -50,6 +50,7 @@ impl Session {
                 if summary.applied > 0 {
                     session.report_inbound().await;
                 }
+                session.run_transfers_soon();
                 session.emit(SessionEvent::SyncCompleted { path, summary });
             }
         });
@@ -186,6 +187,9 @@ impl Session {
         let unsynced: Vec<ItemId> = self.pending_sync.lock().unwrap().iter().copied().collect();
         for item_id in unsynced {
             self.sync_item(item_id).await;
+        }
+        if self.has_relay() {
+            self.run_transfers().await;
         }
         pulled
     }

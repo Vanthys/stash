@@ -18,9 +18,46 @@ impl StashHandle {
         Ok(AttachmentView::from(&attachment))
     }
 
-    /// Fetches the blob from the relay if this device doesn't have it yet.
-    /// `Ok(None)` if the item or attachment is gone.
-    pub async fn item_get_attachment(&self, id: String, blob_id: String) -> Result<Option<Vec<u8>>, ApiError> {
-        Ok(self.session.attachment(to_item_id(id)?, to_blob_id(blob_id)?).await?)
+    /// Fetches the blob from a nearby device or the relay if this device
+    /// doesn't have it yet. If neither has it, this errors. With
+    /// `request_if_missing`, the other devices are first asked to upload it:
+    /// it then arrives with a later sync, announced by the item's
+    /// `ItemUpsert`. Pass false for thumbnails, so they don't pull a large
+    /// file to the relay. `Ok(None)` if the item or attachment is gone.
+    pub async fn item_get_attachment(
+        &self,
+        id: String,
+        blob_id: String,
+        request_if_missing: bool,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        let (item_id, blob_id) = (to_item_id(id)?, to_blob_id(blob_id)?);
+        Ok(if request_if_missing {
+            self.session.attachment(item_id, blob_id).await?
+        } else {
+            self.session.attachment_if_available(item_id, blob_id).await?
+        })
+    }
+
+    /// Where each of the item's attachments can be fetched from. Asks the
+    /// relay about those this device doesn't have. Empty if the item is gone.
+    pub async fn item_attachment_locations(&self, id: String) -> Result<Vec<AttachmentLocationView>, ApiError> {
+        Ok(self
+            .session
+            .attachment_locations(to_item_id(id)?)
+            .await
+            .into_iter()
+            .map(|(blob_id, location)| AttachmentLocationView {
+                blob_id: id_string(&blob_id),
+                location: location.into(),
+            })
+            .collect())
+    }
+
+    /// The largest attachment, in bytes, that is uploaded to the relay before
+    /// another device asks for it. Larger ones are uploaded on request.
+    /// `None` uploads everything the relay accepts. Not persisted: set it
+    /// after every start.
+    pub fn set_upload_limit(&self, bytes: Option<i64>) {
+        self.session.set_upload_limit(bytes.map(|b| b.max(0) as u64));
     }
 }

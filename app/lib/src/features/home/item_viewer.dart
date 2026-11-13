@@ -35,6 +35,10 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   String _editBase = '';
   bool _saving = false;
 
+  /// Where the attachments of [_locatedItem] are, by blob id.
+  Future<Map<String, AttachmentLocation>>? _locations;
+  ItemView? _locatedItem;
+
   bool get _editing => _editController != null;
   bool get _dirty => _editing && _editController!.text != _editBase;
 
@@ -177,6 +181,13 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   Widget build(BuildContext context) {
     final service = context.watch<ItemsModel>();
     final item = _item;
+    // Asked again when the item changes: a fetched attachment upserts it.
+    if (!identical(item, _locatedItem) && item.attachments.isNotEmpty) {
+      _locatedItem = item;
+      _locations = service
+          .attachmentLocations(item.id)
+          .catchError((Object _) => <String, AttachmentLocation>{});
+    }
     return PopScope(
       canPop: !_dirty,
       onPopInvokedWithResult: (didPop, _) async {
@@ -360,6 +371,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
                   itemBuilder: (context, i) => _AttachmentTile(
                     item: item,
                     attachment: item.attachments[i],
+                    locations: _locations,
                   ),
                 ),
                 const SliverToBoxAdapter(child: SizedBox(height: 8)),
@@ -401,7 +413,22 @@ class _AttachmentTile extends StatelessWidget {
   final ItemView item;
   final AttachmentView attachment;
 
-  const _AttachmentTile({required this.item, required this.attachment});
+  final Future<Map<String, AttachmentLocation>>? locations;
+
+  const _AttachmentTile({
+    required this.item,
+    required this.attachment,
+    required this.locations,
+  });
+
+  /// Null while it isn't known.
+  static String? _locationLabel(AttachmentLocation? location) =>
+      switch (location) {
+        AttachmentLocation.thisDevice => 'On this device',
+        AttachmentLocation.relay => 'On the relay',
+        AttachmentLocation.otherDevice => 'Only on another device',
+        AttachmentLocation.unknown || null => null,
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -413,7 +440,14 @@ class _AttachmentTile extends StatelessWidget {
             : Icon(kindIcon(attachment.kind)),
       ),
       title: Text(attachment.name, overflow: TextOverflow.ellipsis),
-      subtitle: Text(formatBytes(attachment.sizeBytes)),
+      subtitle: FutureBuilder(
+        future: locations,
+        builder: (context, snapshot) {
+          final where = _locationLabel(snapshot.data?[attachment.blobId]);
+          final size = formatBytes(attachment.sizeBytes);
+          return Text(where == null ? size : '$size · $where');
+        },
+      ),
       trailing: IconButton(
         tooltip: 'Save',
         icon: Icon(saveIcon),

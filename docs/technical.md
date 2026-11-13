@@ -120,7 +120,11 @@ For media files, the binary blob is encrypted with an ephemeral single-use key a
 ```
 
 * **No Swarm Overhead:** Single-shot HTTP/WebSocket PUT/GET operations replace complex chunking networks.
-* **Storage Footprint:** Attachments expire from the relay after its blob retention (7 days by default). A relay refuses blobs over its size limit (100 MB by default); such an item still syncs and its attachment is fetched from a nearby device.
+* **Storage Footprint:** Attachments expire from the relay after its blob retention (7 days by default).
+* **Upload Limit:** A blob goes to the relay with its item only up to a limit: the lower of a setting on the sending device (20 MB by default) and the largest blob the relay reports (100 MB by default). The item itself always syncs right away. There is no hard cap on attachment size.
+* **On Demand:** A larger blob travels over the LAN when devices are near (section 6). Over the relay, a device that opens an attachment neither a nearby device nor the relay has sends `BLOB_WANTED` to every member. A member that has the blob uploads it then, whatever its size, unless the relay already has it or refuses it. The asking device fetches it on a later sync, and asks again after 5 minutes without it. So a large attachment isn't time-decoupled: a device that has it must be online after another asks. Thumbnails never ask.
+* **Repair:** The same request brings back a blob the relay dropped (retention, restart, quota).
+* **Location:** The app shows where each attachment is: on this device, on the relay (asked with `HEAD /blob/<id>`), or only on another device.
 * **Relay Settings:** Retention, mailbox persistence and the size limits are settings of each relay, reported by `/health`. A relay may not keep what it reports, so devices use these values to be efficient and to tell the user, never for correctness.
 
 ---
@@ -174,7 +178,7 @@ Routing is per recipient: each envelope goes to a member over the LAN when it's 
 * **No TLS:** frames are the same sealed, signed envelopes the relay carries, so the connection adds no confidentiality or authenticity of its own. Unknown senders are rejected when the envelope is opened.
 * **Delivery ack:** anyone can replay an advert with their own address. So a connection is one exchange: the sender writes its frames and closes its side, and the receiver applies them and, only if every one applied, answers with an Ed25519 signature over all of them. A frame it can't open yet, for example from an epoch it hasn't caught up to, gets no ack, so the envelope also waits in the relay mailbox. The sender counts the delivery only if the intended member signed it, and otherwise uses the relay and passes over the peer for 30 seconds. The ack is signed, not keyed to the epoch, so it also works between devices on different epochs, which is when rotations and catch-up messages travel.
 * **Catch-up:** when a member appears on the network, each side sends its transports, its whole membership history and the current epoch wrapped for that member (control frames, applied first, so a member that missed a rotation can open the rest), then every item, removal and group name, in deliveries of about 256 KiB, each acked. Then it resends its unsent membership messages and unsynced items. The full set goes over the LAN only, never to the relay: what a polling member missed is already in its mailbox, and what was held for one is covered. A member whose delivery failed is caught up again once its cooldown runs out, when it's found again, when this device moves to a new epoch, or on "Sync now".
-* **Blobs:** a device opening an attachment it doesn't have asks nearby members first (`BlobRequest`, answered in 1 MiB chunks), then the relay. The blob store is content-addressed, so wrong bytes never land under the requested id.
+* **Blobs:** a device opening an attachment it doesn't have asks nearby members first (`BlobRequest`, answered in 1 MiB chunks), then the relay. If neither has it, it asks every member to upload it (`BLOB_WANTED`, section 4). The blob store is content-addressed, so wrong bytes never land under the requested id.
 * **Nearby pairing** (`core/session/src/nearby.rs`): a device on the join screen advertises a separate service, `_stash-pair._tcp`, with the name it suggests (unverified) and its own listener. A member on the invite screen browses for it and connects. On that one connection (`PairFrame`):
   1. The inviter sends a commitment `HMAC("stash-pair-commit", inviter_join ‖ nonce_i)`.
   2. The joiner answers with its join and `nonce_j`.
@@ -198,6 +202,7 @@ Routing is per recipient: each envelope goes to a member over the LAN when it's 
 |  | `LOG_PULL` | Requests missing log items based on local state vectors. |
 | **Blob Storage** | `BLOB_PUT` | Uploads an encrypted binary attachment with bounded TTL. |
 |  | `BLOB_GET` | Fetches an encrypted blob by its `blob_id`. |
+|  | `BLOB_WANTED` | Sent between devices, in the item log's channel: asks members that have a blob to upload it to the relay. See section 4. |
 
 ---
 

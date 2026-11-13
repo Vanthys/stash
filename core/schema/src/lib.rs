@@ -517,6 +517,9 @@ pub enum LogEntry {
     EpochCatchupRequest(EpochCatchupRequest),
     EpochCatchupResponse(EpochCatchupResponse),
     Transports(Transports),
+    /// The sender wants this attachment and couldn't get it. A member that
+    /// has it uploads it to the relay.
+    BlobWanted(BlobId),
 }
 
 /// `ciphertext` is an encoded `LogEntry` sealed under the epoch's content key.

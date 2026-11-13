@@ -67,6 +67,12 @@ class AttachmentStore {
   }
 
   /// For a removed item's attachments.
+  /// Where each of the item's attachments can be fetched from, by blob id.
+  Future<Map<String, AttachmentLocation>> locations(String itemId) async => {
+    for (final view in await _handle().itemAttachmentLocations(id: itemId))
+      view.blobId: view.location,
+  };
+
   void forget(Iterable<AttachmentView> attachments) {
     for (final attachment in attachments) {
       final key = attachment.blobId;
@@ -89,12 +95,18 @@ class AttachmentStore {
     return bytes;
   }
 
-  /// Not cached.
-  Future<Uint8List?> _fetch(String itemId, AttachmentView attachment) async {
+  /// Not cached. If no nearby device and not the relay has it, this throws,
+  /// after asking the other devices to upload it if [request].
+  Future<Uint8List?> _fetch(
+    String itemId,
+    AttachmentView attachment, {
+    bool request = true,
+  }) async {
     try {
       return await _handle().itemGetAttachment(
         id: itemId,
         blobId: attachment.blobId,
+        requestIfMissing: request,
       );
     } finally {
       onDownloadFinished(itemId);
@@ -108,7 +120,8 @@ class AttachmentStore {
   static const _thumbnailWidth = 400;
 
   /// From the cache, or generated in [_thumbnailJobs], which decrypts the
-  /// whole attachment. Null if it has none or can't make one, and, without
+  /// whole attachment. Never asks another device to upload it: a thumbnail
+  /// isn't worth pulling a large file to the relay. Null if it has none or can't make one, and, without
   /// generating, if [cancelled] by its turn.
   Future<Uint8List?> thumbnail(
     String itemId,
@@ -162,7 +175,8 @@ class AttachmentStore {
     AttachmentView attachment,
   ) async {
     final full =
-        _attachments[attachment.blobId] ?? await _fetch(itemId, attachment);
+        _attachments[attachment.blobId] ??
+        await _fetch(itemId, attachment, request: false);
     if (full == null) return null;
     if (!isSvg(attachment.mimeType)) return _downscale(full, _thumbnailWidth);
     final image = await rasterizeSvg(full, _thumbnailWidth);
@@ -178,7 +192,7 @@ class AttachmentStore {
     String itemId,
     AttachmentView attachment,
   ) async {
-    final path = await tempFilePath(itemId, attachment);
+    final path = await tempFilePath(itemId, attachment, request: false);
     if (path == null) return null;
     PdfDocument? document;
     try {
@@ -217,7 +231,7 @@ class AttachmentStore {
     String itemId,
     AttachmentView attachment,
   ) async {
-    final path = await tempFilePath(itemId, attachment);
+    final path = await tempFilePath(itemId, attachment, request: false);
     if (path == null) return null;
     try {
       final summary = await audioSummary(path: path, bars: _waveBars);
@@ -239,7 +253,7 @@ class AttachmentStore {
     String itemId,
     AttachmentView attachment,
   ) async {
-    final path = await tempFilePath(itemId, attachment);
+    final path = await tempFilePath(itemId, attachment, request: false);
     if (path == null) return null;
     try {
       return await FcNativeVideoThumbnail().saveThumbnailToBytes(
@@ -282,8 +296,12 @@ class AttachmentStore {
 
   /// Named after the original file. Plaintext on disk: callers must pass the
   /// path to [releaseTempFile]. The bytes aren't kept in memory, since the
-  /// file already holds them.
-  Future<String?> tempFilePath(String itemId, AttachmentView attachment) async {
+  /// file already holds them. See [_fetch] for [request].
+  Future<String?> tempFilePath(
+    String itemId,
+    AttachmentView attachment, {
+    bool request = true,
+  }) async {
     final dir = await getTemporaryDirectory();
     final name =
         '$_tempFilePrefix${safeFileName(attachment.blobId)}_${safeFileName(attachment.name)}';
@@ -295,7 +313,8 @@ class AttachmentStore {
         return file.path;
       }
       final bytes =
-          _attachments[attachment.blobId] ?? await _fetch(itemId, attachment);
+          _attachments[attachment.blobId] ??
+          await _fetch(itemId, attachment, request: request);
       if (bytes == null) {
         releaseTempFile(file.path);
         return null;

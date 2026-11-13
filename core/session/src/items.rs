@@ -178,8 +178,9 @@ impl Session {
         purged.len()
     }
 
-    /// Uploads the item's blobs this device has, then broadcasts the item, so
-    /// peers never see an attachment they can't fetch yet. The engine lock is
+    /// Uploads the item's blobs this device has, up to the upload limit, then
+    /// broadcasts the item, so peers don't see a small attachment before they
+    /// can fetch it. Larger ones go up when a peer asks. The engine lock is
     /// only held to read and seal, never across a network call. Also the first
     /// sync of an item with attachments. `None` if the item is gone, possibly
     /// removed during the upload.
@@ -240,18 +241,25 @@ impl Session {
         Ok(count)
     }
 
-    /// Uploads every blob of `attachments` that this device has and hasn't
-    /// uploaded yet, one at a time. Progress is summed over the item. Returns
-    /// whether all of them made it. Failures are logged, not propagated.
+    /// Uploads every blob of `attachments` that this device has, hasn't
+    /// uploaded yet and is within the upload limit, one at a time. Progress
+    /// is summed over the item. Returns whether all of them made it.
+    /// Failures are logged, not propagated.
     async fn upload_blobs(&self, item_id: ItemId, attachments: &[Attachment]) -> bool {
         // Without a relay, peers fetch blobs over the LAN when they need them.
         if !self.has_relay() {
             return true;
         }
-        let pending: Vec<&Attachment> = {
+        let mut pending: Vec<&Attachment> = {
             let uploaded = self.uploaded.lock().unwrap();
             attachments.iter().filter(|a| !uploaded.contains(&a.blob_id)).collect()
         };
+        if pending.is_empty() {
+            return true;
+        }
+        // Larger ones wait for a device to ask, see `serve_blob_requests`.
+        let limit = self.upload_limit().await;
+        pending.retain(|a| a.size_bytes + AEAD_TAG_LEN <= limit);
         let total: u64 = pending.iter().map(|a| a.size_bytes + AEAD_TAG_LEN).sum();
         let mut done = 0u64;
         for attachment in pending {

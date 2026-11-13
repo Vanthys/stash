@@ -60,6 +60,8 @@ pub struct Engine {
     rotations: Vec<EpochRotate>,
     /// Members whose transports changed since the last `take_transports_changes`.
     transports_changes: Vec<DeviceId>,
+    /// Blobs this device has that members asked for, see `take_blob_requests`.
+    blob_requests: Vec<BlobId>,
 }
 
 #[derive(Debug)]
@@ -219,6 +221,7 @@ pub enum InboundEvent {
     CatchupRequestReceived(EpochCatchupResponse),
     CatchupResponseApplied,
     TransportsApplied,
+    BlobWanted,
 }
 
 impl Engine {
@@ -243,6 +246,7 @@ impl Engine {
             membership_changes: Vec::new(),
             rotations: Vec::new(),
             transports_changes: Vec::new(),
+            blob_requests: Vec::new(),
             item_store: None,
             blob_store: None,
             membership_store: None,
@@ -366,6 +370,7 @@ impl Engine {
             membership_changes: Vec::new(),
             rotations: Vec::new(),
             transports_changes: Vec::new(),
+            blob_requests: Vec::new(),
             item_store: Some(item_store),
             blob_store: Some(blob_store),
             membership_store: Some(membership_store),
@@ -1047,6 +1052,20 @@ impl Engine {
         self.items.get(item_id)
     }
 
+    /// Whether this device has the attachment's ciphertext.
+    pub fn has_blob(&self, blob_id: &BlobId) -> bool {
+        self.blob_store.as_ref().is_some_and(|store| store.contains(blob_id))
+    }
+
+    /// Blobs this device has that members asked for since the last call,
+    /// each once. Callers upload them to the relay.
+    pub fn take_blob_requests(&mut self) -> Vec<BlobId> {
+        let mut seen = HashSet::new();
+        let mut requests = std::mem::take(&mut self.blob_requests);
+        requests.retain(|id| seen.insert(*id));
+        requests
+    }
+
     /// Raw ciphertext, for uploading to the relay.
     pub fn attachment_ciphertext(&self, blob_id: &BlobId) -> Result<Option<Vec<u8>>, AttachmentError> {
         let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
@@ -1318,6 +1337,18 @@ impl Engine {
             LogEntry::Transports(transports) => {
                 self.apply_transports(sender_id, transports);
                 Ok(InboundEvent::TransportsApplied)
+            }
+            LogEntry::BlobWanted(blob_id) => {
+                // Only for a blob of an item, so a member can't have this
+                // device upload whatever it once staged.
+                let attached = self
+                    .items
+                    .active_items()
+                    .any(|item| item.attachments.iter().any(|a| a.blob_id == blob_id));
+                if attached && self.has_blob(&blob_id) {
+                    self.blob_requests.push(blob_id);
+                }
+                Ok(InboundEvent::BlobWanted)
             }
         }
     }

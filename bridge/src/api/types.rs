@@ -70,6 +70,34 @@ impl From<&Attachment> for AttachmentView {
     }
 }
 
+/// Where an attachment can be fetched from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentLocation {
+    ThisDevice,
+    Relay,
+    /// A device that has it must be nearby, or online to upload it.
+    OtherDevice,
+    /// Not on this device, and the relay didn't answer.
+    Unknown,
+}
+
+impl From<stash_session::BlobLocation> for AttachmentLocation {
+    fn from(location: stash_session::BlobLocation) -> Self {
+        match location {
+            stash_session::BlobLocation::ThisDevice => Self::ThisDevice,
+            stash_session::BlobLocation::Relay => Self::Relay,
+            stash_session::BlobLocation::OtherDevice => Self::OtherDevice,
+            stash_session::BlobLocation::Unknown => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentLocationView {
+    pub blob_id: String,
+    pub location: AttachmentLocation,
+}
+
 // Mirrored, so Dart gets the engine's own enums without a copy here.
 pub use stash_session::{GroupBy, ItemKind, SortOrder};
 

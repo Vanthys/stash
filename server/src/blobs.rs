@@ -29,6 +29,10 @@ impl BlobRelay {
         self.store.get(blob_id)
     }
 
+    pub fn contains(&self, blob_id: &[u8; 32]) -> bool {
+        self.store.contains(blob_id)
+    }
+
     pub fn sweep_expired(&mut self, ttl: Duration) -> std::io::Result<()> {
         let now = SystemTime::now();
         let expired: Vec<[u8; 32]> = self
