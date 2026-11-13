@@ -120,7 +120,8 @@ For media files, the binary blob is encrypted with an ephemeral single-use key a
 ```
 
 * **No Swarm Overhead:** Single-shot HTTP/WebSocket PUT/GET operations replace complex chunking networks.
-* **Storage Footprint:** Attachments expire automatically from the relay after acknowledgment or TTL expiration.
+* **Storage Footprint:** Attachments expire from the relay after its blob retention (7 days by default). A relay refuses blobs over its size limit (100 MB by default); such an item still syncs and its attachment is fetched from a nearby device.
+* **Relay Settings:** Retention, mailbox persistence and the size limits are settings of each relay, reported by `/health`. A relay may not keep what it reports, so devices use these values to be efficient and to tell the user, never for correctness.
 
 ---
 
@@ -197,7 +198,6 @@ Routing is per recipient: each envelope goes to a member over the LAN when it's 
 |  | `LOG_PULL` | Requests missing log items based on local state vectors. |
 | **Blob Storage** | `BLOB_PUT` | Uploads an encrypted binary attachment with bounded TTL. |
 |  | `BLOB_GET` | Fetches an encrypted blob by its `blob_id`. |
-|  | `BLOB_ACK` | Confirms download; permits relay to purge payload immediately. |
 
 ---
 

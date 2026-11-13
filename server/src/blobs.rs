@@ -1,4 +1,4 @@
-//! Relay blob store with TTL expiry and purge on ack (technical.md section 7).
+//! Relay blob store with TTL expiry (technical.md section 7).
 
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
@@ -27,11 +27,6 @@ impl BlobRelay {
 
     pub fn get(&self, blob_id: &[u8; 32]) -> std::io::Result<Option<Vec<u8>>> {
         self.store.get(blob_id)
-    }
-
-    pub fn ack(&mut self, blob_id: &[u8; 32]) -> std::io::Result<()> {
-        self.uploaded_at.remove(blob_id);
-        self.store.delete(blob_id)
     }
 
     pub fn sweep_expired(&mut self, ttl: Duration) -> std::io::Result<()> {
@@ -67,15 +62,7 @@ mod tests {
     }
 
     #[test]
-    fn ack_purges_immediately() {
-        let (mut relay, _dir) = temp_relay();
-        let id = relay.put(b"ciphertext").unwrap();
-        relay.ack(&id).unwrap();
-        assert!(relay.get(&id).unwrap().is_none());
-    }
-
-    #[test]
-    fn sweep_expired_purges_only_old_unacked_blobs() {
+    fn sweep_expired_purges_only_old_blobs() {
         let (mut relay, _dir) = temp_relay();
         let old = relay.put(b"old").unwrap();
         std::thread::sleep(Duration::from_millis(20));

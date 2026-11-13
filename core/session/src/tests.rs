@@ -9,8 +9,15 @@ use tokio::sync::mpsc;
 use super::*;
 
 async fn spawn_relay(tokens: Option<HashSet<[u8; 32]>>) -> (String, tempfile::TempDir) {
+    spawn_relay_with(tokens, stash_server::RelayConfig::default()).await
+}
+
+async fn spawn_relay_with(
+    tokens: Option<HashSet<[u8; 32]>>,
+    config: stash_server::RelayConfig,
+) -> (String, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let state = stash_server::AppState::open_private(dir.path(), tokens).unwrap();
+    let state = stash_server::AppState::open_with(dir.path(), tokens, config).unwrap();
     let router = stash_server::build_router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -358,6 +365,36 @@ async fn a_synced_peer_can_fetch_an_attachment_it_never_uploaded() {
         .unwrap()
         .unwrap();
     assert_eq!(plaintext, b"real bytes");
+}
+
+#[tokio::test]
+async fn an_attachment_the_relay_refuses_as_too_large_is_reported_and_its_item_still_syncs() {
+    for (limit, size) in [(1000, 5000), (2 * 1024 * 1024, 3 * 1024 * 1024)] {
+        let config = stash_server::RelayConfig {
+            max_blob_bytes: limit,
+            ..Default::default()
+        };
+        let (relay_url, _relay_dir) = spawn_relay_with(None, config).await;
+        let (a, _a_dir) = new_session(&relay_url).await;
+        let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+        pair(&a, &b).await;
+
+        let mut events = a.subscribe();
+        let added = add_file(&a, "big.bin", "application/octet-stream", &vec![7u8; size]).await;
+        let synced = a.sync_item(id(&added)).await.unwrap();
+        assert!(synced.synced, "the item goes out without its blob");
+        let message = next_event(&mut events, |e| match e {
+            SessionEvent::SyncError(message) => Some(message),
+            _ => None,
+        })
+        .await;
+        assert!(message.contains("too large"), "unexpected message: {message}");
+
+        b.sync_now().await.unwrap();
+        let received = b.items().await;
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].item.attachments.len(), 1);
+    }
 }
 
 #[tokio::test]

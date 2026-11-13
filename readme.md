@@ -31,7 +31,7 @@ can still change between versions.
 
 Each device keeps its own log of items (a CRDT), so edits merge without a
 server deciding. Devices exchange signed, encrypted envelopes through a
-blind relay: a mailbox kept in memory plus a blob store that drops files
+blind relay: a mailbox and a blob store that both drop what they hold
 after 7 days. The relay can't read anything it stores. Details are in [docs/technical.md](docs/technical.md); what's missing
 or deliberately left out is in [docs/roadmap.md](docs/roadmap.md).
 

@@ -27,9 +27,10 @@ rediscover in the code.
   network, each peer sends it every item, removal and group name, not just
   what it lacks. Fine for a personal stash; a state-vector exchange would
   scale better.
-- **The relay mailbox is in memory, by design.** The relay stays
-  disposable. Devices resend (`resync_all`) instead of the relay
-  guaranteeing storage.
+- **The relay is lossy, by design.** Its mailboxes are in memory unless
+  the operator turns persistence on, and it drops what is old or over its
+  limits. The relay stays disposable. Devices resend (`resync_all`)
+  instead of the relay guaranteeing storage.
 - **Web is not a target.** `app/web/` is unused scaffolding: no wasm build,
   several plugins without web support. Every paired device is a full,
   equal member (technical.md §9.1), and browser storage has no hardware

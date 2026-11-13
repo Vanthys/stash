@@ -6,4 +6,4 @@ pub mod mailbox;
 
 pub use direct::{DirectConnection, DirectError, DirectListener, FrameReader, FrameWriter};
 pub use lan::{Browser, LanError, LanPresence, Presence};
-pub use mailbox::{MailboxClient, TransportError};
+pub use mailbox::{MailboxClient, RelayLimits, TransportError};

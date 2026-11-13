@@ -278,9 +278,20 @@ impl Session {
                     });
                 })
                 .await;
-            if let Err(e) = result {
-                log::warn!("failed to upload attachment blob: {e}");
-                return false;
+            match result {
+                Ok(_) => {}
+                // Retrying can't help, and the item shouldn't wait for it:
+                // other devices fetch the blob over the LAN.
+                Err(e) if e.is_too_large() => {
+                    log::warn!("attachment not uploaded to the relay: {e}");
+                    self.emit(SessionEvent::SyncError(format!(
+                        "An attachment was not uploaded to the relay ({e}). Other devices can fetch it when they are nearby."
+                    )));
+                }
+                Err(e) => {
+                    log::warn!("failed to upload attachment blob: {e}");
+                    return false;
+                }
             }
             self.uploaded.lock().unwrap().insert(attachment.blob_id);
             done += size;

@@ -1,12 +1,12 @@
 //! Blind mailbox relay. Untrusted, ephemeral transport only (technical.md section 2).
 
 pub mod blobs;
+pub mod config;
 pub mod mailbox;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -20,11 +20,11 @@ use tower_http::trace::TraceLayer;
 use tracing::{error, warn};
 
 use blobs::BlobRelay;
+pub use config::RelayConfig;
 use mailbox::MailboxStore;
 
-/// Unacked blobs are purged this long after upload.
-pub const BLOB_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-pub const MAILBOX_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Inside the data directory, next to the blob shards.
+const MAILBOX_DIR: &str = "mailboxes";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -32,6 +32,7 @@ pub struct AppState {
     blobs: Arc<Mutex<BlobRelay>>,
     /// `None` means a public relay. Otherwise requests need a matching bearer token.
     access_tokens: Option<Arc<HashSet<[u8; 32]>>>,
+    config: Arc<RelayConfig>,
 }
 
 impl AppState {
@@ -43,17 +44,35 @@ impl AppState {
         blob_dir: impl Into<PathBuf>,
         access_tokens: Option<HashSet<[u8; 32]>>,
     ) -> std::io::Result<Self> {
+        Self::open_with(blob_dir, access_tokens, RelayConfig::default())
+    }
+
+    pub fn open_with(
+        data_dir: impl Into<PathBuf>,
+        access_tokens: Option<HashSet<[u8; 32]>>,
+        config: RelayConfig,
+    ) -> std::io::Result<Self> {
+        let data_dir = data_dir.into();
+        let mailbox = if config.persist_mailboxes {
+            MailboxStore::persistent(data_dir.join(MAILBOX_DIR), config.max_mailbox_messages)?
+        } else {
+            MailboxStore::in_memory(config.max_mailbox_messages)
+        };
         Ok(Self {
-            mailbox: Arc::new(Mutex::new(MailboxStore::new())),
-            blobs: Arc::new(Mutex::new(BlobRelay::open(blob_dir)?)),
+            mailbox: Arc::new(Mutex::new(mailbox)),
+            blobs: Arc::new(Mutex::new(BlobRelay::open(data_dir)?)),
             access_tokens: access_tokens.map(Arc::new),
+            config: Arc::new(config),
         })
     }
 
     /// Must be called periodically. Nothing else triggers expiry.
     pub fn sweep_all(&self) -> std::io::Result<()> {
-        self.mailbox.lock().unwrap().sweep_expired(MAILBOX_TTL);
-        self.blobs.lock().unwrap().sweep_expired(BLOB_TTL)
+        self.mailbox
+            .lock()
+            .unwrap()
+            .sweep_expired(self.config.mailbox_retention);
+        self.blobs.lock().unwrap().sweep_expired(self.config.blob_retention)
     }
 }
 
@@ -89,26 +108,32 @@ fn fail(context: &str, err: impl std::fmt::Display, status: StatusCode) -> Respo
     status.into_response()
 }
 
-/// Reports the relay and protocol versions. Routed after the auth and trace layers,
-/// so it needs no token and probes don't flood the log.
-async fn health() -> Response {
+/// Reports the relay and protocol versions and the relay's settings. Routed after
+/// the auth and trace layers, so it needs no token and probes don't flood the log.
+async fn health(State(state): State<AppState>) -> Response {
     let body = format!(
-        r#"{{"status":"ok","version":"{}","protocol":{}}}"#,
+        r#"{{"status":"ok","version":"{}","protocol":{},{}}}"#,
         env!("CARGO_PKG_VERSION"),
-        stash_schema::PROTOCOL_VERSION
+        stash_schema::PROTOCOL_VERSION,
+        state.config.json_members()
     );
     ([(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
 pub fn build_router(state: AppState) -> Router {
     Router::new()
-        .route("/blob", post(put_blob))
+        // Larger bodies are refused with 413.
+        .route(
+            "/blob",
+            post(put_blob).layer(DefaultBodyLimit::max(state.config.max_blob_bytes)),
+        )
         .route("/blob/:blob_id", get(get_blob))
-        .route("/blob/:blob_id/ack", post(ack_blob))
-        .route("/mailbox/:token", get(pull_mailbox).post(push_mailbox))
-        // Axum's default 2MB cap would reject most attachments.
-        // Operators can enforce a limit at their reverse proxy.
-        .layer(DefaultBodyLimit::disable())
+        .route(
+            "/mailbox/:token",
+            get(pull_mailbox)
+                .post(push_mailbox)
+                .layer(DefaultBodyLimit::max(state.config.max_message_bytes)),
+        )
         .layer(middleware::from_fn_with_state(state.clone(), require_access_token))
         .layer(TraceLayer::new_for_http())
         .route("/health", get(health))
@@ -147,25 +172,15 @@ async fn get_blob(State(state): State<AppState>, Path(blob_id_hex): Path<String>
     }
 }
 
-async fn ack_blob(State(state): State<AppState>, Path(blob_id_hex): Path<String>) -> Response {
-    let blob_id = match decode_token_or_bad_request("ack_blob", &blob_id_hex) {
-        Ok(id) => id,
-        Err(status) => return status.into_response(),
-    };
-    let mut blobs = state.blobs.lock().unwrap();
-    match blobs.ack(&blob_id) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => fail("ack_blob failed", e, StatusCode::INTERNAL_SERVER_ERROR),
-    }
-}
-
 async fn push_mailbox(State(state): State<AppState>, Path(token_hex): Path<String>, body: Bytes) -> Response {
     let token = match decode_token_or_bad_request("push_mailbox", &token_hex) {
         Ok(token) => token,
         Err(status) => return status.into_response(),
     };
-    state.mailbox.lock().unwrap().push(token, body.to_vec());
-    StatusCode::ACCEPTED.into_response()
+    match state.mailbox.lock().unwrap().push(token, body.to_vec()) {
+        Ok(()) => StatusCode::ACCEPTED.into_response(),
+        Err(e) => fail("push_mailbox failed", e, StatusCode::INTERNAL_SERVER_ERROR),
+    }
 }
 
 async fn pull_mailbox(State(state): State<AppState>, Path(token_hex): Path<String>) -> Response {
@@ -182,6 +197,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, header};
+    use std::time::Duration;
     use tower::ServiceExt;
 
     fn state_open() -> AppState {
@@ -257,6 +273,122 @@ mod tests {
             body.contains(&format!("\"protocol\":{}", stash_schema::PROTOCOL_VERSION)),
             "{body}"
         );
+    }
+
+    fn state_with(dir: &std::path::Path, config: RelayConfig) -> AppState {
+        AppState::open_with(dir, None, config).unwrap()
+    }
+
+    async fn post(router: &Router, path: &str, body: Vec<u8>) -> StatusCode {
+        let req = Request::builder().method("POST").uri(path);
+        let resp = router
+            .clone()
+            .oneshot(req.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        resp.status()
+    }
+
+    async fn body_of(router: &Router, path: &str) -> Vec<u8> {
+        let resp = router
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec()
+    }
+
+    async fn pulled(router: &Router) -> Vec<Vec<u8>> {
+        stash_schema::framing::decode_frames(&body_of(router, &mailbox_path()).await).unwrap()
+    }
+
+    #[tokio::test]
+    async fn health_reports_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = RelayConfig {
+            mailbox_retention: Duration::from_secs(3600),
+            blob_retention: Duration::from_secs(7200),
+            persist_mailboxes: true,
+            max_blob_bytes: 5000,
+            max_message_bytes: 400,
+            max_mailbox_messages: 32,
+        };
+        let router = build_router(state_with(dir.path(), config));
+        let body = String::from_utf8(body_of(&router, "/health").await).unwrap();
+        for member in [
+            r#""mailbox_retention_secs":3600"#,
+            r#""blob_retention_secs":7200"#,
+            r#""mailbox_persistent":true"#,
+            r#""max_blob_bytes":5000"#,
+            r#""max_message_bytes":400"#,
+            r#""max_mailbox_messages":32"#,
+        ] {
+            assert!(body.contains(member), "{member} missing from {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_blobs_and_messages_are_refused_with_413() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = RelayConfig {
+            max_blob_bytes: 2000,
+            max_message_bytes: 100,
+            ..RelayConfig::default()
+        };
+        let router = build_router(state_with(dir.path(), config));
+
+        assert_eq!(post(&router, "/blob", vec![0; 2000]).await, StatusCode::OK);
+        assert_eq!(
+            post(&router, "/blob", vec![0; 2001]).await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        // Each route has its own limit: a message may not be as big as a blob.
+        assert_eq!(post(&router, &mailbox_path(), vec![0; 100]).await, StatusCode::ACCEPTED);
+        assert_eq!(
+            post(&router, &mailbox_path(), vec![0; 101]).await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        // The refused message was not queued.
+        assert_eq!(pulled(&router).await, vec![vec![0u8; 100]]);
+    }
+
+    #[tokio::test]
+    async fn a_persisting_relay_keeps_its_mailboxes_across_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = RelayConfig {
+            persist_mailboxes: true,
+            ..RelayConfig::default()
+        };
+        let router = build_router(state_with(dir.path(), config.clone()));
+        assert_eq!(post(&router, "/blob", b"ciphertext".to_vec()).await, StatusCode::OK);
+        for message in [b"first".to_vec(), b"second".to_vec()] {
+            assert_eq!(post(&router, &mailbox_path(), message).await, StatusCode::ACCEPTED);
+        }
+        drop(router);
+
+        // The mailbox directory shares the data directory with the blob store.
+        let restarted = state_with(dir.path(), config);
+        restarted.sweep_all().unwrap();
+        let router = build_router(restarted);
+        assert_eq!(pulled(&router).await, vec![b"first".to_vec(), b"second".to_vec()]);
+    }
+
+    #[tokio::test]
+    async fn a_relay_that_does_not_persist_starts_with_empty_mailboxes() {
+        let dir = tempfile::tempdir().unwrap();
+        let router = build_router(state_with(dir.path(), RelayConfig::default()));
+        assert_eq!(
+            post(&router, &mailbox_path(), b"gone".to_vec()).await,
+            StatusCode::ACCEPTED
+        );
+        drop(router);
+
+        let router = build_router(state_with(dir.path(), RelayConfig::default()));
+        assert!(pulled(&router).await.is_empty());
     }
 
     #[tokio::test]

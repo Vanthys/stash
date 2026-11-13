@@ -66,12 +66,36 @@ curl -I http://127.0.0.1:7420/mailbox/$(printf '%064x' 1)
 `-H "Authorization: Bearer <token>"` to get `200`.
 
 For monitoring, `/health` needs no token and reports the relay and protocol
-versions:
+versions and the settings below:
 
 ```sh
 curl http://127.0.0.1:7420/health
-# {"status":"ok","version":"0.1.0","protocol":2}
+# {"status":"ok","version":"0.1.1","protocol":3,"mailbox_retention_secs":604800,
+#  "blob_retention_secs":604800,"mailbox_persistent":false,"max_blob_bytes":104857600,
+#  "max_message_bytes":1048576,"max_mailbox_messages":256}
 ```
+
+## Settings
+
+Set these in `.env`. All are optional.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `STASH_RELAY_MAILBOX_RETENTION` | `7d` | How long a message waits for a device to fetch it. |
+| `STASH_RELAY_BLOB_RETENTION` | `7d` | How long an attachment stays after its upload. |
+| `STASH_RELAY_PERSIST_MAILBOXES` | `false` | Keep mailboxes in `data/mailboxes/`, so they survive a restart. |
+| `STASH_RELAY_MAX_BLOB_SIZE` | `100MB` | Largest attachment. Larger uploads are refused with `413`. |
+| `STASH_RELAY_MAX_MESSAGE_SIZE` | `1MB` | Largest mailbox message. Larger ones are refused with `413`. |
+| `STASH_RELAY_MAX_MAILBOX_MESSAGES` | `256` | Messages kept per mailbox. The oldest is dropped when it's full. |
+
+Durations take `s`, `m`, `h` or `d`. Sizes take `KB`, `MB` or `GB` (multiples
+of 1024), or a plain number of bytes. The relay doesn't start with a value it
+can't read.
+
+Devices read these from `/health`, to skip uploads the relay would refuse
+and to tell the user. Blobs and messages are held in memory while they are
+received, so the size limits also bound what a request can cost. A reverse
+proxy with a lower body limit of its own wins: raise it to match.
 
 ## Troubleshooting
 
@@ -80,16 +104,18 @@ curl http://127.0.0.1:7420/health
 | `502` | The proxy is up but the container isn't: `docker compose ps`, `docker compose logs`. Also check `data/` ownership. |
 | `401` | Passphrase doesn't match the relay's token. |
 | `404` | The URL has a path; it must point at the relay's root. |
+| `413`, or "too large" | An attachment or message is over the relay's limit, or the proxy's. The item still syncs; its attachment is fetched from a nearby device. |
 
 ## Notes
 
-- Blobs live in `data/` and expire after 7 days if never fetched. Mailbox
-  entries are in memory only and vanish on restart; devices catch up from
-  their own logs on the next sync.
+- Blobs live in `data/` and expire after the blob retention. Mailbox
+  messages are in memory and vanish on restart, unless
+  `STASH_RELAY_PERSIST_MAILBOXES` is on; devices send again what didn't
+  arrive.
 - Update: `docker compose pull && docker compose up -d`. Logs:
   `docker compose logs -f`. The log starts with a stash logo and the relay
   and protocol versions, so you can tell the instance apart; set
   `STASH_RELAY_BANNER=false` (or `0`, `no`, `off`) to turn the logo off.
-- One instance only: the in-memory mailbox isn't shared between replicas.
+- One instance only: mailboxes aren't shared between replicas.
 - The image is just the static binary, with no shell, so `docker exec … sh`
   won't work. Use the logs, or inspect `data/` from the host.
