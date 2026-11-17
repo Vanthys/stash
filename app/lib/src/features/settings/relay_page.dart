@@ -5,10 +5,11 @@ import '../../core/widgets/title_bar.dart';
 import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
+import '../../core/utils/format_bytes.dart';
 import '../../core/utils/looks_like_url.dart';
 import '../../core/utils/relative_time.dart';
 
-/// The relay's address, versions and a fresh check. Edit opens [RelayEditPage].
+/// The relay's address, versions, what it keeps, and a fresh check. Edit opens [RelayEditPage].
 class RelayPage extends StatefulWidget {
   const RelayPage({super.key});
 
@@ -176,6 +177,22 @@ class _RelayPageState extends State<RelayPage> {
                   _row('Status', _statusLine),
                   _row('Relay version', _versionLine),
                   _row('Protocol', _protocolLine),
+                  if (_health?.settings case final settings?) ...[
+                    _row(
+                      'Keeps messages for',
+                      '${formatRetention(settings.mailboxRetention)}, '
+                          'up to ${settings.maxMailboxMessages} per device'
+                          '${settings.mailboxPersistent ? '' : '. Lost if the relay restarts'}',
+                    ),
+                    _row(
+                      'Keeps attachments for',
+                      formatRetention(settings.blobRetention),
+                    ),
+                    _row(
+                      'Largest attachment',
+                      formatBytes(settings.maxBlobBytes),
+                    ),
+                  ],
                   _row(
                     'Last checked',
                     _checkedAt == null ? 'Never' : formatRelative(_checkedAt!),

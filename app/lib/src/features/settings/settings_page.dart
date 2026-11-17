@@ -10,6 +10,7 @@ import '../../core/services/stash_service.dart';
 import '../../core/services/theme_settings.dart';
 import '../../core/services/tray_service.dart';
 import '../../core/utils/describe_error.dart';
+import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
 import '../devices/nodes.dart';
 import 'about_section.dart';
@@ -481,11 +482,39 @@ class _SyncSection extends StatelessWidget {
                 value: service.backgroundSyncOn,
                 onChanged: (on) => _setBackgroundSync(context, service, on),
               ),
+              ListTile(
+                title: const Text('Upload attachments right away'),
+                subtitle: const Text(
+                  'Larger ones go to the relay only when another device '
+                  'opens them, or directly on the same network',
+                ),
+                trailing: DropdownButton<int>(
+                  value: service.uploadLimit ?? 0,
+                  onChanged: (bytes) =>
+                      service.setUploadLimit(bytes == 0 ? null : bytes),
+                  items: [
+                    for (final bytes in _uploadLimits(service.uploadLimit))
+                      DropdownMenuItem(
+                        value: bytes,
+                        child: Text('Up to ${formatBytes(bytes)}'),
+                      ),
+                    const DropdownMenuItem(value: 0, child: Text('All')),
+                  ],
+                ),
+              ),
             ],
           ),
       ],
     );
   }
+
+  /// The choices, with the current one if it isn't among them.
+  static List<int> _uploadLimits(int? current) => {
+    5 * 1024 * 1024,
+    SyncModel.defaultUploadLimit,
+    100 * 1024 * 1024,
+    ?current,
+  }.toList()..sort();
 
   Future<void> _setBackgroundSync(
     BuildContext context,

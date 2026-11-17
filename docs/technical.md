@@ -1,6 +1,6 @@
 # Stash
 
-Stash is an end-to-end encrypted personal sync protocol optimized for atomic items (text, links, notes, images, and single files $< 100\text{ MB}$). It unifies local peer-to-peer discovery on trusted networks with blind, ephemeral store-and-forward mailboxes for asynchronous cross-network transfer.
+Stash is an end-to-end encrypted personal sync protocol optimized for atomic items (text, links, notes, images, and single files). Attachments have no size cap, but each is encrypted and transferred in one piece (section 4). It unifies local peer-to-peer discovery on trusted networks with blind, ephemeral store-and-forward mailboxes for asynchronous cross-network transfer.
 
 > **Core Principle:** State is a personal append-only event log; small content is inlined; media blobs are ephemeral single-shot ciphertexts; and untrusted mailboxes decouple devices across time.
 
@@ -13,7 +13,7 @@ The protocol separates atomic item metadata from out-of-band binary attachments.
 ```
                     ┌─────────────────────────────┐
                     │       Item Event Log        │
-                    │      (CRDT OR-Set Log)      │
+                    │   (LWW map + tombstones)    │
                     │  Text, Links, Markdown, Ref │
                     └──────────────┬──────────────┘
                                    │ references (if > 64 KB)
@@ -27,7 +27,7 @@ The protocol separates atomic item metadata from out-of-band binary attachments.
                     ┌─────────────────────────────┐
                     │      Transport Engine       │
                     ├──────────────┬──────────────┤
-                    │ LAN Direct   │ mDNS / TLS   │
+                    │ LAN Direct   │ mDNS / TCP   │
                     │ Mailbox Sync │ Blind S&F    │
                     └──────────────┴──────────────┘
 
@@ -35,9 +35,9 @@ The protocol separates atomic item metadata from out-of-band binary attachments.
 
 | Layer | Component | Functionality | Storage Durability |
 | --- | --- | --- | --- |
-| **Log Plane** | Replicated Item Log | CRDT Set tracking atomic item records, edits, and deletions. | Persistent (Local) |
+| **Log Plane** | Replicated Item Log | Last-write-wins map of atomic item records, with tombstones for deletions. | Persistent (Local) |
 | **Payload** | Local Store | Small inlined items or single-shot encrypted media blobs. | Persistent (Local) |
-| **Transport** | LAN / Blind Mailbox | Local TLS discovery or blind, short-TTL HTTP/WebSocket mailboxes. | Ephemeral (Relay $\le$ 7 Days) |
+| **Transport** | LAN / Blind Mailbox | Direct TCP between devices found over mDNS, or blind, short-TTL HTTP mailboxes. | Ephemeral (the relay's retention, 7 days by default) |
 
 ---
 
@@ -62,7 +62,7 @@ Intermediate relays and mailboxes are completely untrusted. All transfers use Au
 
 * **Dual Keypairs:** `DeviceIdentity` carries an Ed25519 keypair (identity/signing) and a separate X25519 keypair (kept distinct rather than converted from Ed25519, to avoid mixing signing and Diffie-Hellman key material). The X25519 keypair is used only for per-device epoch-key wrapping — see section 9.
 * **Tamper Proofing:** Modifying any byte causes AEAD decryption or signature verification to fail; tampered frames are discarded immediately.
-* **Blind Addressing:** The `mailbox_token` is derived via HMAC so relays cannot identify real device IDs or track user social graphs:
+* **Blind Addressing:** The `mailbox_token` is derived via HMAC so relays cannot identify real device IDs or track user social graphs. Not true yet: `sender_id` travels in clear in every envelope, and the control token (section 9.6) is computable from a device id. Issue #154 fixes both.
 
 $$\text{mailbox\_token} = \text{HMAC-SHA256}(\text{GroupKey}, \text{"mailbox:"} \mathbin{\Vert} \text{DeviceID} \mathbin{\Vert} \text{Epoch})$$
 
@@ -72,7 +72,7 @@ $$\text{mailbox\_token} = \text{HMAC-SHA256}(\text{GroupKey}, \text{"mailbox:"} 
 
 ## 3. Data Schema & Item Inlining
 
-An item works like an email: optional text plus zero or more attachments. Text up to 64 KB is embedded in the encrypted log payload; longer text is stored as an attachment instead. Files (images, audio clips, small APKs $< 50\text{ MB}$) travel as attachment pointers. Defined in `core/schema/src/lib.rs`, encoded with postcard.
+An item works like an email: optional text plus zero or more attachments. Text up to 64 KB is embedded in the encrypted log payload; longer text is stored as an attachment instead. Files of any size travel as attachment pointers; how they reach the relay depends on their size (section 4). Defined in `core/schema/src/lib.rs`, encoded with postcard.
 
 ```protobuf
 message StashItem {
@@ -119,14 +119,19 @@ For media files, the binary blob is encrypted with an ephemeral single-use key a
 
 ```
 
-* **No Swarm Overhead:** Single-shot HTTP/WebSocket PUT/GET operations replace complex chunking networks.
-* **Storage Footprint:** Attachments expire automatically from the relay after acknowledgment or TTL expiration.
+* **No Swarm Overhead:** Single-shot HTTP PUT/GET operations replace complex chunking networks. The price: an attachment's plaintext and ciphertext are both held in memory, on the device and on the relay. Issue #158 encrypts in chunks.
+* **Storage Footprint:** Attachments expire from the relay after its blob retention (7 days by default).
+* **Upload Limit:** A blob goes to the relay with its item only up to a limit: the lower of a setting on the sending device (20 MB by default) and the largest blob the relay reports (100 MB by default). The item itself always syncs right away. There is no hard cap on attachment size.
+* **On Demand:** A larger blob travels over the LAN when devices are near (section 6). Over the relay, a device that opens an attachment neither a nearby device nor the relay has sends `BLOB_WANTED` to every member. A member that has the blob uploads it then, whatever its size, unless the relay already has it or refuses it. The asking device fetches it on a later sync, and asks again after 5 minutes without it. So a large attachment isn't time-decoupled: a device that has it must be online after another asks. Thumbnails never ask.
+* **Repair:** The same request brings back a blob the relay dropped (retention, restart, quota).
+* **Location:** The app shows where each attachment is: on this device, on the relay (asked with `HEAD /blob/<id>`), or only on another device.
+* **Relay Settings:** Retention, mailbox persistence and the size limits are settings of each relay, reported by `/health`. A relay may not keep what it reports, so devices use these values to be efficient and to tell the user, never for correctness.
 
 ---
 
-## 5. Conflict-Free State Management (OR-Set)
+## 5. Conflict-Free State Management (LWW map)
 
-Items are managed using an Observed-Remove Set (OR-Set) with Last-Write-Wins (LWW) field resolution:
+Items are a map from item id to its newest version, Last-Write-Wins (LWW) on `modified_at`, with permanent tombstones. It is not an OR-Set: every add mints a fresh id, so there is no add/remove race on one id, and a removed id never comes back, whatever a late edit's timestamp (`core/crdt/src/items.rs`).
 
 ```
         ITEM_ADD                                   ITEM_REMOVE
@@ -139,31 +144,32 @@ Items are managed using an Observed-Remove Set (OR-Set) with Last-Write-Wins (LW
 ```
 
 * **No Directory Cycles:** Items are addressed by stable ID, avoiding recursive folder conflict resolutions.
-* **Tombstone Compaction:** Deletion tombstones are garbage-collected locally once an epoch boundary or a 30-day window passes.
+* **Tombstones:** Deletion tombstones are kept forever. Dropping one is only safe once every member has it, or a stale device could bring the item back. Digests (section 6) can show that, but nothing uses them for it yet.
+* **Whole-item LWW:** The newer `modified_at` wins the whole item. Two edits with the same timestamp are settled by comparing the encoded items, so every replica picks the same one.
 * **Clock Skew Safety:** `modified_at` is a Hybrid Logical Clock value, not a raw Unix timestamp — a device with clock skew or a wrong RTC can no longer silently and permanently win or lose every future LWW conflict. It is packed as `(physical_ms: 48 bits | logical: 12 bits | device_id_low_bits: 4 bits)` inside the existing `uint64 modified_at` field (section 3), so the wire schema's shape doesn't change — only how the field is generated (`physical_ms` still tracks wall-clock time so LWW stays roughly "latest edit wins" for humans; `logical` guarantees strict per-device monotonicity even under clock rollback) and compared (lexicographic on the packed tuple, not on `physical_ms` alone). Implemented in `core/crdt/src/hlc.rs` (`HlcClock::next`/`observe`); `ItemLog::apply_add` (`core/crdt/src/items.rs`) resolves LWW on `modified_at` and breaks a tie on the encoded item, so every replica converges on the same winner even when two edits carry the same timestamp.
 
 ---
 
 ## 6. Multi-Tier Transport Flow
 
-Stash v2 minimizes connection latency by checking local interfaces before falling back to store-and-forward routing.
+Stash minimizes connection latency by checking local interfaces before falling back to store-and-forward routing.
 
 ```
                   ┌───────────────────────────────┐
                   │  1. Local Network Discovery   │
-                  │     (mDNS / TLS Direct Sync)  │
+                  │     (mDNS / TCP Direct Sync)  │
                   └───────────────┬───────────────┘
                                   │ (unreachable / remote)
                                   ▼
                   ┌───────────────────────────────┐
                   │  2. Ephemeral Blind Mailbox   │
-                  │   (WebSocket / HTTP Queue)    │
+                  │      (HTTP Poll Queue)        │
                   └───────────────────────────────┘
 
 ```
 
 1. **Local Sync (Zero Internet / Ultra-low Latency):** Devices advertise `_stash._tcp` over mDNS and sync over plain TCP connections (`core/engine/src/direct.rs`).
-2. **Mailbox Queue (Asynchronous Remote Sync):** If devices are separated by NAT or offline at different times, messages and small encrypted blobs drop into the ephemeral mailbox.
+2. **Mailbox Queue (Asynchronous Remote Sync):** If devices are separated by NAT or offline at different times, messages and small encrypted blobs drop into the ephemeral mailbox, which each device polls every 15 seconds while background sync is on. The mailbox keeps a message for the relay's retention (7 days by default) and at most 256 per device, and a pull empties it.
 
 Routing is per recipient: each envelope goes to a member over the LAN when it's nearby and signs for it, through the relay if the member polls it, and is held for the member otherwise (`Session::deliver`). With no relay, a stash syncs whenever its devices share a network.
 
@@ -172,8 +178,12 @@ Routing is per recipient: each envelope goes to a member over the LAN when it's 
 * **Presence:** the advert's TXT record carries only `HMAC(lan_key, "presence:" ‖ device_id ‖ epoch ‖ hour)`, with `lan_key = HKDF(epoch_secret, "stash-lan")`. Members match it against every member's token for this hour and the ones either side, to allow for clock skew, under the current epoch and the one before it, so a member that missed the last rotation is still found and caught up; every address in the advert is tried, IPv4 first; anyone else sees bytes that change every hour and every epoch. The instance name is random per run. mDNS reports an advert only once, so one that matches no member is kept and checked again when membership or the epoch changes, e.g. right after joining.
 * **No TLS:** frames are the same sealed, signed envelopes the relay carries, so the connection adds no confidentiality or authenticity of its own. Unknown senders are rejected when the envelope is opened.
 * **Delivery ack:** anyone can replay an advert with their own address. So a connection is one exchange: the sender writes its frames and closes its side, and the receiver applies them and, only if every one applied, answers with an Ed25519 signature over all of them. A frame it can't open yet, for example from an epoch it hasn't caught up to, gets no ack, so the envelope also waits in the relay mailbox. The sender counts the delivery only if the intended member signed it, and otherwise uses the relay and passes over the peer for 30 seconds. The ack is signed, not keyed to the epoch, so it also works between devices on different epochs, which is when rotations and catch-up messages travel.
-* **Catch-up:** when a member appears on the network, each side sends its transports, its whole membership history and the current epoch wrapped for that member (control frames, applied first, so a member that missed a rotation can open the rest), then every item, removal and group name, in deliveries of about 256 KiB, each acked. Then it resends its unsent membership messages and unsynced items. The full set goes over the LAN only, never to the relay: what a polling member missed is already in its mailbox, and what was held for one is covered. A member whose delivery failed is caught up again once its cooldown runs out, when it's found again, when this device moves to a new epoch, or on "Sync now".
-* **Blobs:** a device opening an attachment it doesn't have asks nearby members first (`BlobRequest`, answered in 1 MiB chunks), then the relay. The blob store is content-addressed, so wrong bytes never land under the requested id.
+* **Catch-up:** when a member appears on the network, each side sends its transports, its whole membership history and the current epoch wrapped for that member (control frames, applied first, so a member that missed a rotation can open the rest), then every item, removal and group name, in deliveries of about 256 KiB, each acked. Then it resends its unsent membership messages and unsynced items. The full set goes over the LAN only, never to the relay, where devices reconcile instead (next point). A member whose delivery failed is caught up again once its cooldown runs out, when it's found again, when this device moves to a new epoch, or on "Sync now".
+* **Reconciliation over the relay:** the relay is lossy. It drops messages that are older than its retention or more than a mailbox holds, and a device that moved to a new epoch never reads its old mailbox again. So devices repair themselves, and a lost message only delays convergence until the next digest:
+  * **Digest.** Each device sends every member a `DIGEST` when it starts syncing and then every 30 minutes, or every third of the relay's mailbox retention if that is shorter (from `/health`, at least every minute). It holds the sender's epoch number, a hash over its membership history, a hash over its group names, and one hash per bucket over `(item_id, modified_at)` of the items and the ids of the removals in it. An item's bucket is the 30 days its id was made in (ids are UUID v7), so old buckets stop changing. Expired items are left out. Devices that hold the same exchange nothing else.
+  * **Control channel.** Digests, id lists and requests travel on the control channel (section 9.6), so they reach a member on another epoch and aren't pushed out by a burst of items. A member that sees a lower epoch in a digest answers with its membership history and the current epoch secret wrapped for the sender (`EPOCH_CATCHUP_RESPONSE`), if the sender is still a member. One that sees another membership hash answers with its history.
+  * **Repair.** Items are only compared between members on the same epoch. For each bucket whose hash differs (at most 16 per digest, newest first), the receiver sends an `ID_LIST`: the ids it holds there with their versions, in lists of at most 2000 that each say which id range they cover. The other side compares, asks for what it lacks with `ITEMS_WANTED`, and sends its own list back if it holds something the first one lacks. Requests are small batches: at most 64 ids, or a quarter of what the relay's mailboxes hold if that is less. The next batch goes out when the last one has arrived, or after 2 minutes. Each id is answered with the item or its removal as an ordinary `LOG_PUSH`. Group names that differ are all sent again.
+* **Blobs:** a device opening an attachment it doesn't have asks nearby members first (`BlobRequest`, answered in 1 MiB chunks), then the relay. If neither has it, it asks every member to upload it (`BLOB_WANTED`, section 4). The blob store is content-addressed, so wrong bytes never land under the requested id.
 * **Nearby pairing** (`core/session/src/nearby.rs`): a device on the join screen advertises a separate service, `_stash-pair._tcp`, with the name it suggests (unverified) and its own listener. A member on the invite screen browses for it and connects. On that one connection (`PairFrame`):
   1. The inviter sends a commitment `HMAC("stash-pair-commit", inviter_join ‖ nonce_i)`.
   2. The joiner answers with its join and `nonce_j`.
@@ -191,20 +201,22 @@ Routing is per recipient: each envelope goes to a member over the LAN when it's 
 | Classification | Opcode | Description |
 | --- | --- | --- |
 | **Membership** | `PAIR_REQUEST` / `_RESPONSE` | Out-of-band QR/code handshake establishing shared group secrets, or the same over a direct connection with a compared 6-digit code (nearby pairing, section 6). |
-|  | `EPOCH_ROTATE` | Broadcasts a fresh epoch secret after a membership change, individually wrapped (X25519 ECDH) per remaining device. Double-delivered — regular channel *and* every recipient's stable control token. See sections 9 and 9.6. |
-|  | `EPOCH_CATCHUP_REQUEST` / `_RESPONSE` | Lets a device that missed a rotation (offline, or newly joined) request a fresh per-device wrap of the *current* epoch secret from any active peer. Travels exclusively over the control channel — see section 9.6. |
-| **Sync Log** | `LOG_PUSH` | Pushes a batch of signed item mutations (adds/edits/deletions). |
-|  | `LOG_PULL` | Requests missing log items based on local state vectors. |
-| **Blob Storage** | `BLOB_PUT` | Uploads an encrypted binary attachment with bounded TTL. |
+|  | `EPOCH_ROTATE` | Broadcasts a fresh epoch secret after a membership change, individually wrapped (X25519 ECDH) per remaining device. Double-delivered — regular channel *and* every recipient's stable control token. The regular copy is sealed under the new epoch, so only the control copy brings a member there. See sections 9 and 9.6. |
+|  | `EPOCH_CATCHUP_RESPONSE` | A fresh per-device wrap of the *current* epoch secret, sent unasked to a member that missed a rotation: over the LAN in a catch-up, or over the relay when its `DIGEST` shows an older epoch. Travels over the control channel, see section 9.6. |
+| **Sync Log** | `LOG_PUSH` | Pushes one signed, encrypted envelope to a member's mailbox: an item mutation (add, edit, deletion, group name) or a membership change. |
+|  | `DIGEST` | Hashes over what the sender holds, sent to every member now and then over the control channel. See section 6. |
+|  | `ID_LIST` | The ids and versions the sender holds in one bucket, in answer to a digest that differs. |
+|  | `ITEMS_WANTED` | Asks for a few items by id. Answered with `LOG_PUSH`. |
+| **Blob Storage** | `BLOB_PUT` | Uploads an encrypted binary attachment, kept for the relay's blob retention. Nothing deletes it earlier. |
 |  | `BLOB_GET` | Fetches an encrypted blob by its `blob_id`. |
-|  | `BLOB_ACK` | Confirms download; permits relay to purge payload immediately. |
+|  | `BLOB_WANTED` | Sent between devices, in the item log's channel: asks members that have a blob to upload it to the relay. See section 4. |
 
 ---
 
 ## 8. Invariant Guarantees
 
-* **Zero Relay Plaintext:** Intermediate mailboxes hold no plaintext, file titles, URLs, contact graphs, or unencrypted media.
-* **Time-Decoupled Delivery:** Device A can add a link or photo, immediately turn off, and Device B will pull and decrypt the item upon booting hours later.
+* **Zero Relay Plaintext:** Intermediate mailboxes hold no plaintext, file titles, URLs, or unencrypted media. They do see which device ids talk to each other, until issue #154.
+* **Time-Decoupled Delivery:** Device A can add a link or photo, immediately turn off, and Device B will pull and decrypt the item upon booting hours later, within the relay's retention. An attachment over the upload limit is the exception: a device that has it must be online after B asks (section 4).
 * **Bounded Infrastructure Cost:** The relay only holds recent sync queues and expiring binary blobs; persistent multi-terabyte storage servers are completely eliminated.
 
 ---
@@ -220,8 +232,8 @@ just removed).
 
 ### 9.1 Membership convergence (no consensus needed)
 
-A small `MembershipLog` — an OR-Set of `(device_id, ed25519_public, x25519_public)` —
-replicates through the same `LOG_PUSH`/`LOG_PULL` machinery as the item log (section 6/7).
+A small `MembershipLog` — a set of `(device_id, ed25519_public, x25519_public)` in which a removal is final, so a removed device can't rejoin under the same identity —
+replicates through the same `LOG_PUSH` machinery as the item log, and is repaired by the same digests (section 6/7).
 Any device can emit a signed `DeviceJoin` or `DeviceLeave`. This converges the same way
 the item log does; no rotation logic is needed just to agree on membership.
 
@@ -335,23 +347,28 @@ the protocol treats all devices as equally trusted by construction.
 ### 9.4 Self-healing catch-up
 
 A device that was offline during a rotation, or joins after one, wasn't a wrap
-recipient and can't compute `epoch_secret` from history. It asks any reachable peer
-that already holds the current epoch for a fresh wrap targeted at its own key:
+recipient and can't compute `epoch_secret` from history. It doesn't ask for it: it
+can't know it's behind. Any member that holds the current epoch and notices sends it a
+fresh wrap targeted at its key:
 
 ```
-Device D (missing epoch N)                Any peer P holding epoch N
-        │  EPOCH_CATCHUP_REQUEST(D.device_id, N)
+Device D (on epoch N-1)                   Any peer P holding epoch N
+        │  DIGEST(epoch N-1, ...)
         ├───────────────────────────────────────►
         │                                          checks D is active per MembershipLog
-        │  EPOCH_CATCHUP_RESPONSE(wrap[D])         (refuses if D was removed)
+        │  membership history,                     (sends nothing if D was removed)
+        │  EPOCH_CATCHUP_RESPONSE(wrap[D])
         ◄───────────────────────────────────────┤
 ```
 
+Over the LAN the same goes out unasked in every catch-up (section 6). `D` ignores a
+wrap for an epoch that isn't newer than its own.
+
 This makes rotation delivery itself store-and-forward-friendly: `EPOCH_ROTATE`'s wraps
 are only a snapshot at rotation time, but any active member can re-mint a wrap for any
-other active member on demand.
+other active member.
 
-Getting the request and response there at all, though, needs its own channel — see
+Getting the digest and the response there at all, though, needs its own channel — see
 section 9.6. It is *not* "the same way a device catches up on the item log": a device
 missing an epoch can't seal anything under a `content_key` it doesn't have, and can't
 even compute the `mailbox_token` a peer would address a regular message to, since both
@@ -380,11 +397,15 @@ Section 9.4 elided a real problem: a device offline for a rotation can't just "c
 the moment it reconnects" over the regular path, because the message that would tell it
 a rotation happened is itself sealed under the new epoch's `content_key` and addressed
 to the new epoch's `mailbox_token` — both things a device stuck on the *old* epoch
-cannot compute. The rotation announcement, and any catch-up request/response, are
+cannot compute. The rotation announcement, and any catch-up response, are
 therefore unreachable to exactly the device that needs them, by construction. Missing
 one rotation while offline — the normal case for a phone with Wi-Fi off, not an edge
 case — would otherwise mean permanent, silent lockout with no path back except a full
 re-pair.
+
+The regular copy doesn't help either: the initiator has already moved on when it seals
+it, so that copy is under the new epoch and addressed to the new mailboxes, which no
+other member can open or find before it has the rotation. It is redundant today.
 
 The fix is a second, deliberately *stable* address per device:
 
@@ -394,13 +415,13 @@ Computable by any member from public information alone (`DeviceID` is already vi
 the MembershipLog) — no epoch secret required, which is exactly why it works when
 nothing else does.
 
-`EPOCH_ROTATE` is now **double-delivered**: once over the regular per-epoch channel
-(reaching members who are online right now), and once to every member's control token,
+`EPOCH_ROTATE` is now **double-delivered**: once over the regular per-epoch channel,
+and once to every member's control token,
 as a durable breadcrumb a reconnecting device finds by polling its own control token —
 which, unlike its regular mailbox token, it can *always* compute, however far behind it
-has fallen. `PAIR_REQUEST`/`PAIR_RESPONSE`'s siblings, `EPOCH_CATCHUP_REQUEST` and
-`EPOCH_CATCHUP_RESPONSE`, travel *exclusively* this way — there is no other path for
-them, since neither side of that exchange is on the same epoch by definition.
+has fallen. If the relay dropped that breadcrumb too, the device's next `DIGEST` shows
+a member that it is behind, and `EPOCH_CATCHUP_RESPONSE` comes back the same way. There
+is no other path for these, since the two sides aren't on the same epoch.
 
 Content on the control channel is sealed pairwise (X25519 ECDH between sender and
 recipient specifically, same construction as an `EPOCH_WRAP` — see section 9.2), not
@@ -412,6 +433,6 @@ so it doubles as authentication with no separate signature field required.
 correlate a device's control-channel traffic across epochs — unlike a regular
 `mailbox_token`, which is unlinkable and fresh every epoch. The relay still never learns
 a device's actual identity or any message content, only that "the same pseudonymous
-address received control messages more than once." Only rotation announcements and
-catch-up traffic pay this cost; the bulk of traffic (items, membership) stays on the
+address received control messages more than once." Rotation announcements, transports,
+digests and the id lists and requests that follow them pay this cost; the bulk of traffic (items, membership) stays on the
 fully rotating, unlinkable path.

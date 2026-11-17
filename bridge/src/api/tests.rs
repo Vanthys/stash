@@ -46,7 +46,7 @@ async fn an_item_with_a_file_converts_to_a_view_and_back() {
     assert_eq!(handle.items_list().await.unwrap(), vec![view.clone()]);
 
     let bytes = handle
-        .item_get_attachment(view.id.clone(), staged.blob_id)
+        .item_get_attachment(view.id.clone(), staged.blob_id, true)
         .await
         .unwrap();
     assert_eq!(bytes.as_deref(), Some(b"pdf".as_slice()));

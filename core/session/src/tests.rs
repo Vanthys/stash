@@ -9,15 +9,31 @@ use tokio::sync::mpsc;
 use super::*;
 
 async fn spawn_relay(tokens: Option<HashSet<[u8; 32]>>) -> (String, tempfile::TempDir) {
+    spawn_relay_with(tokens, stash_server::RelayConfig::default()).await
+}
+
+async fn spawn_relay_with(
+    tokens: Option<HashSet<[u8; 32]>>,
+    config: stash_server::RelayConfig,
+) -> (String, tempfile::TempDir) {
+    let (relay_url, _state, dir) = spawn_relay_state(tokens, config).await;
+    (relay_url, dir)
+}
+
+/// Also returns the relay's state, to expire what it holds with `sweep_all`.
+async fn spawn_relay_state(
+    tokens: Option<HashSet<[u8; 32]>>,
+    config: stash_server::RelayConfig,
+) -> (String, stash_server::AppState, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let state = stash_server::AppState::open_private(dir.path(), tokens).unwrap();
-    let router = stash_server::build_router(state);
+    let state = stash_server::AppState::open_with(dir.path(), tokens, config).unwrap();
+    let router = stash_server::build_router(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
-    (format!("http://{addr}"), dir)
+    (format!("http://{addr}"), state, dir)
 }
 
 /// A relay address where every request fails at once: it hangs up on each connection.
@@ -358,6 +374,323 @@ async fn a_synced_peer_can_fetch_an_attachment_it_never_uploaded() {
         .unwrap()
         .unwrap();
     assert_eq!(plaintext, b"real bytes");
+}
+
+/// Two paired sessions on one relay, and a client to look at the relay with.
+async fn pair_on(
+    relay_url: &str,
+) -> (
+    Arc<Session>,
+    Arc<Session>,
+    MailboxClient,
+    (tempfile::TempDir, tempfile::TempDir),
+) {
+    let (a, a_dir) = new_session(relay_url).await;
+    let (b, b_dir) = new_unpaired_session(relay_url).await;
+    pair(&a, &b).await;
+    (a, b, MailboxClient::new(relay_url), (a_dir, b_dir))
+}
+
+/// A relay that loses every message it holds when `lose_everything` is called.
+async fn spawn_forgetful_relay() -> (String, stash_server::AppState, tempfile::TempDir) {
+    let config = stash_server::RelayConfig {
+        mailbox_retention: Duration::from_millis(1),
+        ..Default::default()
+    };
+    spawn_relay_state(None, config).await
+}
+
+async fn lose_everything(relay: &stash_server::AppState) {
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    relay.sweep_all().unwrap();
+}
+
+/// Syncs both by hand, as their polling would, until `done` or too many rounds.
+async fn sync_until(a: &Session, b: &Session, done: impl AsyncFn() -> bool) -> usize {
+    for round in 0..60 {
+        if done().await {
+            return round;
+        }
+        a.sync_now().await.unwrap();
+        b.sync_now().await.unwrap();
+    }
+    panic!("the devices didn't converge");
+}
+
+fn sorted_texts(items: &[ItemSnapshot]) -> Vec<String> {
+    let mut texts: Vec<String> = items.iter().map(|s| s.item.text.clone()).collect();
+    texts.sort();
+    texts
+}
+
+#[tokio::test]
+async fn relay_only_devices_converge_after_one_missed_more_than_a_mailbox_holds() {
+    let config = stash_server::RelayConfig {
+        max_mailbox_messages: 8,
+        ..Default::default()
+    };
+    let (relay_url, _relay_dir) = spawn_relay_with(None, config).await;
+    let (a, b, _relay, _dirs) = pair_on(&relay_url).await;
+
+    let gone = add_text(&a, "gone").await;
+    let edited = add_text(&a, "before the edit").await;
+    let from_b = add_text(&b, "from b").await;
+    a.sync_now().await.unwrap();
+    b.sync_now().await.unwrap();
+    assert_eq!(b.items().await.len(), 3);
+
+    // While B is away, A removes, edits and adds more than B's mailbox
+    // holds, so the relay drops the oldest: the removal and the edit.
+    a.remove_items(&[id(&gone)]).await;
+    a.edit_item_and_sync(id(&edited), "after the edit".to_string())
+        .await
+        .unwrap();
+    for i in 0..30 {
+        add_text(&a, &format!("note {i:02}")).await;
+    }
+    b.sync_now().await.unwrap();
+    let before = b.items().await;
+    assert!(before.len() < 32, "the mailbox can't have held all of it");
+    assert!(sorted_texts(&before).contains(&"gone".to_string()));
+
+    a.send_digests().await;
+    let rounds = sync_until(&a, &b, async || {
+        sorted_texts(&a.items().await) == sorted_texts(&b.items().await)
+    })
+    .await;
+    assert!(rounds > 2, "asked for a few at a time, not all at once");
+
+    let texts = sorted_texts(&b.items().await);
+    assert_eq!(texts.len(), 32);
+    assert!(!texts.contains(&"gone".to_string()));
+    assert!(texts.contains(&"after the edit".to_string()));
+    assert!(texts.contains(&"from b".to_string()));
+    assert!(b.items().await.iter().any(|s| s.item.item_id == id(&from_b)));
+}
+
+#[tokio::test]
+async fn a_device_offline_past_the_relays_retention_converges_with_the_next_digest() {
+    let (relay_url, relay, _relay_dir) = spawn_forgetful_relay().await;
+    let (a, b, _client, _dirs) = pair_on(&relay_url).await;
+    let named = GroupId::from([4u8; 16]);
+
+    for text in ["one", "two", "three"] {
+        add_text_in(&a, text, Some(named)).await;
+    }
+    a.rename_group(named, "trip").await;
+    add_text(&b, "from b").await;
+    // Both were away for longer than the relay keeps messages.
+    lose_everything(&relay).await;
+    a.sync_now().await.unwrap();
+    b.sync_now().await.unwrap();
+    assert_eq!(a.items().await.len(), 3);
+    assert_eq!(b.items().await.len(), 1);
+
+    // Nothing is resent by hand: only A's digest goes out.
+    a.send_digests().await;
+    sync_until(&a, &b, async || {
+        a.items().await.len() == 4 && b.items().await.len() == 4
+    })
+    .await;
+    assert_eq!(sorted_texts(&a.items().await), sorted_texts(&b.items().await));
+    let on_b = b.items().await;
+    let one = on_b.iter().find(|s| s.item.text == "one").unwrap();
+    assert_eq!(one.group_name.as_deref(), Some("trip"));
+}
+
+#[tokio::test]
+async fn devices_that_hold_the_same_send_nothing_but_digests() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, b, _relay, _dirs) = pair_on(&relay_url).await;
+    add_text(&a, "shared").await;
+    sync_until(&a, &b, async || b.items().await.len() == 1).await;
+    // Settle: the first digests and what pairing left behind.
+    for _ in 0..3 {
+        a.sync_now().await.unwrap();
+        b.sync_now().await.unwrap();
+    }
+
+    a.send_digests().await;
+    b.send_digests().await;
+    let digests_only = SyncSummary {
+        applied: 1,
+        ..Default::default()
+    };
+    assert_eq!(a.sync_now().await.unwrap(), digests_only);
+    assert_eq!(b.sync_now().await.unwrap(), digests_only);
+    // Neither had anything to answer.
+    assert_eq!(a.sync_now().await.unwrap(), SyncSummary::default());
+    assert_eq!(b.sync_now().await.unwrap(), SyncSummary::default());
+}
+
+#[tokio::test]
+async fn a_device_that_missed_a_rotation_gets_the_epoch_over_the_relay() {
+    let (relay_url, relay, _relay_dir) = spawn_forgetful_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    let (c, _c_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+    pair(&a, &c).await;
+    for session in [&a, &b, &c, &a, &c] {
+        session.sync_now().await.unwrap();
+    }
+    let b_id = b.device_id().await;
+    assert!(c.members().await.contains(&b_id));
+    let old_epoch = c.epoch().await;
+
+    // C is away for the rotation, and for longer than the relay keeps it.
+    a.remove_member(b_id).await.unwrap();
+    assert_ne!(a.epoch().await, old_epoch);
+    lose_everything(&relay).await;
+    c.sync_now().await.unwrap();
+    assert_eq!(c.epoch().await, old_epoch);
+    add_text(&a, "after the rotation").await;
+    c.sync_now().await.unwrap();
+    assert!(c.items().await.is_empty(), "C can't open the new epoch yet");
+
+    // C's digest shows A it's behind.
+    c.send_digests().await;
+    sync_until(&a, &c, async || c.epoch().await == a.epoch().await).await;
+    assert!(!c.members().await.contains(&b_id));
+    sync_until(&a, &c, async || c.items().await.len() == 1).await;
+
+    // The removed device learns nothing from sending its own.
+    b.send_digests().await;
+    a.sync_now().await.unwrap();
+    b.sync_now().await.unwrap();
+    assert_eq!(b.epoch().await, old_epoch);
+}
+
+#[tokio::test]
+async fn an_attachment_over_the_upload_limit_is_uploaded_only_when_a_device_asks() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, b, relay, _dirs) = pair_on(&relay_url).await;
+    a.set_upload_limit(Some(1000));
+
+    let bytes = vec![7u8; 5000];
+    let added = add_file(&a, "big.bin", "application/octet-stream", &bytes).await;
+    let (item_id, blob_id) = (id(&added), added.item.attachments[0].blob_id);
+    assert!(
+        a.sync_item(item_id).await.unwrap().synced,
+        "the item goes out without its blob"
+    );
+    assert!(!relay.has_blob(&blob_id).await.unwrap());
+    assert_eq!(
+        a.attachment_locations(item_id).await,
+        vec![(blob_id, BlobLocation::ThisDevice)]
+    );
+
+    b.sync_now().await.unwrap();
+    assert_eq!(b.items().await.len(), 1);
+    assert_eq!(
+        b.attachment_locations(item_id).await,
+        vec![(blob_id, BlobLocation::OtherDevice)]
+    );
+    // Looking without asking, as a thumbnail does, doesn't get it uploaded.
+    assert!(matches!(
+        b.attachment_if_available(item_id, blob_id).await,
+        Err(SessionError::BlobElsewhere)
+    ));
+    a.sync_now().await.unwrap();
+    assert!(!relay.has_blob(&blob_id).await.unwrap());
+    assert!(matches!(
+        b.attachment(item_id, blob_id).await,
+        Err(SessionError::BlobRequested)
+    ));
+    assert!(
+        !relay.has_blob(&blob_id).await.unwrap(),
+        "nobody has seen the request yet"
+    );
+
+    // A gets the request and uploads.
+    a.sync_now().await.unwrap();
+    assert_eq!(
+        b.attachment_locations(item_id).await,
+        vec![(blob_id, BlobLocation::Relay)]
+    );
+
+    // B's next sync brings it in and tells the app.
+    let mut events = b.subscribe();
+    b.sync_now().await.unwrap();
+    next_event(&mut events, |e| match e {
+        SessionEvent::ItemUpsert(s) if s.item.item_id == item_id => Some(()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        b.attachment_locations(item_id).await,
+        vec![(blob_id, BlobLocation::ThisDevice)]
+    );
+    assert_eq!(b.attachment(item_id, blob_id).await.unwrap().unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn an_attachment_within_the_upload_limit_is_uploaded_right_away() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _b, relay, _dirs) = pair_on(&relay_url).await;
+    a.set_upload_limit(Some(5016));
+
+    let added = add_file(&a, "fits.bin", "application/octet-stream", &vec![7u8; 5000]).await;
+    a.sync_item(id(&added)).await.unwrap();
+    assert!(relay.has_blob(&added.item.attachments[0].blob_id).await.unwrap());
+}
+
+#[tokio::test]
+async fn the_relays_own_limit_caps_the_upload_limit() {
+    let config = stash_server::RelayConfig {
+        max_blob_bytes: 1000,
+        ..Default::default()
+    };
+    let (relay_url, _relay_dir) = spawn_relay_with(None, config).await;
+    let (a, b, relay, _dirs) = pair_on(&relay_url).await;
+    a.set_upload_limit(None);
+
+    let mut events = a.subscribe();
+    let added = add_file(&a, "big.bin", "application/octet-stream", &vec![7u8; 5000]).await;
+    let (item_id, blob_id) = (id(&added), added.item.attachments[0].blob_id);
+    assert!(a.sync_item(item_id).await.unwrap().synced);
+    assert!(!relay.has_blob(&blob_id).await.unwrap());
+    // Not tried, so nothing to report.
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, SessionEvent::SyncError(_)), "{event:?}");
+    }
+
+    // Asking doesn't get it there either: it stays on the other device.
+    b.sync_now().await.unwrap();
+    assert!(matches!(
+        b.attachment(item_id, blob_id).await,
+        Err(SessionError::BlobRequested)
+    ));
+    a.sync_now().await.unwrap();
+    assert_eq!(
+        b.attachment_locations(item_id).await,
+        vec![(blob_id, BlobLocation::OtherDevice)]
+    );
+}
+
+#[tokio::test]
+async fn a_blob_the_relay_dropped_is_uploaded_again_when_a_device_asks() {
+    let (relay_url, relay_dir) = spawn_test_relay().await;
+    let (a, b, relay, _dirs) = pair_on(&relay_url).await;
+
+    let added = add_file(&a, "photo.png", "image/png", b"real bytes").await;
+    let (item_id, blob_id) = (id(&added), added.item.attachments[0].blob_id);
+    a.sync_item(item_id).await.unwrap();
+    assert!(relay.has_blob(&blob_id).await.unwrap());
+
+    // The relay loses it, as after its retention.
+    let hex = stash_schema::hex::encode(&blob_id);
+    std::fs::remove_file(relay_dir.path().join(&hex[..2]).join(&hex[2..])).unwrap();
+
+    b.sync_now().await.unwrap();
+    assert!(matches!(
+        b.attachment(item_id, blob_id).await,
+        Err(SessionError::BlobRequested)
+    ));
+    a.sync_now().await.unwrap();
+    assert!(relay.has_blob(&blob_id).await.unwrap());
+    b.sync_now().await.unwrap();
+    assert_eq!(b.attachment(item_id, blob_id).await.unwrap().unwrap(), b"real bytes");
 }
 
 #[tokio::test]

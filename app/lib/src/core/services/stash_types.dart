@@ -5,6 +5,7 @@ library;
 export '../../rust_api.dart'
     show
         ApiError,
+        AttachmentLocation,
         AttachmentView,
         DeviceView,
         GroupBy,

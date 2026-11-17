@@ -4,8 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use stash_crypto::{CryptoError, DeviceIdentity, verify_signature};
 use stash_schema::{
-    DeviceId, DevicePublicIdentity, EpochCatchupRequest, EpochCatchupResponse, EpochRotate, EpochWrap, MembershipOp,
-    leave_signing_bytes,
+    DeviceId, DevicePublicIdentity, EpochCatchupResponse, EpochRotate, EpochWrap, MembershipOp, leave_signing_bytes,
 };
 
 #[derive(Debug)]
@@ -304,20 +303,18 @@ pub fn apply_rotation(
 }
 
 /// Wraps the current epoch secret for an active member that missed a rotation.
-pub fn handle_catchup_request(
+pub fn wrap_current_epoch(
     identity: &DeviceIdentity,
     membership: &MembershipSet,
     current: &EpochState,
-    request: &EpochCatchupRequest,
+    recipient: DeviceId,
 ) -> Result<EpochCatchupResponse, RotationError> {
-    let requester = membership
-        .get(&request.requester)
-        .ok_or(RotationError::NotActiveMember)?;
-    let (nonce, ciphertext) = identity.wrap_secret(&requester.x25519_public, &current.secret)?;
+    let member = membership.get(&recipient).ok_or(RotationError::NotActiveMember)?;
+    let (nonce, ciphertext) = identity.wrap_secret(&member.x25519_public, &current.secret)?;
     Ok(EpochCatchupResponse {
         epoch: current.epoch,
         wrap: EpochWrap {
-            recipient: request.requester,
+            recipient,
             nonce,
             ciphertext,
         },
@@ -421,20 +418,12 @@ mod tests {
 
         // 9.4: D joins after the rotation and wasn't a wrap recipient.
         membership.apply(&self_signed_join(&d)).unwrap();
-        let request = EpochCatchupRequest {
-            requester: d.device_id(),
-            known_epoch: 0,
-        };
-        let response = handle_catchup_request(&b, &membership, &b_epoch2, &request).unwrap();
+        let response = wrap_current_epoch(&b, &membership, &b_epoch2, d.device_id()).unwrap();
         let d_epoch2 = apply_catchup_response(&d, &b.x25519_public_bytes(), &response).unwrap();
         assert_eq!(d_epoch2, a_epoch2);
 
-        let c_request = EpochCatchupRequest {
-            requester: c.device_id(),
-            known_epoch: 0,
-        };
         assert!(matches!(
-            handle_catchup_request(&b, &membership, &b_epoch2, &c_request),
+            wrap_current_epoch(&b, &membership, &b_epoch2, c.device_id()),
             Err(RotationError::NotActiveMember)
         ));
     }

@@ -10,21 +10,25 @@ mod lan;
 mod members;
 mod nearby;
 mod pairing;
+mod reconcile;
 mod syncing;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::time::Instant;
 
 use stash_schema::version::VersionError;
 use stash_storage::{StorageError, ThumbnailStore};
-use stash_transport::{DirectError, MailboxClient, TransportError};
+use stash_transport::{DirectError, MailboxClient, RelayLimits, TransportError};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 
 use stash_engine::background::BackgroundSync;
 use stash_engine::sync::{self, SyncError};
 use stash_engine::{AttachmentError, EditError, Engine, EngineError, MembershipChange, OpenError};
 
+pub use attachments::{BlobLocation, DEFAULT_UPLOAD_LIMIT};
 pub use lan::LanStatus;
 pub use nearby::{NearbyEvent, PairFailure, Pairable};
 pub use pairing::PairAccepted;
@@ -235,8 +239,11 @@ pub enum SessionError {
     Direct(DirectError),
     /// `add_item` got a blob id that `stage_attachment` didn't return.
     NotStaged,
-    /// Neither this device nor the relay has the blob.
-    BlobUnavailable,
+    /// Neither this device, a nearby one nor the relay has the blob. The
+    /// members were asked to upload it.
+    BlobRequested,
+    /// As `BlobRequested`, but nobody was asked.
+    BlobElsewhere,
     /// Pairing bytes from another protocol version.
     Incompatible(VersionError),
     /// Pairing bytes that don't decode.
@@ -259,10 +266,11 @@ impl std::fmt::Display for SessionError {
             SessionError::Transport(e) => write!(f, "{e}"),
             SessionError::Direct(e) => write!(f, "{e}"),
             SessionError::NotStaged => write!(f, "attachment was not staged"),
-            SessionError::BlobUnavailable => write!(
+            SessionError::BlobRequested => write!(
                 f,
-                "attachment not found on the relay either, it may have expired or never finished uploading"
+                "This attachment is only on another device, which was asked to upload it. It downloads here once that device is online."
             ),
+            SessionError::BlobElsewhere => write!(f, "This attachment is only on another device."),
             SessionError::Incompatible(e) => write!(f, "{e}"),
             SessionError::NotAPairingCode => write!(f, "not a stash pairing code"),
             SessionError::Nearby(e) => write!(f, "{e}"),
@@ -337,6 +345,20 @@ pub struct Session {
     staged: StdMutex<HashMap<BlobId, Attachment>>,
     /// Blobs uploaded this session, so a retry skips them. `resync_all` clears it.
     uploaded: StdMutex<HashSet<BlobId>>,
+    /// The largest blob that goes to the relay before a device asks for it.
+    upload_limit: AtomicU64,
+    /// What the relay last reported, and when. `set_relay` clears it.
+    relay_limits: StdMutex<Option<(Instant, Option<RelayLimits>)>>,
+    /// Attachments this device asked the members for, until they arrive.
+    wanted: StdMutex<HashMap<BlobId, attachments::Wanted>>,
+    /// Blobs this device has that members asked for, to upload.
+    blob_requests: StdMutex<Vec<BlobId>>,
+    /// Held while those uploads and downloads run, so only one run does.
+    transfers: AsyncMutex<()>,
+    /// What this device lacks from each member, see `reconcile`.
+    reconciling: StdMutex<reconcile::Reconciling>,
+    /// Held by the background reconciliation, so only one runs.
+    reconcile_run: AsyncMutex<()>,
     /// Membership messages the relay didn't take, oldest first. Session-local.
     unsent: StdMutex<Vec<(Outbound, String)>>,
     /// Per member, see `Held`.
@@ -381,6 +403,13 @@ impl Session {
             syncing: StdMutex::default(),
             staged: StdMutex::default(),
             uploaded: StdMutex::default(),
+            upload_limit: AtomicU64::new(DEFAULT_UPLOAD_LIMIT),
+            relay_limits: StdMutex::default(),
+            wanted: StdMutex::default(),
+            blob_requests: StdMutex::default(),
+            transfers: AsyncMutex::new(()),
+            reconciling: StdMutex::default(),
+            reconcile_run: AsyncMutex::new(()),
             unsent: StdMutex::default(),
             held: StdMutex::default(),
             paused: AsyncMutex::new(None),
@@ -410,6 +439,7 @@ impl Session {
         *self.connection.write().unwrap() = Connection { relay, client };
         // Blobs went to the old relay.
         self.uploaded.lock().unwrap().clear();
+        *self.relay_limits.lock().unwrap() = None;
         if self.background.lock().await.is_some() {
             self.run_sync().await;
         }
@@ -550,7 +580,11 @@ impl Session {
         }
         let rotations = engine.take_rotations();
         let transports_changed = engine.take_transports_changes();
+        let blob_requests = engine.take_blob_requests();
+        let reconcile = engine.take_reconcile();
         drop(engine);
+        // Uploaded by `run_transfers`.
+        self.blob_requests.lock().unwrap().extend(blob_requests);
         for event in out {
             self.emit(event);
         }
@@ -564,6 +598,7 @@ impl Session {
             self.announce_transports(Some(device_id)).await;
             self.flush_held(device_id).await;
         }
+        self.reconcile_inbound(reconcile).await;
     }
 }
 

@@ -344,7 +344,7 @@ impl Session {
     /// end, and a rotation left there could strand it on an old epoch. A
     /// member that has a relay but doesn't poll still gets it there, for when
     /// it syncs by hand, once: `on_relay` says whether it has. Once it polls,
-    /// it's sent there again, since the relay drops messages after a day.
+    /// it's sent there again, since the relay drops old messages.
     async fn deliver_to(
         &self,
         recipient: DeviceId,

@@ -50,6 +50,8 @@ impl Session {
                 if summary.applied > 0 {
                     session.report_inbound().await;
                 }
+                session.run_transfers_soon();
+                session.reconcile_soon();
                 session.emit(SessionEvent::SyncCompleted { path, summary });
             }
         });
@@ -160,7 +162,8 @@ impl Session {
 
     /// Pulls the mailbox and the control channel once if there's a relay,
     /// catches up every nearby peer, even one passed over for now, then
-    /// retries any outbound messages and items that failed earlier. A
+    /// retries any outbound messages and items that failed earlier, and
+    /// sends the members a digest if one is due. A
     /// rotation from the control channel moves this device to a new mailbox,
     /// so that one is pulled too. The old one goes first: once moved, it's
     /// never read again. A failed pull still does the rest, then errors.
@@ -186,6 +189,11 @@ impl Session {
         let unsynced: Vec<ItemId> = self.pending_sync.lock().unwrap().iter().copied().collect();
         for item_id in unsynced {
             self.sync_item(item_id).await;
+        }
+        if self.has_relay() {
+            self.run_transfers().await;
+            self.send_digests_if_due().await;
+            self.request_wanted().await;
         }
         pulled
     }

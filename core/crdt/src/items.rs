@@ -16,11 +16,11 @@ pub fn new_item_id() -> ItemId {
 
 #[derive(Debug, Default)]
 pub struct ItemLog {
-    active: HashMap<ItemId, StashItem>,
+    pub(crate) active: HashMap<ItemId, StashItem>,
     /// Tombstone HLC per id, kept so `compact_tombstones` can age them out.
-    tombstones: HashMap<ItemId, HlcTimestamp>,
+    pub(crate) tombstones: HashMap<ItemId, HlcTimestamp>,
     /// Latest name per group, with when it was set.
-    group_names: HashMap<GroupId, (String, HlcTimestamp)>,
+    pub(crate) group_names: HashMap<GroupId, (String, HlcTimestamp)>,
 }
 
 impl ItemLog {
