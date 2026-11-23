@@ -128,10 +128,13 @@ struct Connection {
 /// doesn't read the relay. Sent once it can get it. Session-local.
 #[derive(Default)]
 struct Held {
-    /// Oldest first.
+    /// Oldest first. Stay here while they're retried, so a confirmation
+    /// meanwhile still finds them.
     sends: VecDeque<HeldSend>,
     /// Items whose send was dropped for room, which only a catch-up brings.
     dropped: HashSet<ItemId>,
+    /// A `flush_held` is under way, so another doesn't send the same again.
+    flushing: bool,
 }
 
 impl Held {
@@ -146,6 +149,8 @@ impl Held {
 
 /// One held `deliver` to a member.
 struct HeldSend {
+    /// Tells it apart while it's retried.
+    seq: u64,
     /// Its LAN frames and the same envelopes for the relay.
     frames: Vec<Vec<u8>>,
     relay: Outbound,

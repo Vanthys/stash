@@ -3,7 +3,7 @@
 //! its recipient is nearby and signs for it, through the relay if it reads
 //! that, and holds it for the recipient otherwise.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -15,7 +15,7 @@ use stash_schema::{BlobId, DeviceId, ItemId, ItemOp, LogEntry, RelayUse, hex};
 use stash_transport::{DirectListener, LanPresence, Presence};
 use tokio::task::JoinHandle;
 
-use super::{Held, HeldSend, ItemSnapshot, Outbound, Session, SessionError, SessionEvent, SyncPath, now_ms};
+use super::{HeldSend, ItemSnapshot, Outbound, Session, SessionError, SessionEvent, SyncPath, now_ms};
 
 /// How long a nearby peer gets to sign for a delivery before the relay is used.
 const DELIVER_TIMEOUT: Duration = Duration::from_secs(3);
@@ -55,6 +55,7 @@ pub(crate) struct Peer {
 }
 
 static FINDS: AtomicU64 = AtomicU64::new(0);
+static HELD_SENDS: AtomicU64 = AtomicU64::new(0);
 
 /// How `deliver_to` went.
 enum Delivery {
@@ -240,8 +241,15 @@ impl Session {
     /// for all of it.
     pub(crate) async fn send_catch_up(&self, device_id: DeviceId) -> bool {
         let transports = self.own_transports().await;
-        let frames = {
+        // What's held up to now is covered by these frames; what's held later
+        // isn't. Noted with the engine locked, since a change is applied there
+        // before its send is held.
+        let (frames, covered) = {
             let engine = self.engine.lock().await;
+            let covered = self.held.lock().unwrap().get(&device_id).map(|held| {
+                let sends: HashSet<u64> = held.sends.iter().map(|send| send.seq).collect();
+                (sends, held.dropped.clone())
+            });
             let mut control = vec![LogEntry::Transports(transports)];
             control.extend(engine.membership_history().into_iter().map(LogEntry::Membership));
             if let Ok(response) = engine.catchup_response_for(device_id) {
@@ -260,22 +268,55 @@ impl Session {
                     let (_token, envelope) = engine.seal_for(device_id, &LogEntry::Item(op)).ok()?;
                     Some(direct::mailbox_frame(envelope))
                 });
-            control.chain(items).collect::<Vec<_>>()
+            (control.chain(items).collect::<Vec<_>>(), covered)
         };
-        // What's held up to now is covered by these frames; what's held later isn't.
-        let held = self.held.lock().unwrap().remove(&device_id);
         for chunk in chunks(&frames, CATCH_UP_CHUNK_BYTES) {
             if !self.deliver_direct(device_id, chunk).await {
-                if let Some(held) = held {
-                    self.hold_again(device_id, held);
-                }
                 return false;
             }
         }
-        if let Some(held) = held {
-            self.released(held.items().collect());
+        if let Some((sends, dropped)) = covered {
+            let released = self.unhold(
+                device_id,
+                |send| sends.contains(&send.seq),
+                |item_id| dropped.contains(item_id),
+            );
+            self.released(released);
         }
         true
+    }
+
+    /// Removes the sends held for `device_id` that `send` picks, and the
+    /// dropped items `dropped` picks. Returns the items they carried.
+    fn unhold(
+        &self,
+        device_id: DeviceId,
+        send: impl Fn(&HeldSend) -> bool,
+        dropped: impl Fn(&ItemId) -> bool,
+    ) -> HashSet<ItemId> {
+        let mut all = self.held.lock().unwrap();
+        let Some(held) = all.get_mut(&device_id) else {
+            return HashSet::new();
+        };
+        let mut items = HashSet::new();
+        held.sends.retain(|held_send| {
+            let remove = send(held_send);
+            if remove {
+                items.extend(held_send.item);
+            }
+            !remove
+        });
+        held.dropped.retain(|item_id| {
+            let remove = dropped(item_id);
+            if remove {
+                items.insert(*item_id);
+            }
+            !remove
+        });
+        if held.sends.is_empty() && held.dropped.is_empty() && !held.flushing {
+            all.remove(&device_id);
+        }
+        items
     }
 
     /// Sends each envelope to its recipient, see `deliver_to`, and holds it
@@ -326,6 +367,7 @@ impl Session {
                     self.hold(
                         recipient,
                         HeldSend {
+                            seq: HELD_SENDS.fetch_add(1, Ordering::Relaxed),
                             frames,
                             relay,
                             on_relay,
@@ -390,19 +432,6 @@ impl Session {
         }
     }
 
-    /// Puts back what was taken out of `held`, ahead of anything held since.
-    fn hold_again(&self, recipient: DeviceId, mut earlier: Held) {
-        let mut held = self.held.lock().unwrap();
-        let entry = held.entry(recipient).or_default();
-        earlier.sends.append(&mut entry.sends);
-        while earlier.sends.len() > MAX_HELD_SENDS {
-            let dropped = earlier.sends.pop_front().and_then(|send| send.item);
-            earlier.dropped.extend(dropped);
-        }
-        entry.sends = earlier.sends;
-        entry.dropped.extend(earlier.dropped);
-    }
-
     /// Tells the app about the items no member waits for any more.
     fn released(&self, items: HashSet<ItemId>) {
         let synced: Vec<ItemId> = items.into_iter().filter(|id| self.is_synced(id)).collect();
@@ -422,33 +451,61 @@ impl Session {
         });
     }
 
+    /// Drops the item sends held for `device_id` that it already has, e.g.
+    /// from the copy left on the relay, which it read by syncing by hand. The
+    /// caller holds the engine lock from the comparison until this returns, so
+    /// an edit in between can't have a newer send dropped.
+    pub(crate) fn confirm_held(&self, device_id: DeviceId, has: impl Fn(&ItemId) -> bool) {
+        let released = self.unhold(device_id, |send| send.item.is_some_and(|item_id| has(&item_id)), &has);
+        self.released(released);
+    }
+
     /// Sends what was held for `device_id`, in order, as far as it now can.
+    /// Works from a copy: the sends stay held until each went out, so a
+    /// confirmation meanwhile still finds them.
     pub(crate) async fn flush_held(&self, device_id: DeviceId) {
-        let Some(mut held) = self.held.lock().unwrap().remove(&device_id) else {
-            return;
+        let pending: Vec<(u64, Vec<Vec<u8>>, Outbound, bool)> = {
+            let mut all = self.held.lock().unwrap();
+            let Some(held) = all.get_mut(&device_id) else {
+                return;
+            };
+            if held.flushing {
+                return;
+            }
+            held.flushing = true;
+            held.sends
+                .iter()
+                .map(|send| (send.seq, send.frames.clone(), send.relay.clone(), send.on_relay))
+                .collect()
         };
         // Each is still tried: one held since may now be left on the relay.
-        let mut still_held = VecDeque::new();
         let mut sent = HashSet::new();
-        for mut send in std::mem::take(&mut held.sends) {
-            match self
-                .deliver_to(device_id, &send.frames, &send.relay, send.on_relay)
-                .await
-            {
-                Ok(Delivery::Sent) => {
-                    sent.extend(send.item);
-                    continue;
-                }
-                Ok(Delivery::Held { on_relay }) => send.on_relay = on_relay,
+        for (seq, frames, relay, on_relay) in pending {
+            let delivered = self.deliver_to(device_id, &frames, &relay, on_relay).await;
+            let mut all = self.held.lock().unwrap();
+            let Some(held) = all.get_mut(&device_id) else {
+                // The member left.
+                return;
+            };
+            // Confirmed meanwhile.
+            let Some(at) = held.sends.iter().position(|send| send.seq == seq) else {
+                continue;
+            };
+            match delivered {
+                Ok(Delivery::Sent) => sent.extend(held.sends.remove(at).and_then(|send| send.item)),
+                Ok(Delivery::Held { on_relay }) => held.sends[at].on_relay = on_relay,
                 Err(e) => log::info!("sending what was held for a member failed: {e}"),
             }
-            still_held.push_back(send);
         }
-        // What was dropped for room waits for a catch-up, which sends every item.
-        held.sends = still_held;
-        if !held.sends.is_empty() || !held.dropped.is_empty() {
-            // Back first, so an item still held for a later send isn't released.
-            self.hold_again(device_id, held);
+        {
+            let mut all = self.held.lock().unwrap();
+            if let Some(held) = all.get_mut(&device_id) {
+                held.flushing = false;
+                // What was dropped for room waits for a catch-up, which sends every item.
+                if held.sends.is_empty() && held.dropped.is_empty() {
+                    all.remove(&device_id);
+                }
+            }
         }
         self.released(sent);
     }

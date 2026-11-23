@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use stash_crdt::reconcile::bucket_of;
 use stash_engine::Reconcile;
 use stash_engine::sync;
 use stash_schema::{DeviceId, IdEntry, ItemId, ItemOp, LogEntry};
@@ -145,6 +146,12 @@ impl Session {
         for (sender, message) in inbox {
             match message {
                 Reconcile::Digest(digest) => {
+                    {
+                        // Locked until the sends are dropped, see `confirm_held`.
+                        let engine = self.engine.lock().await;
+                        let matching = engine.matching_buckets(now_ms(), &digest);
+                        self.confirm_held(sender, |item_id| matching.contains(&bucket_of(item_id)));
+                    }
                     let answer =
                         self.engine
                             .lock()
