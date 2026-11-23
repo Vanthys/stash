@@ -8,6 +8,9 @@ const LOGICAL_MASK: u64 = (1 << LOGICAL_BITS) - 1;
 const TIEBREAK_MASK: u64 = (1 << TIEBREAK_BITS) - 1;
 const PHYSICAL_MAX: u64 = (1u64 << 48) - 1;
 
+/// How far ahead of the local wall clock a remote timestamp may pull this clock.
+pub const MAX_DRIFT_MS: u64 = 60 * 60 * 1000;
+
 /// Field order makes integer comparison equal lexicographic tuple comparison.
 pub fn pack(physical_ms: u64, logical: u16, device_tiebreak: u8) -> u64 {
     debug_assert!(physical_ms <= PHYSICAL_MAX, "physical_ms overflows 48 bits");
@@ -47,6 +50,7 @@ impl HlcClock {
 
     /// Local event. Correctness does not depend on `now_ms` being accurate or monotonic.
     pub fn next(&mut self, now_ms: u64) -> u64 {
+        let now_ms = now_ms.min(PHYSICAL_MAX);
         if now_ms > self.last_physical {
             self.advance_to(now_ms, 0)
         } else {
@@ -54,9 +58,17 @@ impl HlcClock {
         }
     }
 
-    /// Receive event. Keeps this clock ahead of every timestamp it has seen.
+    /// Receive event. Keeps this clock ahead of every timestamp it has seen
+    /// within `MAX_DRIFT_MS` of `now_ms`; one further ahead is clamped to that bound.
     pub fn observe(&mut self, now_ms: u64, remote: u64) -> u64 {
+        let now_ms = now_ms.min(PHYSICAL_MAX);
         let (remote_physical, remote_logical, _) = unpack(remote);
+        let bound = now_ms.saturating_add(MAX_DRIFT_MS).min(PHYSICAL_MAX);
+        let (remote_physical, remote_logical) = if remote_physical > bound {
+            (bound, 0)
+        } else {
+            (remote_physical, remote_logical)
+        };
         let max_physical = now_ms.max(self.last_physical).max(remote_physical);
 
         let logical = if max_physical == self.last_physical && max_physical == remote_physical {
@@ -72,9 +84,13 @@ impl HlcClock {
     }
 
     /// Logical has 12 bits. Past that, borrow the next millisecond instead of
-    /// wrapping, which would sort before earlier timestamps.
+    /// wrapping, which would sort before earlier timestamps. At the top of the
+    /// 48-bit range the clock stays at its last value.
     fn advance_to(&mut self, physical: u64, logical: u64) -> u64 {
-        if logical > LOGICAL_MASK {
+        if logical > LOGICAL_MASK && physical >= PHYSICAL_MAX {
+            self.last_physical = PHYSICAL_MAX;
+            self.last_logical = LOGICAL_MASK as u16;
+        } else if logical > LOGICAL_MASK {
             self.last_physical = physical + 1;
             self.last_logical = 0;
         } else {
@@ -152,5 +168,38 @@ mod tests {
 
         let a_ts2 = a.next(1_001);
         assert!(a_ts2 > a_ts);
+    }
+
+    #[test]
+    fn a_remote_past_the_drift_bound_does_not_move_the_clock_past_it() {
+        let mut clock = HlcClock::new(&[5u8; 32]);
+        let now = 1_000_000;
+        let far = pack(now + 100 * MAX_DRIFT_MS, 0, 0);
+        let ts = clock.observe(now, far);
+        let (physical, _, _) = unpack(ts);
+        assert!(physical <= now + MAX_DRIFT_MS);
+        assert!(clock.next(now + 1) < far);
+    }
+
+    #[test]
+    fn a_remote_within_the_drift_bound_is_still_followed() {
+        let mut clock = HlcClock::new(&[5u8; 32]);
+        let remote = pack(1_000 + MAX_DRIFT_MS, 7, 0);
+        assert!(clock.observe(1_000, remote) > remote);
+    }
+
+    #[test]
+    fn timestamps_stay_monotonic_at_the_top_of_the_range() {
+        let mut clock = HlcClock::new(&[6u8; 32]);
+        let mut last = clock.next(PHYSICAL_MAX);
+        for now in [PHYSICAL_MAX, u64::MAX, PHYSICAL_MAX - 5] {
+            for _ in 0..5_000 {
+                let ts = clock.next(now);
+                assert!(ts >= last);
+                last = ts;
+            }
+        }
+        assert!(clock.observe(u64::MAX, u64::MAX) >= last);
+        assert_eq!(unpack(last).0, PHYSICAL_MAX);
     }
 }
