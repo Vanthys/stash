@@ -52,14 +52,35 @@ Future<void> saveAttachment(
       }
       return;
     }
-    final bytes = await model.attachmentBytes(itemId, attachment);
-    if (bytes == null) return unavailable();
-    final saved = await FilePicker.saveFile(
-      fileName: attachment.name,
-      bytes: bytes,
-    );
-    if (saved != null) {
+    // Decrypted first, a chunk at a time, so a failed fetch never touches
+    // the chosen file. The dialog then empties it, since it writes the bytes
+    // it gets, and the copy replaces it once whole. Desktops return a plain
+    // file.
+    final temp = await model.attachmentTempFilePath(itemId, attachment);
+    if (temp == null) return unavailable();
+    try {
+      final saved = await FilePicker.saveFile(
+        fileName: attachment.name,
+        bytes: Uint8List(0),
+      );
+      if (saved == null) return;
+      if (saved.scheme != 'file') return unavailable();
       final path = saved.toFilePath();
+      final partial = '$path.${DateTime.now().microsecondsSinceEpoch}.part';
+      try {
+        await File(temp).copy(partial);
+        await File(partial).rename(path);
+      } on FileSystemException catch (e) {
+        try {
+          await File(partial).delete();
+        } on FileSystemException {
+          // Never created.
+        }
+        messenger.showSnackBar(
+          SnackBar(content: Text("Couldn't save: ${e.message}")),
+        );
+        return;
+      }
       messenger.showSnackBar(
         SnackBar(
           content: Text('Saved to $path', overflow: TextOverflow.ellipsis),
@@ -72,6 +93,8 @@ Future<void> saveAttachment(
           ),
         ),
       );
+    } finally {
+      model.releaseAttachmentTempFile(temp);
     }
   } on ApiError catch (e) {
     messenger.showSnackBar(SnackBar(content: Text(e.message)));

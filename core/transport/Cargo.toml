@@ -11,7 +11,7 @@ bytes = "1"
 futures-util = { version = "0.3", default-features = false }
 stash-crypto = { path = "../crypto" }
 stash-schema = { path = "../schema" }
-tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "net", "io-util"] }
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "net", "io-util", "fs"] }
 mdns-sd = "0.21.5"
 
 [dev-dependencies]

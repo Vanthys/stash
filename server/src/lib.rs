@@ -9,12 +9,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use futures_util::StreamExt;
+use std::io::Write;
+use tokio::io::AsyncReadExt;
 use tower_http::trace::TraceLayer;
 
 use tracing::{error, warn};
@@ -22,6 +25,9 @@ use tracing::{error, warn};
 use blobs::BlobRelay;
 pub use config::RelayConfig;
 use mailbox::MailboxStore;
+
+/// How much of a blob is read from disk at a time when sending it.
+const BLOB_CHUNK: usize = 64 * 1024;
 
 /// Inside the data directory, next to the blob shards.
 const MAILBOX_DIR: &str = "mailboxes";
@@ -126,10 +132,8 @@ async fn health(State(state): State<AppState>) -> Response {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         // Larger bodies are refused with 413.
-        .route(
-            "/blob",
-            post(put_blob).layer(DefaultBodyLimit::max(state.config.max_blob_bytes)),
-        )
+        // Streamed, so `put_blob` enforces the limit itself.
+        .route("/blob", post(put_blob).layer(DefaultBodyLimit::disable()))
         .route("/blob/:blob_id", get(get_blob).head(has_blob))
         .route(
             "/pull",
@@ -158,25 +162,79 @@ fn decode_token_or_bad_request(context: &str, hex: &str) -> Result<[u8; 32], Sta
     })
 }
 
-async fn put_blob(State(state): State<AppState>, body: Bytes) -> Response {
-    let mut blobs = state.blobs.lock().unwrap();
-    match blobs.put(&body) {
-        Ok(blob_id) => (StatusCode::OK, blob_id.to_vec()).into_response(),
+/// Streams the upload to disk, so a large blob isn't held in memory. Over
+/// `max_blob_bytes` it's refused with 413: up front if the request says its
+/// length, else once it gets there.
+async fn put_blob(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Response {
+    let limit = state.config.max_blob_bytes as u64;
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
+    if declared.is_some_and(|len| len > limit) {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let writer = state.blobs.lock().unwrap().writer();
+    let mut writer = match writer {
+        Ok(writer) => writer,
+        Err(e) => return fail("put_blob failed", e, StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    let mut received = 0u64;
+    let mut chunks = body.into_data_stream();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(e) => {
+                warn!(error = %e, "put_blob: the upload broke off");
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+        };
+        received += chunk.len() as u64;
+        if received > limit {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        if let Err(e) = writer.write_all(&chunk) {
+            return fail("put_blob failed", e, StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    }
+    match writer.finish() {
+        Ok(blob_id) => {
+            state.blobs.lock().unwrap().uploaded(blob_id);
+            (StatusCode::OK, blob_id.to_vec()).into_response()
+        }
         Err(e) => fail("put_blob failed", e, StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
 
+/// Streams the blob from disk.
 async fn get_blob(State(state): State<AppState>, Path(blob_id_hex): Path<String>) -> Response {
     let blob_id = match decode_token_or_bad_request("get_blob", &blob_id_hex) {
         Ok(id) => id,
         Err(status) => return status.into_response(),
     };
-    let blobs = state.blobs.lock().unwrap();
-    match blobs.get(&blob_id) {
-        Ok(Some(bytes)) => (StatusCode::OK, bytes).into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(e) => fail("get_blob failed", e, StatusCode::INTERNAL_SERVER_ERROR),
-    }
+    let found = state.blobs.lock().unwrap().reader(&blob_id);
+    let (file, len) = match found {
+        Ok(Some(found)) => found,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => return fail("get_blob failed", e, StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    let chunks = futures_util::stream::unfold(Some(tokio::fs::File::from_std(file)), |file| async move {
+        let mut file = file?;
+        let mut buf = vec![0u8; BLOB_CHUNK];
+        match file.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<_, std::io::Error>(Bytes::from(buf)), Some(file)))
+            }
+            Err(e) => Some((Err(e), None)),
+        }
+    });
+    (
+        StatusCode::OK,
+        [(header::CONTENT_LENGTH, len.to_string())],
+        Body::from_stream(chunks),
+    )
+        .into_response()
 }
 
 /// Whether the blob is here, without sending it.

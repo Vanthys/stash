@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -252,18 +253,34 @@ class ItemsModel extends ChangeNotifier {
     try {
       final blobIds = <String>[];
       for (final file in files) {
-        final bytes = await file.readBytes();
+        // From disk a chunk at a time, so a large file isn't held in memory.
+        final path = file.path;
+        final onDisk =
+            !kIsWeb &&
+            path != null &&
+            path.isNotEmpty &&
+            await File(path).exists();
+        final bytes = !onDisk || previewNeedsBytes(file.mimeType)
+            ? await file.readBytes()
+            : null;
         final preview = await computePreview(
           mimeType: file.mimeType,
           bytes: bytes,
-          path: file.path,
+          path: onDisk ? path : null,
         );
-        final staged = await handle.attachmentStage(
-          name: file.name,
-          mimeType: file.mimeType,
-          plaintext: bytes,
-          preview: preview,
-        );
+        final staged = onDisk
+            ? await handle.attachmentStageFile(
+                name: file.name,
+                mimeType: file.mimeType,
+                path: path,
+                preview: preview,
+              )
+            : await handle.attachmentStage(
+                name: file.name,
+                mimeType: file.mimeType,
+                plaintext: bytes!,
+                preview: preview,
+              );
         blobIds.add(staged.blobId);
       }
       await handle.itemAdd(

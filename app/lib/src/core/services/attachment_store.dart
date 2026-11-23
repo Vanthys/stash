@@ -113,6 +113,26 @@ class AttachmentStore {
     }
   }
 
+  /// Decrypts the attachment into a file at [path], a chunk at a time. False
+  /// if the item or attachment is gone. See [_fetch] for [request].
+  Future<bool> writeTo(
+    String itemId,
+    AttachmentView attachment,
+    String path, {
+    bool request = true,
+  }) async {
+    try {
+      return await _handle().itemAttachmentToFile(
+        id: itemId,
+        blobId: attachment.blobId,
+        path: path,
+        requestIfMissing: request,
+      );
+    } finally {
+      onDownloadFinished(itemId);
+    }
+  }
+
   /// Generating thumbnails decrypts and decodes whole files, so a fast scroll
   /// mustn't start one per card at once.
   final TaskQueue _thumbnailJobs = TaskQueue(2);
@@ -312,14 +332,12 @@ class AttachmentStore {
       if (await file.exists() && await file.length() == attachment.sizeBytes) {
         return file.path;
       }
-      final bytes =
-          _attachments[attachment.blobId] ??
-          await _fetch(itemId, attachment, request: request);
-      if (bytes == null) {
+      // Rust decrypts straight into it, a chunk at a time, so a large one
+      // isn't held in memory.
+      if (!await writeTo(itemId, attachment, file.path, request: request)) {
         releaseTempFile(file.path);
         return null;
       }
-      await file.writeAsBytes(bytes, flush: true);
     } catch (_) {
       releaseTempFile(file.path);
       rethrow;

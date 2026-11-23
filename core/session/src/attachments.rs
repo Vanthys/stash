@@ -2,7 +2,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use std::io::Write;
+use std::path::PathBuf;
+
+use stash_engine::attachments;
 use stash_schema::{Attachment, BlobId, ItemId, LogEntry};
+use stash_storage::BlobStore;
 use stash_transport::RelayLimits;
 
 use super::{Session, SessionError, SessionEvent, TransferDirection, now_ms};
@@ -40,9 +45,10 @@ pub(crate) struct Wanted {
 }
 
 impl Session {
-    /// Encrypts a file into the local blob store, for `add_item`. `preview`
-    /// is a ThumbHash. Staged files that never get added stay in the blob
-    /// store until local data is reset.
+    /// Encrypts `plaintext` into the local blob store, for `add_item`.
+    /// `preview` is a ThumbHash. Staged files that never get added stay in
+    /// the blob store until local data is reset. For one in memory; see
+    /// `stage_attachment_file`.
     pub async fn stage_attachment(
         &self,
         name: String,
@@ -50,16 +56,36 @@ impl Session {
         plaintext: &[u8],
         preview: Option<Vec<u8>>,
     ) -> Result<Attachment, SessionError> {
-        let attachment = self
-            .engine
-            .lock()
-            .await
-            .store_attachment(name, mime_type, plaintext, preview)?;
+        let store = self.engine.lock().await.blob_store()?;
+        let attachment = attachments::seal(&store, name, mime_type, plaintext, preview)?;
+        Ok(self.staged(attachment))
+    }
+
+    /// `stage_attachment` for the file at `path`, read a chunk at a time as
+    /// it's encrypted, so a large one isn't held in memory, and without
+    /// holding the engine meanwhile.
+    pub async fn stage_attachment_file(
+        &self,
+        name: String,
+        mime_type: String,
+        path: PathBuf,
+        preview: Option<Vec<u8>>,
+    ) -> Result<Attachment, SessionError> {
+        let store = self.engine.lock().await.blob_store()?;
+        let attachment = blocking(move || {
+            let file = std::fs::File::open(&path)?;
+            attachments::seal(&store, name, mime_type, file, preview)
+        })
+        .await?;
+        Ok(self.staged(attachment))
+    }
+
+    fn staged(&self, attachment: Attachment) -> Attachment {
         self.staged
             .lock()
             .unwrap()
             .insert(attachment.blob_id, attachment.clone());
-        Ok(attachment)
+        attachment
     }
 
     /// The largest blob that goes to the relay before a device asks for it.
@@ -124,9 +150,10 @@ impl Session {
     /// device doesn't have it yet. If neither has it, the members are asked
     /// to upload it and this fails with `BlobRequested`: it arrives with a
     /// later sync. `Ok(None)` if the item or attachment is gone. The engine
-    /// stays free during the download.
+    /// stays free during the download. The whole plaintext in memory; see
+    /// `attachment_to_file`.
     pub async fn attachment(&self, item_id: ItemId, blob_id: BlobId) -> Result<Option<Vec<u8>>, SessionError> {
-        self.fetch_attachment(item_id, blob_id, true).await
+        self.attachment_in_memory(item_id, blob_id, true).await
     }
 
     /// `attachment`, but if no nearby device and not the relay has it, this
@@ -137,54 +164,131 @@ impl Session {
         item_id: ItemId,
         blob_id: BlobId,
     ) -> Result<Option<Vec<u8>>, SessionError> {
-        self.fetch_attachment(item_id, blob_id, false).await
+        self.attachment_in_memory(item_id, blob_id, false).await
     }
 
-    async fn fetch_attachment(
+    async fn attachment_in_memory(
         &self,
         item_id: ItemId,
         blob_id: BlobId,
         ask: bool,
     ) -> Result<Option<Vec<u8>>, SessionError> {
-        let attachment = {
+        let Some((store, attachment)) = self.ensure_blob(item_id, blob_id, ask).await? else {
+            return Ok(None);
+        };
+        let mut plaintext = Vec::new();
+        attachments::open(&store, &attachment, &mut plaintext)?;
+        Ok(Some(plaintext))
+    }
+
+    /// Decrypts the attachment into a file at `path`, a chunk at a time, so a
+    /// large one isn't held in memory. Fetched first as for `attachment`, and
+    /// `ask` as there. Written beside `path` and moved there once whole, so a
+    /// partial file never shows. `Ok(false)` if the item or attachment is gone.
+    pub async fn attachment_to_file(
+        &self,
+        item_id: ItemId,
+        blob_id: BlobId,
+        path: PathBuf,
+        ask: bool,
+    ) -> Result<bool, SessionError> {
+        let Some((store, attachment)) = self.ensure_blob(item_id, blob_id, ask).await? else {
+            return Ok(false);
+        };
+        blocking(move || {
+            // Its own per attempt, so two opens of one attachment don't write
+            // into each other.
+            let mut partial = path.clone().into_os_string();
+            partial.push(format!(
+                ".{}.part",
+                stash_schema::hex::encode(&stash_crypto::random_nonce())
+            ));
+            let partial = PathBuf::from(partial);
+            let written = std::fs::File::create_new(&partial)
+                .map_err(AttachmentError::from)
+                .and_then(|file| {
+                    let mut out = std::io::BufWriter::new(file);
+                    attachments::open(&store, &attachment, &mut out)?;
+                    out.flush()?;
+                    Ok(())
+                });
+            match written.and_then(|()| Ok(std::fs::rename(&partial, &path)?)) {
+                Ok(()) => Ok(true),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&partial);
+                    Err(e)
+                }
+            }
+        })
+        .await
+    }
+
+    /// The blob store and the attachment, once its blob is on this device:
+    /// from a nearby device if one has it, else the relay. If neither has
+    /// it, the members are asked to upload it if `ask`. `None` if the item
+    /// or attachment is gone.
+    async fn ensure_blob(
+        &self,
+        item_id: ItemId,
+        blob_id: BlobId,
+        ask: bool,
+    ) -> Result<Option<(BlobStore, Attachment)>, SessionError> {
+        let (store, attachment) = {
             let engine = self.engine.lock().await;
             let Some(attachment) = engine.attachment(&item_id, &blob_id).cloned() else {
                 return Ok(None);
             };
-            match engine.attachment_plaintext(&attachment) {
-                Ok(plaintext) => return Ok(Some(plaintext)),
-                // Metadata synced but the blob didn't. Fetch it on demand,
-                // from a device on the LAN if one has it, else the relay.
-                Err(AttachmentError::BlobMissing) => attachment,
-                Err(e) => return Err(e.into()),
+            let store = engine.blob_store()?;
+            if engine.has_blob(&blob_id) {
+                return Ok(Some((store, attachment)));
             }
+            (store, attachment)
         };
+        // Metadata synced but the blob didn't. Fetch it on demand.
         if self.fetch_blob_nearby(&blob_id).await {
-            return Ok(Some(self.engine.lock().await.attachment_plaintext(&attachment)?));
+            return Ok(Some((store, attachment)));
         }
-        let events = self.events.clone();
-        let ciphertext = self
-            .relay()
-            .get_blob_with_progress(&blob_id, move |sent_bytes, total_bytes| {
-                events.send(SessionEvent::TransferProgress {
-                    item_id,
-                    direction: TransferDirection::Download,
-                    sent_bytes,
-                    total_bytes,
-                });
-            })
-            .await?;
-        let Some(ciphertext) = ciphertext else {
+        if !self.download_blob(&store, item_id, blob_id).await? {
             if !ask {
                 return Err(SessionError::BlobElsewhere);
             }
             self.want_blob(item_id, blob_id).await;
             return Err(SessionError::BlobRequested);
-        };
+        }
         self.wanted.lock().unwrap().remove(&blob_id);
-        let engine = self.engine.lock().await;
-        engine.store_attachment_ciphertext(&ciphertext)?;
-        Ok(Some(engine.attachment_plaintext(&attachment)?))
+        Ok(Some((store, attachment)))
+    }
+
+    /// Downloads the blob from the relay into the blob store as it arrives.
+    /// `Ok(false)` if the relay doesn't have it. Bytes that aren't the blob
+    /// are dropped, so they never stand in for it.
+    async fn download_blob(&self, store: &BlobStore, item_id: ItemId, blob_id: BlobId) -> Result<bool, SessionError> {
+        let mut writer = store.writer()?;
+        let events = self.events.clone();
+        let found = self
+            .relay()
+            .get_blob_into(
+                &blob_id,
+                |chunk| writer.write_all(chunk),
+                move |sent_bytes, total_bytes| {
+                    events.send(SessionEvent::TransferProgress {
+                        item_id,
+                        direction: TransferDirection::Download,
+                        sent_bytes,
+                        total_bytes,
+                    });
+                },
+            )
+            .await?;
+        if !found {
+            return Ok(false);
+        }
+        // Checked before it's stored, so other bytes never replace or remove
+        // a blob already here.
+        if !writer.finish_as(&blob_id)? {
+            return Err(AttachmentError::Corrupt.into());
+        }
+        Ok(true)
     }
 
     /// Asks every member to upload the blob, and remembers to fetch it.
@@ -238,15 +342,21 @@ impl Session {
             if matches!(relay.has_blob(&blob_id).await, Ok(true)) {
                 continue;
             }
-            let ciphertext = match self.engine.lock().await.attachment_ciphertext(&blob_id) {
-                Ok(Some(ciphertext)) => ciphertext,
+            let blob = self
+                .engine
+                .lock()
+                .await
+                .blob_store()
+                .and_then(|store| Ok(store.reader(&blob_id)?));
+            let (file, len) = match blob {
+                Ok(Some(blob)) => blob,
                 Ok(None) => continue,
                 Err(e) => {
                     log::warn!("failed to read a requested attachment: {e}");
                     continue;
                 }
             };
-            match relay.put_blob(ciphertext).await {
+            match relay.put_blob_file(file, len, |_, _| {}).await {
                 Ok(_) => {
                     self.uploaded.lock().unwrap().insert(blob_id);
                 }
@@ -275,35 +385,23 @@ impl Session {
                     continue;
                 }
             }
-            let events = self.events.clone();
-            let fetched = self
-                .relay()
-                .get_blob_with_progress(&blob_id, move |sent_bytes, total_bytes| {
-                    events.send(SessionEvent::TransferProgress {
-                        item_id,
-                        direction: TransferDirection::Download,
-                        sent_bytes,
-                        total_bytes,
-                    });
-                })
-                .await;
-            match fetched {
-                Ok(Some(ciphertext)) => {
-                    let engine = self.engine.lock().await;
-                    if let Err(e) = engine.store_attachment_ciphertext(&ciphertext) {
-                        log::warn!("failed to store a requested attachment: {e}");
-                        continue;
-                    }
+            let Ok(store) = self.engine.lock().await.blob_store() else {
+                return;
+            };
+            match self.download_blob(&store, item_id, blob_id).await {
+                Ok(true) => {
                     self.wanted.lock().unwrap().remove(&blob_id);
                     // Tells the app it's here, and ends the TransferProgress.
+                    let engine = self.engine.lock().await;
                     if let Some(item) = engine.item(&item_id) {
                         self.emit(SessionEvent::ItemUpsert(self.snapshot(&engine, item)));
                     }
                 }
-                Ok(None) if now_ms().saturating_sub(want.asked_ms) >= ASK_AGAIN_AFTER_MS => {
+                Ok(false) if now_ms().saturating_sub(want.asked_ms) >= ASK_AGAIN_AFTER_MS => {
                     self.want_blob(item_id, blob_id).await;
                 }
-                Ok(None) => {}
+                Ok(false) => {}
+                Err(SessionError::Attachment(e)) => log::warn!("failed to store a requested attachment: {e}"),
                 Err(e) => {
                     log::debug!("failed to fetch a requested attachment: {e}");
                     return;
@@ -324,4 +422,14 @@ impl Session {
     pub fn delete_thumbnail(&self, blob_id: &BlobId) -> Result<(), SessionError> {
         Ok(self.thumbnails.delete(blob_id)?)
     }
+}
+
+/// Runs file work off the async threads.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, AttachmentError> + Send + 'static,
+) -> Result<T, SessionError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| SessionError::Io(std::io::Error::other(e)))?
+        .map_err(SessionError::from)
 }

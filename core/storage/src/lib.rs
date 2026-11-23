@@ -16,7 +16,7 @@ pub mod membership;
 pub mod thumbnails;
 pub mod transports;
 
-pub use blobs::BlobStore;
+pub use blobs::{BlobStore, BlobWriter};
 pub use epoch::EpochStore;
 pub use items::ItemOpStore;
 pub use membership::MembershipOpStore;

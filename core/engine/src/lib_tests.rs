@@ -734,7 +734,7 @@ fn an_expired_item_is_purged_with_its_blob_and_leaves_no_trace_on_disk() {
         assert_eq!(purged[0].item_id, id);
         assert!(engine.get_item(&id).is_none());
         assert!(search(&engine, "secret").is_empty());
-        assert_eq!(engine.attachment_ciphertext(&attachment.blob_id).unwrap(), None);
+        assert!(!engine.has_blob(&attachment.blob_id));
         assert_eq!(search(&engine, "stays").len(), 1);
     }
     let reopened = Engine::open(

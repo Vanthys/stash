@@ -21,12 +21,10 @@ use stash_schema::{
 use stash_search::{GroupKey, Query, SearchIndex};
 use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, StorageError, StorageKey, TransportsStore};
 
+pub mod attachments;
 pub mod background;
 pub mod direct;
 pub mod sync;
-
-/// Fixed nonce is safe because every attachment gets a fresh single-use key.
-const ATTACHMENT_NONCE: [u8; 12] = [0u8; 12];
 
 /// Name of the attachment that holds text over `MAX_INLINE_TEXT`.
 const LONG_TEXT_NAME: &str = "note.txt";
@@ -99,10 +97,12 @@ impl std::error::Error for OpenError {}
 pub enum AttachmentError {
     NoBlobStore,
     Io(std::io::Error),
-    /// The ciphertext isn't on this device yet. Fetch it, call
-    /// `Engine::store_attachment_ciphertext`, then retry.
+    /// The ciphertext isn't on this device yet. Fetch it into the blob
+    /// store, then retry.
     BlobMissing,
     Crypto(CryptoError),
+    /// Damaged or incomplete.
+    Corrupt,
 }
 
 impl From<std::io::Error> for AttachmentError {
@@ -124,6 +124,7 @@ impl std::fmt::Display for AttachmentError {
             AttachmentError::Io(e) => write!(f, "blob I/O error: {e}"),
             AttachmentError::BlobMissing => write!(f, "referenced blob is not present locally"),
             AttachmentError::Crypto(e) => write!(f, "attachment crypto error: {e}"),
+            AttachmentError::Corrupt => write!(f, "the attachment is damaged or incomplete"),
         }
     }
 }
@@ -1136,7 +1137,14 @@ impl Engine {
         self.items.remove_ops()
     }
 
-    /// Encrypts `plaintext` under a fresh key into the blob store, for `add_item`.
+    /// A handle to the blob store, to read or write a large blob without
+    /// holding the engine. See `attachments`.
+    pub fn blob_store(&self) -> Result<BlobStore, AttachmentError> {
+        self.blob_store.clone().ok_or(AttachmentError::NoBlobStore)
+    }
+
+    /// Encrypts `plaintext` under a fresh key into the blob store, for
+    /// `add_item`. For one in memory; `attachments::seal` streams.
     pub fn store_attachment(
         &self,
         name: impl Into<String>,
@@ -1144,18 +1152,7 @@ impl Engine {
         plaintext: &[u8],
         preview: Option<Vec<u8>>,
     ) -> Result<Attachment, AttachmentError> {
-        let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
-        let blob_key = stash_crypto::random_secret();
-        let ciphertext = stash_crypto::aead_seal(&blob_key, &ATTACHMENT_NONCE, plaintext)?;
-        let blob_id = blob_store.put(&ciphertext)?;
-        Ok(Attachment {
-            name: name.into(),
-            mime_type: mime_type.into(),
-            size_bytes: plaintext.len() as u64,
-            blob_id,
-            blob_key,
-            preview,
-        })
+        attachments::seal(&self.blob_store()?, name, mime_type, plaintext, preview)
     }
 
     /// `None` if the item is gone or has no such attachment.
@@ -1167,17 +1164,12 @@ impl Engine {
             .find(|attachment| attachment.blob_id == *blob_id)
     }
 
-    /// `BlobMissing` until the ciphertext is fetched, see `store_attachment_ciphertext`.
+    /// `BlobMissing` until the ciphertext is fetched. The whole plaintext in
+    /// memory; `attachments::open` streams.
     pub fn attachment_plaintext(&self, attachment: &Attachment) -> Result<Vec<u8>, AttachmentError> {
-        let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
-        let ciphertext = blob_store
-            .get(&attachment.blob_id)?
-            .ok_or(AttachmentError::BlobMissing)?;
-        Ok(stash_crypto::aead_open(
-            &attachment.blob_key,
-            &ATTACHMENT_NONCE,
-            &ciphertext,
-        )?)
+        let mut plaintext = Vec::new();
+        attachments::open(&self.blob_store()?, attachment, &mut plaintext)?;
+        Ok(plaintext)
     }
 
     pub fn item(&self, item_id: &ItemId) -> Option<&StashItem> {
@@ -1196,19 +1188,6 @@ impl Engine {
         let mut requests = std::mem::take(&mut self.blob_requests);
         requests.retain(|id| seen.insert(*id));
         requests
-    }
-
-    /// Raw ciphertext, for uploading to the relay.
-    pub fn attachment_ciphertext(&self, blob_id: &BlobId) -> Result<Option<Vec<u8>>, AttachmentError> {
-        let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
-        Ok(blob_store.get(blob_id)?)
-    }
-
-    /// Stores fetched ciphertext. The store is content-addressed, so wrong
-    /// bytes land under a different `blob_id` and are never served for this one.
-    pub fn store_attachment_ciphertext(&self, ciphertext: &[u8]) -> Result<BlobId, AttachmentError> {
-        let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
-        Ok(blob_store.put(ciphertext)?)
     }
 
     /// Observes the op's timestamp first so later local events sort after it.

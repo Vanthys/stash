@@ -1,3 +1,4 @@
+use stash_crypto::chunked;
 use stash_schema::{Attachment, BlobId, GroupId, ItemId, ItemOp, LogEntry};
 use stash_search::{GroupBy, GroupKey, Query, SortOrder};
 use tokio::sync::MutexGuard;
@@ -5,9 +6,6 @@ use tokio::sync::MutexGuard;
 use super::{ItemSnapshot, Outbound, Session, SessionError, SessionEvent, SyncClaim, TransferDirection, now_ms};
 
 use stash_engine::{EditError, Engine};
-
-/// The AEAD tag makes each ciphertext this much larger than its plaintext.
-const AEAD_TAG_LEN: u64 = 16;
 
 impl Session {
     /// Newest first.
@@ -259,12 +257,18 @@ impl Session {
         }
         // Larger ones wait for a device to ask, see `serve_blob_requests`.
         let limit = self.upload_limit().await;
-        pending.retain(|a| a.size_bytes + AEAD_TAG_LEN <= limit);
-        let total: u64 = pending.iter().map(|a| a.size_bytes + AEAD_TAG_LEN).sum();
+        pending.retain(|a| chunked::sealed_len(a.size_bytes) <= limit);
+        let total: u64 = pending.iter().map(|a| chunked::sealed_len(a.size_bytes)).sum();
         let mut done = 0u64;
         for attachment in pending {
-            let ciphertext = match self.engine.lock().await.attachment_ciphertext(&attachment.blob_id) {
-                Ok(Some(bytes)) => bytes,
+            let blob = self
+                .engine
+                .lock()
+                .await
+                .blob_store()
+                .and_then(|store| Ok(store.reader(&attachment.blob_id)?));
+            let (file, size) = match blob {
+                Ok(Some(blob)) => blob,
                 // Received from a peer and never fetched. Its sender uploads it.
                 Ok(None) => continue,
                 Err(e) => {
@@ -272,12 +276,11 @@ impl Session {
                     return false;
                 }
             };
-            let size = ciphertext.len() as u64;
             let events = self.events.clone();
             let offset = done;
             let result = self
                 .relay()
-                .put_blob_with_progress(ciphertext, move |sent_bytes, _| {
+                .put_blob_file(file, size, move |sent_bytes, _| {
                     events.send(SessionEvent::TransferProgress {
                         item_id,
                         direction: TransferDirection::Upload,

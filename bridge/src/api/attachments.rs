@@ -1,9 +1,10 @@
 use super::*;
 
 impl StashHandle {
-    /// Encrypts a file into the local blob store, for `item_add`. `preview`
+    /// Encrypts bytes into the local blob store, for `item_add`. `preview`
     /// is a ThumbHash from `thumbhash_encode`. Staged files that never get
-    /// added stay in the blob store until local data is reset.
+    /// added stay in the blob store until local data is reset. For data
+    /// that's only in memory; a file goes through `attachment_stage_file`.
     pub async fn attachment_stage(
         &self,
         name: String,
@@ -18,12 +19,47 @@ impl StashHandle {
         Ok(AttachmentView::from(&attachment))
     }
 
+    /// `attachment_stage` for the file at `path`, read a chunk at a time as
+    /// it's encrypted, so a large file isn't held in memory.
+    pub async fn attachment_stage_file(
+        &self,
+        name: String,
+        mime_type: String,
+        path: String,
+        preview: Option<Vec<u8>>,
+    ) -> Result<AttachmentView, ApiError> {
+        let attachment = self
+            .session
+            .stage_attachment_file(name, mime_type, path.into(), preview)
+            .await?;
+        Ok(AttachmentView::from(&attachment))
+    }
+
+    /// Decrypts the attachment into a file at `path`, a chunk at a time, so
+    /// a large one isn't held in memory. Fetched first, and
+    /// `request_if_missing` as for `item_get_attachment`. A partial file
+    /// never shows at `path`. False if the item or attachment is gone.
+    pub async fn item_attachment_to_file(
+        &self,
+        id: String,
+        blob_id: String,
+        path: String,
+        request_if_missing: bool,
+    ) -> Result<bool, ApiError> {
+        let (item_id, blob_id) = (to_item_id(id)?, to_blob_id(blob_id)?);
+        Ok(self
+            .session
+            .attachment_to_file(item_id, blob_id, path.into(), request_if_missing)
+            .await?)
+    }
+
     /// Fetches the blob from a nearby device or the relay if this device
     /// doesn't have it yet. If neither has it, this errors. With
     /// `request_if_missing`, the other devices are first asked to upload it:
     /// it then arrives with a later sync, announced by the item's
     /// `ItemUpsert`. Pass false for thumbnails, so they don't pull a large
-    /// file to the relay. `Ok(None)` if the item or attachment is gone.
+    /// file to the relay. `Ok(None)` if the item or attachment is gone. The
+    /// whole plaintext in memory; `item_attachment_to_file` streams.
     pub async fn item_get_attachment(
         &self,
         id: String,

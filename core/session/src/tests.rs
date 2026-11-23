@@ -632,11 +632,52 @@ async fn an_attachment_over_the_upload_limit_is_uploaded_only_when_a_device_asks
     assert_eq!(b.attachment(item_id, blob_id).await.unwrap().unwrap(), bytes);
 }
 
+/// A file staged from disk and opened into a file on another device, both a
+/// chunk at a time.
+#[tokio::test]
+async fn a_file_staged_from_disk_opens_into_a_file_elsewhere() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, b, _relay, _dirs) = pair_on(&relay_url).await;
+    let files = tempfile::tempdir().unwrap();
+    let source = files.path().join("video.mp4");
+    let bytes: Vec<u8> = (0..300_000u32).map(|i| i as u8).collect();
+    std::fs::write(&source, &bytes).unwrap();
+
+    let staged = a
+        .stage_attachment_file("video.mp4".into(), "video/mp4".into(), source, None)
+        .await
+        .unwrap();
+    assert_eq!(staged.size_bytes, bytes.len() as u64);
+    let added = a.add_item(String::new(), &[staged.blob_id], None, None).await.unwrap();
+    assert!(a.sync_item(id(&added)).await.unwrap().synced);
+    b.sync_now().await.unwrap();
+
+    let opened = files.path().join("opened.mp4");
+    assert!(
+        b.attachment_to_file(id(&added), staged.blob_id, opened.clone(), true)
+            .await
+            .unwrap()
+    );
+    assert_eq!(std::fs::read(&opened).unwrap(), bytes);
+    let names: Vec<_> = std::fs::read_dir(files.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(!names.iter().any(|n| n.to_string_lossy().ends_with(".part")));
+
+    assert!(
+        !b.attachment_to_file([9u8; 16], staged.blob_id, files.path().join("gone"), true)
+            .await
+            .unwrap(),
+        "an item that's gone"
+    );
+}
+
 #[tokio::test]
 async fn an_attachment_within_the_upload_limit_is_uploaded_right_away() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;
     let (a, _b, relay, _dirs) = pair_on(&relay_url).await;
-    a.set_upload_limit(Some(5016));
+    a.set_upload_limit(Some(stash_crypto::chunked::sealed_len(5000)));
 
     let added = add_file(&a, "fits.bin", "application/octet-stream", &vec![7u8; 5000]).await;
     a.sync_item(id(&added)).await.unwrap();
@@ -699,6 +740,60 @@ async fn a_blob_the_relay_dropped_is_uploaded_again_when_a_device_asks() {
     assert!(relay.has_blob(&blob_id).await.unwrap());
     b.sync_now().await.unwrap();
     assert_eq!(b.attachment(item_id, blob_id).await.unwrap().unwrap(), b"real bytes");
+}
+
+/// The relay serves another blob's bytes for one this device asks for, a
+/// blob this device already has.
+#[tokio::test]
+async fn a_wrong_download_leaves_the_blobs_already_here() {
+    let (relay_url, relay_dir) = spawn_test_relay().await;
+    let (a, b, _relay, _dirs) = pair_on(&relay_url).await;
+    let kept = add_file(&a, "kept.bin", "application/octet-stream", b"kept").await;
+    let asked = add_file(&a, "asked.bin", "application/octet-stream", b"asked").await;
+    for added in [&kept, &asked] {
+        a.sync_item(id(added)).await.unwrap();
+    }
+    b.sync_now().await.unwrap();
+    let kept_blob = kept.item.attachments[0].blob_id;
+    let asked_blob = asked.item.attachments[0].blob_id;
+    assert_eq!(b.attachment(id(&kept), kept_blob).await.unwrap().unwrap(), b"kept");
+
+    let path = |blob_id: &BlobId| {
+        let hex = stash_schema::hex::encode(blob_id);
+        relay_dir.path().join(&hex[..2]).join(&hex[2..])
+    };
+    std::fs::copy(path(&kept_blob), path(&asked_blob)).unwrap();
+
+    assert!(matches!(
+        b.attachment(id(&asked), asked_blob).await,
+        Err(SessionError::Attachment(AttachmentError::Corrupt))
+    ));
+    assert_eq!(
+        b.attachment_locations(id(&kept)).await,
+        vec![(kept_blob, BlobLocation::ThisDevice)],
+        "still here, not fetched again"
+    );
+}
+
+/// Two opens of one attachment into one file at once, as when two screens
+/// want it.
+#[tokio::test]
+async fn opening_an_attachment_twice_at_once_writes_it_whole() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _b, _relay, _dirs) = pair_on(&relay_url).await;
+    let bytes: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
+    let added = add_file(&a, "big.bin", "application/octet-stream", &bytes).await;
+    let blob_id = added.item.attachments[0].blob_id;
+    let files = tempfile::tempdir().unwrap();
+    let out = files.path().join("big.bin");
+
+    let (first, second) = tokio::join!(
+        a.attachment_to_file(id(&added), blob_id, out.clone(), true),
+        a.attachment_to_file(id(&added), blob_id, out.clone(), true),
+    );
+    assert!(first.unwrap() && second.unwrap());
+    assert_eq!(std::fs::read(&out).unwrap(), bytes);
+    assert_eq!(std::fs::read_dir(files.path()).unwrap().count(), 1, "no part file left");
 }
 
 #[tokio::test]
@@ -772,9 +867,9 @@ async fn uploading_a_large_attachment_emits_progress_reaching_full_size() {
         }
     }
     assert!(progress.len() > 1, "expected more than one progress event");
-    // Ciphertext is larger than the plaintext by the AEAD tag.
+    // Ciphertext is larger than the plaintext by the header and a tag per chunk.
     let ciphertext_len = progress[0].1;
-    assert_eq!(ciphertext_len, payload.len() as u64 + 16);
+    assert_eq!(ciphertext_len, stash_crypto::chunked::sealed_len(payload.len() as u64));
     assert!(progress.iter().all(|&(_, t)| t == ciphertext_len));
     assert_eq!(progress.last().unwrap().0, ciphertext_len);
 }
