@@ -190,6 +190,68 @@ async fn a_device_that_starts_polling_gets_what_was_held_through_the_relay() {
     assert_eq!(texts(&b.items().await), ["held"]);
 }
 
+/// B doesn't poll and isn't on the LAN, say on a network that blocks it. It
+/// gets the copy left on the relay by syncing by hand, and its digest tells A.
+#[tokio::test]
+async fn an_item_a_member_fetched_from_the_relay_counts_as_synced() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+    b.sync_now().await.unwrap();
+    b.stop_sync().await;
+    knows_relay_use(&a, &b, RelayUse::Configured).await;
+    let added = add_text(&a, "held").await;
+    assert!(!added.synced, "B doesn't poll");
+    let mut events = a.subscribe();
+
+    // A digest from before B has it releases nothing.
+    b.send_digests().await;
+    a.sync_now().await.unwrap();
+    assert!(!a.is_synced(&id(&added)));
+
+    b.sync_now().await.unwrap();
+    assert_eq!(texts(&b.items().await), ["held"]);
+    a.sync_now().await.unwrap();
+    synced_upsert(&mut events, id(&added)).await;
+    assert!(a.is_synced(&id(&added)));
+}
+
+/// A digest that lands while the held sends are being retried still releases them.
+#[tokio::test]
+async fn a_confirmation_while_held_sends_are_retried_sticks() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+    b.sync_now().await.unwrap();
+    b.stop_sync().await;
+    knows_relay_use(&a, &b, RelayUse::Configured).await;
+    let added = add_text(&a, "held").await;
+
+    // B seems to be on the LAN, at an address that never answers, so the
+    // retry waits there.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((conn, _)) = listener.accept().await {
+            open.push(conn);
+        }
+    });
+    let b_id = b.device_id().await;
+    a.peers.lock().unwrap().insert(b_id, crate::lan::Peer::new(vec![addr]));
+    let retrying = {
+        let a = Arc::clone(&a);
+        tokio::spawn(async move { a.flush_held(b_id).await })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    a.confirm_held(b_id, |item_id| *item_id == id(&added));
+    retrying.await.unwrap();
+    assert!(a.is_synced(&id(&added)), "not put back by the retry");
+}
+
 #[tokio::test]
 async fn what_is_held_for_a_member_with_a_relay_is_left_there_once() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;

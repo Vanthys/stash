@@ -163,7 +163,8 @@ impl Session {
     /// Pulls the mailbox and the control channel once if there's a relay,
     /// catches up every nearby peer, even one passed over for now, then
     /// retries any outbound messages and items that failed earlier, and
-    /// sends the members a digest if one is due. A
+    /// sends the members a digest if one is due, or if the pull brought item
+    /// changes: a member holding them for this device learns they arrived. A
     /// rotation from the control channel moves this device to a new mailbox,
     /// so that one is pulled too. The old one goes first: once moved, it's
     /// never read again. A failed pull still does the rest, then errors.
@@ -173,6 +174,9 @@ impl Session {
         } else {
             Ok(SyncSummary::default())
         };
+        // Not digests or lists, or two devices syncing by hand would answer
+        // each other's digests forever.
+        let brought_items = self.engine.lock().await.has_remote_changes();
         self.report_inbound().await;
 
         let nearby: Vec<DeviceId> = self.peers.lock().unwrap().keys().copied().collect();
@@ -192,7 +196,11 @@ impl Session {
         }
         if self.has_relay() {
             self.run_transfers().await;
-            self.send_digests_if_due().await;
+            if brought_items {
+                self.send_digests().await;
+            } else {
+                self.send_digests_if_due().await;
+            }
             self.request_wanted().await;
         }
         pulled

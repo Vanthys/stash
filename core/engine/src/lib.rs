@@ -817,6 +817,22 @@ impl Engine {
         }
     }
 
+    /// The buckets where `theirs` holds exactly what this device does, so
+    /// every item in them has reached its sender. None across epochs.
+    pub fn matching_buckets(&self, now_ms: u64, theirs: &Digest) -> HashSet<u32> {
+        let ours = self.digest(now_ms);
+        if theirs.epoch != ours.epoch {
+            return HashSet::new();
+        }
+        let ours: HashMap<u32, [u8; 32]> = ours.buckets.into_iter().collect();
+        theirs
+            .buckets
+            .iter()
+            .filter(|(bucket, hash)| ours.get(bucket) == Some(hash))
+            .map(|(bucket, _)| *bucket)
+            .collect()
+    }
+
     /// Reconciliation messages from active members since the last call, in order.
     pub fn take_reconcile(&mut self) -> Vec<(DeviceId, Reconcile)> {
         std::mem::take(&mut self.reconcile_inbox)
@@ -1220,6 +1236,11 @@ impl Engine {
             ),
         }
         self.apply_item_op(&op);
+    }
+
+    /// Whether `take_remote_changes` has anything.
+    pub fn has_remote_changes(&self) -> bool {
+        !self.remote_changes.is_empty()
     }
 
     /// Items that remote ops added, changed or removed since the last call,
