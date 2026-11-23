@@ -415,13 +415,17 @@ class StashService extends ChangeNotifier {
         items.onAttachmentSourcesChanged();
       case StashEvent_NearbyPairablesChanged():
         nearby.onPairablesChanged();
-      case StashEvent_NearbyCode(:final code, :final peerName):
-        nearby.onCode(code, peerName);
+      case StashEvent_NearbyCode(:final code, :final peerName, :final byCode):
+        nearby.onCode(code, peerName, byCode: byCode);
       case StashEvent_NearbyWaiting():
         nearby.onWaiting();
-      case StashEvent_NearbyJoined(:final relayUrl, :final relayPassphrase):
+      case StashEvent_NearbyJoined(
+        :final relayUrl,
+        :final relayPassphrase,
+        :final byCode,
+      ):
         nearby.onJoined();
-        unawaited(_finishNearbyJoin(relayUrl, relayPassphrase));
+        unawaited(_finishNearbyJoin(relayUrl, relayPassphrase, byCode: byCode));
       case StashEvent_NearbyAdmitted(:final field0):
         final name = nearby.peerName;
         nearby.onAdmitted();
@@ -439,36 +443,29 @@ class StashService extends ChangeNotifier {
 
   Future<Uint8List> pairingRequestBytes() => handle.pairingRequestBytes();
 
-  /// Null means nothing has arrived yet. Callers poll.
-  Future<Uint8List?> pairingPollResponse() => handle.pairingPollResponse();
-
-  /// Joins the group and moves to its relay from the response, if given,
-  /// since devices on different relays can't sync.
-  Future<void> pairingApplyResponse(
-    Uint8List responseBytes, {
-    String? relayUrl,
-    String? relayPassphrase,
-  }) async {
-    await handle.pairingJoin(
-      responseBytes: responseBytes,
-      relayUrl: relayUrl,
-      relayPassphrase: relayPassphrase,
-    );
-    if (relayUrl != null) await _saveRelay(relayUrl, relayPassphrase);
+  /// Joins the group in a response code and moves to the inviter's relay,
+  /// which the code carries sealed, since devices on different relays can't
+  /// sync.
+  Future<void> pairingApplyResponse(Uint8List responseBytes) async {
+    final joined = await handle.pairingJoin(responseBytes: responseBytes);
+    final relayUrl = joined.relayUrl;
+    if (relayUrl != null) await _saveRelay(relayUrl, joined.relayPassphrase);
     await devices.refresh();
     if (lifecycle == StashLifecycle.joining) await _completeJoin();
   }
 
-  /// The session already joined and moved to the inviter's relay, if it had one.
+  /// The session already joined and moved to the inviter's relay, if it had
+  /// one. [byCode] for a pairing by code, through the relay.
   Future<void> _finishNearbyJoin(
     String? relayUrl,
-    String? relayPassphrase,
-  ) async {
+    String? relayPassphrase, {
+    required bool byCode,
+  }) async {
     try {
       if (relayUrl != null) await _saveRelay(relayUrl, relayPassphrase);
       await devices.refresh();
       if (lifecycle == StashLifecycle.joining) {
-        await _completeJoin(nearby: true);
+        await _completeJoin(nearby: !byCode);
       }
     } catch (e) {
       AppLog.instance.error('finishing a nearby join: $e');

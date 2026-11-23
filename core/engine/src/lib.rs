@@ -51,7 +51,7 @@ pub struct Engine {
     transports_store: Option<TransportsStore>,
     /// Devices we've received a valid message from since process start.
     heard_from: HashSet<DeviceId>,
-    /// Addresses and seals the response to this run's `pair_request` on the relay.
+    /// Addresses and seals what follows this run's `pair_request` on the relay.
     pair_secret: [u8; 32],
     /// Items changed by remote ops since the last `take_remote_changes`.
     remote_changes: Vec<ItemId>,
@@ -506,21 +506,17 @@ impl Engine {
     // --- Pairing ------------------------------------------------------------
 
     /// What this device shows to join. Its secret is new each run.
-    pub fn pair_request(&self) -> PairRequest {
+    pub fn pair_request(&self, now_ms: u64) -> PairRequest {
         PairRequest {
             join: self.own_join_op(),
             secret: self.pair_secret,
+            created_at: now_ms,
         }
     }
 
-    /// Where the response to `pair_request` waits on the relay.
-    pub fn pair_response_token(&self) -> MailboxToken {
-        stash_crdt::pair_response_token(&self.pair_secret)
-    }
-
-    /// The relayed response to `pair_request`, if it was sealed for it.
-    pub fn open_relayed_pair_response(&self, sealed: &SealedBytes) -> Option<PairResponse> {
-        stash_crdt::open_pair_response(&self.pair_secret, sealed)
+    /// The secret in `pair_request`.
+    pub fn pair_secret(&self) -> [u8; 32] {
+        self.pair_secret
     }
 
     /// Existing device's half. The join still has to be broadcast to the

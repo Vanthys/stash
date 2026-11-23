@@ -5,10 +5,12 @@
 
 mod actions;
 mod attachments;
+mod code_pairing;
 mod items;
 mod lan;
 mod members;
 mod nearby;
+mod pair_link;
 mod pairing;
 mod reconcile;
 mod syncing;
@@ -31,7 +33,7 @@ use stash_engine::{AttachmentError, EditError, Engine, EngineError, MembershipCh
 pub use attachments::{BlobLocation, DEFAULT_UPLOAD_LIMIT};
 pub use lan::LanStatus;
 pub use nearby::{NearbyEvent, PairFailure, Pairable};
-pub use pairing::PairAccepted;
+pub use pairing::{PAIR_REQUEST_TTL_MS, PairAccepted};
 
 // The types this API is written in, so callers need no other stash crate.
 pub use stash_crdt::{hlc, new_item_id};
@@ -248,6 +250,11 @@ pub enum SessionError {
     Incompatible(VersionError),
     /// Pairing bytes that don't decode.
     NotAPairingCode,
+    /// A request code older than `PAIR_REQUEST_TTL_MS`.
+    PairingCodeExpired,
+    /// A response code made for another request code, e.g. one shown before
+    /// this app restarted.
+    WrongPairingCode,
     /// Nearby pairing can't start.
     Nearby(String),
 }
@@ -273,6 +280,14 @@ impl std::fmt::Display for SessionError {
             SessionError::BlobElsewhere => write!(f, "This attachment is only on another device."),
             SessionError::Incompatible(e) => write!(f, "{e}"),
             SessionError::NotAPairingCode => write!(f, "not a stash pairing code"),
+            SessionError::PairingCodeExpired => write!(
+                f,
+                "This pairing code has expired. Show a new one on the device that joins."
+            ),
+            SessionError::WrongPairingCode => write!(
+                f,
+                "This code answers another pairing code. Scan the new device's current code again."
+            ),
             SessionError::Nearby(e) => write!(f, "{e}"),
         }
     }

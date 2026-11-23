@@ -1,18 +1,20 @@
 use stash_schema::version::{self, Received};
-use stash_schema::{DeviceId, LogEntry, MembershipOp, PairRequest, PairResponse};
+use stash_schema::{DeviceId, LogEntry, MembershipOp, PairCode, PairRelay, PairRequest, PairResponse, SealedBytes};
 
-use super::{Outbound, Sealed, Session, SessionError, SessionEvent};
-use stash_engine::{EngineError, sync};
+use super::{Outbound, Relay, Sealed, Session, SessionError, SessionEvent, now_ms};
+use stash_engine::EngineError;
 
-/// The existing device's side of a pairing.
+/// How long a request code is accepted, either way, from when it was made.
+pub const PAIR_REQUEST_TTL_MS: u64 = 15 * 60 * 1000;
+
+/// The existing device's side of a pairing by code, for devices on different
+/// relays.
 #[derive(Debug, Clone)]
 pub struct PairAccepted {
     /// `None` if the request wasn't a join.
     pub device_id: Option<DeviceId>,
-    /// For the manual QR or paste fallback.
+    /// The response code the new device scans.
     pub response_bytes: Vec<u8>,
-    /// Why the response didn't go out over the relay. `None` if it did.
-    pub relay_error: Option<String>,
 }
 
 /// Pairing bytes cross devices as a QR code or pasted text, so they carry the
@@ -25,31 +27,43 @@ fn unwrap_pairing<T>(received: Received<T>) -> Result<T, SessionError> {
     }
 }
 
+/// Decodes a request code and checks it isn't too old. Too far ahead counts
+/// too, or a wrong clock could make a code that never expires.
+pub(crate) fn read_pair_request(bytes: &[u8]) -> Result<PairRequest, SessionError> {
+    let request: PairRequest = unwrap_pairing(version::decode(bytes))?;
+    if now_ms().abs_diff(request.created_at) > PAIR_REQUEST_TTL_MS {
+        return Err(SessionError::PairingCodeExpired);
+    }
+    Ok(request)
+}
+
 impl Session {
-    /// The new device's code, for the existing device's `accept_pairing`.
+    /// The new device's code, for the existing device's `code_pair` or
+    /// `accept_pairing`. It expires after `PAIR_REQUEST_TTL_MS`.
     pub async fn pairing_request(&self) -> Vec<u8> {
-        version::encode(&self.engine.lock().await.pair_request())
+        version::encode(&self.engine.lock().await.pair_request(now_ms()))
     }
 
-    /// Admits the new device, broadcasts the join, and sends it the response
-    /// over the relay.
+    /// For a new device on another relay, or none: admits it right away and
+    /// returns the response code it scans, sealed under the request's secret
+    /// with this device's relay inside. Both codes go screen to screen, which
+    /// is what tells each side it has the right device.
     pub async fn accept_pairing(&self, request_bytes: &[u8]) -> Result<PairAccepted, SessionError> {
-        let request: PairRequest = unwrap_pairing(version::decode(request_bytes))?;
+        let request = read_pair_request(request_bytes)?;
         let response = self.admit(&request.join).await?;
-
-        let mut device_id = None;
-        let mut relay_error = None;
-        if let MembershipOp::Join { device, .. } = &request.join {
-            device_id = Some(device.device_id);
-            if let Err(e) = sync::deliver_pair_response(&self.relay(), &request, &response).await {
-                log::warn!("failed to deliver pair response via relay (manual QR/paste still works): {e}");
-                relay_error = Some(e.to_string());
-            }
-        }
+        let device_id = match &request.join {
+            MembershipOp::Join { device, .. } => Some(device.device_id),
+            _ => None,
+        };
+        let relay = self.connection.read().unwrap().relay.clone().map(|relay| PairRelay {
+            url: relay.url,
+            passphrase: relay.passphrase,
+        });
+        let sealed =
+            stash_crdt::seal_pair_code(&request.secret, &PairCode { response, relay }).map_err(EngineError::from)?;
         Ok(PairAccepted {
             device_id,
-            response_bytes: version::encode(&response),
-            relay_error,
+            response_bytes: version::encode(&sealed),
         })
     }
 
@@ -71,25 +85,17 @@ impl Session {
         Ok(response)
     }
 
-    /// The new device's side: joins the group in the response.
-    pub async fn apply_pair_response(&self, response_bytes: &[u8]) -> Result<(), SessionError> {
-        let response: PairResponse = unwrap_pairing(version::decode(response_bytes))?;
-        Ok(self.engine.lock().await.apply_pair_response(&response)?)
-    }
-
-    /// Checks the relay for a pair response. `Ok(None)` means nothing yet; keep
-    /// polling. The newest entry that verifies wins, since showing the code
-    /// again sends a fresher one. Entries that don't verify are skipped.
-    pub async fn poll_pair_response(&self) -> Result<Option<Vec<u8>>, SessionError> {
-        let responses = sync::poll_pair_responses(&self.engine, &self.relay()).await?;
-        let engine = self.engine.lock().await;
-        for response in responses.into_iter().rev() {
-            match engine.check_pair_response(&response) {
-                Ok(()) => return Ok(Some(version::encode(&response))),
-                Err(e) => log::warn!("skipped a pair response that doesn't verify: {e}"),
-            }
-        }
-        Ok(None)
+    /// The new device's side: joins the group in a response code from
+    /// `accept_pairing`. Returns the inviter's relay, which `join` moves to.
+    pub async fn apply_pair_response(&self, response_bytes: &[u8]) -> Result<Option<Relay>, SessionError> {
+        let sealed: SealedBytes = unwrap_pairing(version::decode(response_bytes))?;
+        let mut engine = self.engine.lock().await;
+        let code = stash_crdt::open_pair_code(&engine.pair_secret(), &sealed).ok_or(SessionError::WrongPairingCode)?;
+        engine.apply_pair_response(&code.response)?;
+        Ok(code.relay.map(|relay| Relay {
+            url: relay.url,
+            passphrase: relay.passphrase,
+        }))
     }
 
     /// Tells the group the join completed. Call only after the relay settings

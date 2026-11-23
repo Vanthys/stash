@@ -63,7 +63,7 @@ Roughly in priority order.
   discovery between operators) and multi-relay redundancy (multiplies
   attachment storage). Relay settings stay local to each device, not in the
   CRDT log, so a compromised member can't redirect the group. Pairing
-  carries them in the QR code instead.
+  hands them to the new device, sealed.
 - **No public relay, on principle.** A blind relay isn't a liability
   shield: US Section 230 excludes federal criminal law, the EU's DSA
   imposes notice-and-action duties regardless of encryption, and hosting

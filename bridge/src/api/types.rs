@@ -259,9 +259,11 @@ pub enum StashEvent {
     NearbyPairablesChanged,
     /// Both devices show `code`, a 6-digit number, and wait for their user.
     /// `peer_name` is the name the joining device suggests, on the inviter.
+    /// `by_code` for a pairing by code, through the relay.
     NearbyCode {
         code: u32,
         peer_name: Option<String>,
+        by_code: bool,
     },
     /// This device's user confirmed; the other's hasn't yet.
     NearbyWaiting,
@@ -270,6 +272,7 @@ pub enum StashEvent {
     NearbyJoined {
         relay_url: Option<String>,
         relay_passphrase: Option<String>,
+        by_code: bool,
     },
     /// The inviter admitted the device.
     NearbyAdmitted(DeviceView),
@@ -340,11 +343,20 @@ impl StashEvent {
     fn from_nearby(event: NearbyEvent, me: DeviceId) -> Self {
         match event {
             NearbyEvent::PairablesChanged => Self::NearbyPairablesChanged,
-            NearbyEvent::Code { code, peer_name } => Self::NearbyCode { code, peer_name },
+            NearbyEvent::Code {
+                code,
+                peer_name,
+                by_code,
+            } => Self::NearbyCode {
+                code,
+                peer_name,
+                by_code,
+            },
             NearbyEvent::WaitingForPeer => Self::NearbyWaiting,
-            NearbyEvent::Joined { relay } => Self::NearbyJoined {
+            NearbyEvent::Joined { relay, by_code } => Self::NearbyJoined {
                 relay_url: relay.as_ref().map(|r| r.url.clone()),
                 relay_passphrase: relay.and_then(|r| r.passphrase),
+                by_code,
             },
             NearbyEvent::Admitted(device_id) => Self::NearbyAdmitted(DeviceView::new(device_id, me)),
             NearbyEvent::Failed(failure) => {
@@ -360,13 +372,18 @@ impl StashEvent {
     }
 }
 
+/// The relay a response code moved this device to. Both `None` if the
+/// inviter had none.
+#[derive(Debug, Clone)]
+pub struct PairJoinResult {
+    pub relay_url: Option<String>,
+    pub relay_passphrase: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PairAcceptResult {
     /// Empty if the request wasn't a join.
     pub device_id: String,
-    /// For the manual QR/paste fallback.
+    /// The response code the new device scans.
     pub response_bytes: Vec<u8>,
-    pub relay_delivered: bool,
-    /// `None` when `relay_delivered` is true.
-    pub relay_error: Option<String>,
 }

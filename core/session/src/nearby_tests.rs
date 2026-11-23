@@ -74,7 +74,8 @@ async fn confirming_on_both_sides_pairs_and_hands_over_the_relay() {
     assert_eq!(
         outcome(&mut b_events).await,
         NearbyEvent::Joined {
-            relay: Some(relay(&relay_url, Some("secret")))
+            relay: Some(relay(&relay_url, Some("secret"))),
+            by_code: false,
         }
     );
     assert!(a.members().await.contains(&b_id));
@@ -98,7 +99,13 @@ async fn the_inviter_may_confirm_first() {
     b.nearby_confirm();
 
     assert!(matches!(outcome(&mut a_events).await, NearbyEvent::Admitted(_)));
-    assert_eq!(outcome(&mut b_events).await, NearbyEvent::Joined { relay: None });
+    assert_eq!(
+        outcome(&mut b_events).await,
+        NearbyEvent::Joined {
+            relay: None,
+            by_code: false
+        }
+    );
     assert!(has_epoch(&b).await);
 }
 

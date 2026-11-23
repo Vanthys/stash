@@ -5,34 +5,64 @@
 use stash_crypto::{
     CryptoError, DeviceIdentity, aead_open, aead_seal, hkdf_derive, hmac_sha256_parts, random_nonce, verify_signature,
 };
-use stash_schema::{DevicePublicIdentity, EpochWrap, MailboxToken, MembershipOp, PairResponse, SealedBytes, wire};
+use stash_schema::{
+    DevicePublicIdentity, EpochWrap, MailboxToken, MembershipOp, PairCode, PairResponse, RelayPairFrame, SealedBytes,
+    wire,
+};
 
 use crate::rotation::{EpochState, MembershipSet, self_signed_join};
 
-/// Where the response to a `PairRequest` waits on the relay. It comes from
-/// the request's secret, so only who saw the request can find it.
-pub fn pair_response_token(secret: &[u8; 32]) -> MailboxToken {
-    hkdf_derive(secret, b"stash-pair-response-token")
+/// Where a pairing by code leaves frames for one side on the relay: the
+/// joiner if `to_joiner`, else the inviter. It comes from the request's
+/// secret, so only who saw the request can find them.
+pub fn pair_channel_token(secret: &[u8; 32], to_joiner: bool) -> MailboxToken {
+    hkdf_derive(secret, direction(b"stash-pair-token", to_joiner).as_slice())
 }
 
-/// Seals a response for the relay under a key from the request's secret, so
-/// the relay sees none of the device ids in it.
-pub fn seal_pair_response(secret: &[u8; 32], response: &PairResponse) -> Result<SealedBytes, PairingError> {
-    let plaintext = wire::encode(response).map_err(|_| PairingError::InvalidRequest)?;
-    let nonce = random_nonce();
-    let ciphertext = aead_seal(&pair_response_key(secret), &nonce, &plaintext)?;
-    Ok(SealedBytes { nonce, ciphertext })
+/// Seals a frame for `pair_channel_token`, so the relay sees none of the
+/// device ids in it.
+pub fn seal_pair_frame(
+    secret: &[u8; 32],
+    to_joiner: bool,
+    frame: &RelayPairFrame,
+) -> Result<SealedBytes, PairingError> {
+    let plaintext = wire::encode(frame).map_err(|_| PairingError::InvalidRequest)?;
+    seal_under(
+        &hkdf_derive(secret, &direction(b"stash-pair-frame", to_joiner)),
+        &plaintext,
+    )
 }
 
-/// `None` if it wasn't sealed with this secret. Still to be checked, see
-/// `apply_pair_response`.
-pub fn open_pair_response(secret: &[u8; 32], sealed: &SealedBytes) -> Option<PairResponse> {
-    let plaintext = aead_open(&pair_response_key(secret), &sealed.nonce, &sealed.ciphertext).ok()?;
+/// `None` if it wasn't sealed with this secret for this side.
+pub fn open_pair_frame(secret: &[u8; 32], to_joiner: bool, sealed: &SealedBytes) -> Option<RelayPairFrame> {
+    let plaintext = open_under(&hkdf_derive(secret, &direction(b"stash-pair-frame", to_joiner)), sealed)?;
     wire::decode(&plaintext).ok()
 }
 
-fn pair_response_key(secret: &[u8; 32]) -> [u8; 32] {
-    hkdf_derive(secret, b"stash-pair-response-key")
+/// Seals the response code shown when the two devices aren't on one relay.
+pub fn seal_pair_code(secret: &[u8; 32], code: &PairCode) -> Result<SealedBytes, PairingError> {
+    let plaintext = wire::encode(code).map_err(|_| PairingError::InvalidRequest)?;
+    seal_under(&hkdf_derive(secret, b"stash-pair-code"), &plaintext)
+}
+
+/// `None` if it wasn't sealed with this secret. The response still has to be
+/// checked, see `apply_pair_response`.
+pub fn open_pair_code(secret: &[u8; 32], sealed: &SealedBytes) -> Option<PairCode> {
+    wire::decode(&open_under(&hkdf_derive(secret, b"stash-pair-code"), sealed)?).ok()
+}
+
+fn direction(label: &[u8], to_joiner: bool) -> Vec<u8> {
+    [label, if to_joiner { b":joiner" } else { b":invite" }].concat()
+}
+
+fn seal_under(key: &[u8; 32], plaintext: &[u8]) -> Result<SealedBytes, PairingError> {
+    let nonce = random_nonce();
+    let ciphertext = aead_seal(key, &nonce, plaintext)?;
+    Ok(SealedBytes { nonce, ciphertext })
+}
+
+fn open_under(key: &[u8; 32], sealed: &SealedBytes) -> Option<Vec<u8>> {
+    aead_open(key, &sealed.nonce, &sealed.ciphertext).ok()
 }
 
 #[derive(Debug)]
@@ -164,7 +194,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_relayed_response_opens_only_with_the_request_secret() {
+    fn a_response_code_opens_only_with_the_request_secret() {
         let existing = DeviceIdentity::generate();
         let new_device = DeviceIdentity::generate();
         let epoch = EpochState {
@@ -173,13 +203,36 @@ mod tests {
         };
         let response =
             accept_pair_request(&existing, &epoch, &MembershipSet::new(), &self_signed_join(&new_device)).unwrap();
+        let code = PairCode {
+            response,
+            relay: Some(stash_schema::PairRelay {
+                url: "https://relay".to_string(),
+                passphrase: Some("secret passphrase".to_string()),
+            }),
+        };
 
-        let sealed = seal_pair_response(&[7u8; 32], &response).unwrap();
-        assert_eq!(open_pair_response(&[7u8; 32], &sealed), Some(response));
-        assert_eq!(open_pair_response(&[8u8; 32], &sealed), None);
-        assert_ne!(pair_response_token(&[7u8; 32]), pair_response_token(&[8u8; 32]));
+        let sealed = seal_pair_code(&[7u8; 32], &code).unwrap();
+        assert_eq!(open_pair_code(&[7u8; 32], &sealed), Some(code));
+        assert_eq!(open_pair_code(&[8u8; 32], &sealed), None);
         let id = new_device.device_id();
         assert!(!sealed.ciphertext.windows(id.len()).any(|w| w == id));
+        assert!(!sealed.ciphertext.windows(17).any(|w| w == b"secret passphrase"));
+    }
+
+    #[test]
+    fn each_side_of_a_pairing_by_code_has_its_own_mailbox_and_key() {
+        let secret = [7u8; 32];
+        assert_ne!(pair_channel_token(&secret, true), pair_channel_token(&secret, false));
+        assert_ne!(pair_channel_token(&secret, true), pair_channel_token(&[8u8; 32], true));
+
+        let frame = RelayPairFrame {
+            attempt: [1u8; 16],
+            frame: stash_schema::PairFrame::Confirm,
+        };
+        let sealed = seal_pair_frame(&secret, true, &frame).unwrap();
+        assert_eq!(open_pair_frame(&secret, true, &sealed), Some(frame));
+        assert_eq!(open_pair_frame(&secret, false, &sealed), None, "not the other side's");
+        assert_eq!(open_pair_frame(&[8u8; 32], true, &sealed), None);
     }
 
     #[test]

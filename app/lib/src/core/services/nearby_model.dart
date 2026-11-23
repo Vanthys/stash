@@ -8,9 +8,10 @@ import 'app_log.dart';
 import 'multicast_lock.dart';
 import 'stash_service.dart';
 
-/// Pairing with a device on the same network. The joining device listens, a
-/// member picks it from [pairables], and both show the same 6-digit [code]
-/// until their users confirm. Nothing is admitted before both do.
+/// Pairing with a device on the same network, or by code through the relay.
+/// The joining device listens, a member picks it from [pairables] or scans its
+/// code, and both show the same 6-digit [code] until their users confirm.
+/// Nothing is admitted before both do.
 class NearbyModel extends ChangeNotifier {
   NearbyModel(this._session);
 
@@ -31,13 +32,20 @@ class NearbyModel extends ChangeNotifier {
   /// This device's user confirmed; the other's hasn't yet.
   bool waiting = false;
 
+  /// The pairing in progress is by code, through the relay, not nearby.
+  bool byCode = false;
+
   /// Why the last pairing ended without one.
   String? failure;
+
+  /// [failure] is from a pairing by code.
+  bool failedByCode = false;
 
   /// Set when the inviter admitted a device, until [takeAdmitted].
   String? _admittedName;
 
   bool _listening = false;
+  bool _listeningForCode = false;
   bool _browsing = false;
 
   /// While joining: shows this device as [name] on invite screens nearby.
@@ -60,6 +68,43 @@ class NearbyModel extends ChangeNotifier {
     _clearPairing();
     if (_session.hasHandle) await _session.handle.nearbyListenStop();
     await MulticastLock.release();
+  }
+
+  /// While joining with a relay: answers a member that scans this device's
+  /// code.
+  Future<void> listenForCode() async {
+    if (_listeningForCode) return;
+    _listeningForCode = true;
+    await _session.handle.pairingCodeListen();
+  }
+
+  Future<void> stopListeningForCode() async {
+    if (!_listeningForCode) return;
+    _listeningForCode = false;
+    if (byCode) _clearPairing();
+    if (_session.hasHandle) await _session.handle.pairingCodeListenStop();
+  }
+
+  /// On the invite screen, for a scanned code from a device on this one's
+  /// relay: both devices show a code to compare. [name] is the one the code
+  /// suggests.
+  Future<void> pairByCode(Uint8List requestBytes, String? name) async {
+    pairing = true;
+    byCode = true;
+    peerName = name;
+    failure = null;
+    notifyListeners();
+    try {
+      await _session.handle.pairingCodePair(
+        requestBytes: requestBytes,
+        name: name ?? 'Unknown device',
+      );
+    } catch (e) {
+      _clearPairing();
+      failure = describeError(e);
+      failedByCode = true;
+      notifyListeners();
+    }
   }
 
   /// On the invite screen: looks for devices waiting to join.
@@ -96,6 +141,7 @@ class NearbyModel extends ChangeNotifier {
     } catch (e) {
       _clearPairing();
       failure = describeError(e);
+      failedByCode = false;
       notifyListeners();
     }
   }
@@ -119,8 +165,9 @@ class NearbyModel extends ChangeNotifier {
 
   void onPairablesChanged() => unawaited(_loadPairables());
 
-  void onCode(int code, String? peerName) {
+  void onCode(int code, String? peerName, {required bool byCode}) {
     pairing = true;
+    this.byCode = byCode;
     this.code = code;
     if (peerName != null) this.peerName = peerName;
     waiting = false;
@@ -146,6 +193,7 @@ class NearbyModel extends ChangeNotifier {
   }
 
   void onFailed(NearbyFailure reason, String? message) {
+    failedByCode = byCode;
     _clearPairing();
     failure = switch (reason) {
       NearbyFailure.cancelled => 'The other device cancelled.',
@@ -162,6 +210,7 @@ class NearbyModel extends ChangeNotifier {
       if (held) unawaited(MulticastLock.release());
     }
     _listening = false;
+    _listeningForCode = false;
     _browsing = false;
     pairables = [];
     failure = null;
@@ -171,6 +220,7 @@ class NearbyModel extends ChangeNotifier {
 
   void _clearPairing() {
     pairing = false;
+    byCode = false;
     code = null;
     peerName = null;
     waiting = false;

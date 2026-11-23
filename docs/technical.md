@@ -62,7 +62,7 @@ Intermediate relays and mailboxes are completely untrusted. All transfers use Au
 * **Dual Keypairs:** `DeviceIdentity` carries an Ed25519 keypair (identity/signing) and a separate X25519 keypair (kept distinct rather than converted from Ed25519, to avoid mixing signing and Diffie-Hellman key material). The X25519 keypair is used only for per-device epoch-key wrapping — see section 9.
 * **Tamper Proofing:** Modifying any byte causes AEAD decryption or signature verification to fail; tampered frames are discarded immediately.
 * **Sign, then encrypt:** the sender and its Ed25519 signature travel inside the ciphertext. The signature covers the entry, the sender, the `mailbox_token` and the epoch, so a member that opens an envelope can't seal it again for another member as the sender's.
-* **Blind Addressing:** The `mailbox_token` is derived via HMAC, and no envelope carries a device id in clear, so relays and anyone on the LAN cannot identify devices or see who talks to whom. Control tokens are pairwise (section 9.6), and a pair response on the relay is sealed under a secret from the request (section 7).
+* **Blind Addressing:** The `mailbox_token` is derived via HMAC, and no envelope carries a device id in clear, so relays and anyone on the LAN cannot identify devices or see who talks to whom. Control tokens are pairwise (section 9.6), and pairing by code on the relay is sealed under a secret from the request (section 6).
 
 $$\text{mailbox\_token} = \text{HMAC-SHA256}(\text{GroupKey}, \text{"mailbox:"} \mathbin{\Vert} \text{DeviceID} \mathbin{\Vert} \text{Epoch})$$
 
@@ -193,6 +193,9 @@ Routing is per recipient: each envelope goes to a member over the LAN when it's 
   6. The joiner applies the response only if it comes from the join it saw revealed, then answers `Done`.
 
   A cancel or a closed connection at any step admits nothing. Each side gives the users two minutes, and a joiner that's already pairing answers `Busy`.
+* **Pairing by code** (`core/session/src/code_pairing.rs`): the joiner shows a request code (QR or text): its join, a random secret, its relay URL, the name it suggests and when the code was made. A member accepts it for 15 minutes, either way, from then; the joiner shows a fresh one every 10 minutes. What follows depends on whether the two are on one relay:
+  * **One relay:** the same exchange as nearby pairing, steps 1 to 6, through two relay mailboxes instead of a connection (`core/session/src/pair_link.rs`). Their tokens and keys come from the secret, one per direction, so only who saw the code can find or read them. Each frame carries the inviter's attempt id, so frames left from an earlier try are ignored, and the joiner starts on the newest commit. The inviter also refuses a joiner other than the one in the code. Nothing is admitted until both users confirmed the code.
+  * **Different relays, or none:** the member admits the device right away and shows a response code: the pair response and its relay, with the passphrase, sealed under a key from the secret (`PairCode`). Both codes go screen to screen, which is what tells each side it has the right device, and the response code is useless without the request it answers.
 
 ---
 
@@ -200,7 +203,7 @@ Routing is per recipient: each envelope goes to a member over the LAN when it's 
 
 | Classification | Opcode | Description |
 | --- | --- | --- |
-| **Membership** | `PAIR_REQUEST` / `_RESPONSE` | Out-of-band QR/code handshake establishing shared group secrets, or the same over a direct connection with a compared 6-digit code (nearby pairing, section 6). The request carries the joiner's self-signed join and a random secret; the response also goes to the relay, under a token from that secret and sealed under a key from it, so only who saw the request can find or read it. |
+| **Membership** | `PAIR_REQUEST` / `_RESPONSE` | Establishes shared group secrets after both users compared a 6-digit code: over a direct connection (nearby pairing) or through the relay (pairing by code), see section 6. The request carries the joiner's self-signed join, a random secret and when it was made. Between devices on different relays the response is a code the joiner scans instead, sealed under the secret. |
 |  | `EPOCH_ROTATE` | Broadcasts a fresh epoch secret after a membership change, individually wrapped (X25519 ECDH) per remaining device. Double-delivered — regular channel *and* every recipient's stable control token. The regular copy is sealed under the new epoch, so only the control copy brings a member there. See sections 9 and 9.6. |
 |  | `EPOCH_CATCHUP_RESPONSE` | A fresh per-device wrap of the *current* epoch secret, sent unasked to a member that missed a rotation: over the LAN in a catch-up, or over the relay when its `DIGEST` shows an older epoch. Travels over the control channel, see section 9.6. |
 | **Sync Log** | `LOG_PUSH` | Pushes one signed, encrypted envelope to a member's mailbox: an item mutation (add, edit, deletion, group name) or a membership change. |
