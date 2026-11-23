@@ -89,10 +89,18 @@ pub struct Served {
     pub senders: Vec<DeviceId>,
 }
 
+/// Caps on what one accepted connection may send. A catch-up goes out in
+/// runs of a few hundred KiB, and an item's text is at most 64 KiB, so these
+/// are far above what a member sends.
+pub const MAX_SERVED_FRAME: usize = 4 * 1024 * 1024;
+pub const MAX_SERVED_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_SERVED_FRAMES: usize = 4096;
+
 /// Answers one accepted connection: applies its frames and signs for them, or
-/// sends the blob it asked for. A frame that doesn't apply, say from an epoch
-/// this device hasn't caught up to, gets no ack, so the sender uses the relay.
-/// Reads every frame before locking the engine; the peer decides when it
+/// sends the blob it asked for. Each frame is opened as it arrives, and the
+/// first that doesn't, say from a stranger or an epoch this device hasn't
+/// caught up to, ends the connection without an ack, so the sender uses the
+/// relay. So does going past the caps above. The peer decides when it
 /// closes, so this gives up after `timeout`.
 pub async fn serve(
     conn: &mut DirectConnection,
@@ -100,53 +108,62 @@ pub async fn serve(
     now_ms: u64,
     timeout: Duration,
 ) -> Result<Served, SyncError> {
-    let frames = tokio::time::timeout(timeout, recv_all(conn))
-        .await
-        .map_err(|_| timed_out())??;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let recv = async |conn: &mut DirectConnection| {
+        tokio::time::timeout_at(deadline, conn.recv_frame_within(MAX_SERVED_FRAME))
+            .await
+            .map_err(|_| timed_out())?
+            .map_err(SyncError::from)
+    };
 
-    if let [only] = frames.as_slice()
-        && let Received::Message(DirectFrame::BlobRequest(blob_id)) = version::decode::<DirectFrame>(only)
-    {
-        let blob = engine.lock().await.attachment_ciphertext(&blob_id).ok().flatten();
-        send_blob(conn, blob).await?;
-        return Ok(Served::default());
-    }
-
-    let mut engine = engine.lock().await;
     let mut served = Served::default();
-    for bytes in &frames {
-        let (sender, applied) = match version::decode::<DirectFrame>(bytes) {
+    let mut frames = Vec::new();
+    let mut total = 0;
+    while let Some(bytes) = recv(conn).await? {
+        total += bytes.len();
+        if frames.len() == MAX_SERVED_FRAMES || total > MAX_SERVED_BYTES {
+            return Err(SyncError::OverLimit);
+        }
+        let applied = match version::decode::<DirectFrame>(&bytes) {
+            Received::Message(DirectFrame::BlobRequest(blob_id)) if frames.is_empty() => {
+                // A blob request comes alone.
+                if recv(conn).await?.is_some() {
+                    return Err(SyncError::NoAck);
+                }
+                let blob = engine.lock().await.attachment_ciphertext(&blob_id).ok().flatten();
+                send_blob(conn, blob).await?;
+                return Ok(Served::default());
+            }
             Received::Message(DirectFrame::Mailbox(envelope)) => {
-                (envelope.sender_id, engine.open_from_mailbox(now_ms, &envelope).is_ok())
+                let opened = engine.lock().await.open_from_mailbox(now_ms, &envelope).is_ok();
+                opened.then_some(envelope.sender_id)
             }
             Received::Message(DirectFrame::Control(envelope)) => {
-                (envelope.sender_id, engine.open_from_control(now_ms, &envelope).is_ok())
+                let opened = engine.lock().await.open_from_control(now_ms, &envelope).is_ok();
+                opened.then_some(envelope.sender_id)
             }
             Received::Incompatible(_) => {
                 served.summary.incompatible += 1;
-                continue;
+                None
             }
-            _ => {
-                served.summary.rejected += 1;
-                continue;
-            }
+            _ => None,
         };
-        if applied {
-            served.summary.applied += 1;
-            if !served.senders.contains(&sender) {
-                served.senders.push(sender);
+        let Some(sender) = applied else {
+            if served.summary.incompatible == 0 {
+                served.summary.rejected += 1;
             }
-        } else {
-            served.summary.rejected += 1;
+            conn.finish().await?;
+            return Ok(served);
+        };
+        served.summary.applied += 1;
+        if !served.senders.contains(&sender) {
+            served.senders.push(sender);
         }
+        frames.push(bytes);
     }
-    let all_applied = served.summary.applied == frames.len();
-    let signature = all_applied.then(|| engine.sign_direct_ack(&frames));
-    drop(engine);
 
-    if let Some(signature) = signature {
-        conn.send_frame(&version::encode(&DirectFrame::Ack(signature))).await?;
-    }
+    let signature = engine.lock().await.sign_direct_ack(&frames);
+    conn.send_frame(&version::encode(&DirectFrame::Ack(signature))).await?;
     conn.finish().await?;
     Ok(served)
 }
@@ -161,14 +178,6 @@ async fn send_blob(conn: &mut DirectConnection, blob: Option<Vec<u8>>) -> Result
         .await?;
     conn.finish().await?;
     Ok(())
-}
-
-async fn recv_all(conn: &mut DirectConnection) -> Result<Vec<Vec<u8>>, DirectError> {
-    let mut frames = Vec::new();
-    while let Some(bytes) = conn.recv_frame().await? {
-        frames.push(bytes);
-    }
-    Ok(frames)
 }
 
 fn timed_out() -> SyncError {

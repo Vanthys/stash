@@ -21,6 +21,9 @@ use super::{Held, HeldSend, ItemSnapshot, Outbound, Session, SessionError, Sessi
 const DELIVER_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a connecting peer may take to send everything and close.
 const SERVE_TIMEOUT: Duration = Duration::from_secs(30);
+/// LAN connections served at once. Past that a connection is dropped, and
+/// a member that made it uses the relay.
+const MAX_SERVED_CONNECTIONS: usize = 8;
 /// How long a blob transfer may stall before trying the next source.
 const BLOB_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the advert is refreshed: tokens change every hour and epoch.
@@ -574,6 +577,7 @@ impl Session {
 
 /// Serves every connecting peer until the service stops.
 async fn accept_loop(session: Weak<Session>, listener: DirectListener) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_SERVED_CONNECTIONS));
     loop {
         let mut conn = match listener.accept().await {
             Ok((conn, _)) => conn,
@@ -583,7 +587,12 @@ async fn accept_loop(session: Weak<Session>, listener: DirectListener) {
             }
         };
         let Some(strong) = session.upgrade() else { return };
+        let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+            log::info!("dropped a LAN connection: {MAX_SERVED_CONNECTIONS} already being served");
+            continue;
+        };
         tokio::spawn(async move {
+            let _slot = slot;
             let served = direct::serve(&mut conn, &strong.engine, now_ms(), SERVE_TIMEOUT).await;
             match served {
                 Ok(served) => {
