@@ -18,7 +18,7 @@ use super::pair_link::Link;
 use super::{Relay, Session, SessionError, SessionEvent};
 
 /// How long each side waits for the other's next step.
-pub(crate) const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const STEP_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 10 });
 /// How long the users get to compare the codes.
 pub(crate) const CONFIRM_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(2)

@@ -51,8 +51,6 @@ pub struct Engine {
     transports_store: Option<TransportsStore>,
     /// Devices we've received a valid message from since process start.
     heard_from: HashSet<DeviceId>,
-    /// Addresses and seals what follows this run's `pair_request` on the relay.
-    pair_secret: [u8; 32],
     /// Items changed by remote ops since the last `take_remote_changes`.
     remote_changes: Vec<ItemId>,
     /// Since the last `take_membership_changes`.
@@ -265,7 +263,6 @@ impl Engine {
             search: SearchIndex::new(),
             clock,
             heard_from: HashSet::new(),
-            pair_secret: stash_crypto::random_secret(),
             remote_changes: Vec::new(),
             membership_changes: Vec::new(),
             rotations: Vec::new(),
@@ -391,7 +388,6 @@ impl Engine {
             search,
             clock,
             heard_from: HashSet::new(),
-            pair_secret: stash_crypto::random_secret(),
             remote_changes: Vec::new(),
             membership_changes: Vec::new(),
             rotations: Vec::new(),
@@ -505,18 +501,14 @@ impl Engine {
 
     // --- Pairing ------------------------------------------------------------
 
-    /// What this device shows to join. Its secret is new each run.
+    /// What this device shows to join, with a new secret each time. The
+    /// caller keeps the secret for as long as it accepts answers to it.
     pub fn pair_request(&self, now_ms: u64) -> PairRequest {
         PairRequest {
             join: self.own_join_op(),
-            secret: self.pair_secret,
+            secret: stash_crypto::random_secret(),
             created_at: now_ms,
         }
-    }
-
-    /// The secret in `pair_request`.
-    pub fn pair_secret(&self) -> [u8; 32] {
-        self.pair_secret
     }
 
     /// Existing device's half. The join still has to be broadcast to the

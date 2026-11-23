@@ -180,3 +180,94 @@ async fn frames_left_from_an_earlier_try_do_not_disturb_the_next() {
     assert!(matches!(outcome(&mut a_events).await, NearbyEvent::Admitted(_)));
     assert!(matches!(outcome(&mut b_events).await, NearbyEvent::Joined { .. }));
 }
+
+fn secret_of(request_bytes: &[u8]) -> [u8; 32] {
+    match version::decode::<PairRequest>(request_bytes) {
+        Received::Message(request) => request.secret,
+        _ => unreachable!(),
+    }
+}
+
+/// Moves every code `session` showed back past its lifetime, as if shown long ago.
+fn age_codes(session: &Session) {
+    for (_, created_at) in session.pair_requests.lock().unwrap().iter_mut() {
+        *created_at -= PAIR_REQUEST_TTL_MS + 60_000;
+    }
+}
+
+#[tokio::test]
+async fn each_code_has_its_own_secret_and_both_stay_answered_until_they_expire() {
+    let (a, _a_dir) = open_session(Start::Genesis, None, None).await;
+    let (b, _b_dir) = open_session(Start::Unpaired, None, None).await;
+
+    let first = b.pairing_request().await;
+    let second = b.pairing_request().await;
+    assert_ne!(secret_of(&first), secret_of(&second));
+
+    let accepted = a.accept_pairing(&first).await.unwrap();
+    b.apply_pair_response(&accepted.response_bytes).await.unwrap();
+}
+
+/// The time in a code is the joiner's claim; the joiner itself stops
+/// answering, whatever a copy of the code says.
+#[tokio::test]
+async fn the_joiner_refuses_a_response_to_a_code_it_retired() {
+    let (a, _a_dir) = open_session(Start::Genesis, None, None).await;
+    let (b, _b_dir) = open_session(Start::Unpaired, None, None).await;
+    let request = b.pairing_request().await;
+    age_codes(&b);
+
+    let accepted = a.accept_pairing(&request).await.unwrap();
+    assert!(matches!(
+        b.apply_pair_response(&accepted.response_bytes).await,
+        Err(SessionError::WrongPairingCode)
+    ));
+    assert!(!has_epoch(&b).await);
+}
+
+#[tokio::test]
+async fn the_joiner_ignores_a_scan_of_a_code_it_retired() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    let mut b_events = b.subscribe();
+    let request = b.pairing_request().await;
+    age_codes(&b);
+
+    b.code_listen();
+    a.code_pair(&request, "Phone".to_string()).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), code(&mut b_events))
+            .await
+            .is_err(),
+        "no exchange starts"
+    );
+}
+
+/// A relay that takes connections and never answers.
+async fn spawn_stalled_relay() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((conn, _)) = listener.accept().await {
+            held.push(conn);
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn a_send_to_a_stalled_relay_gives_up() {
+    let client = stash_transport::MailboxClient::new(spawn_stalled_relay().await);
+    let mut link = Link::relay(client, [7u8; 32], false, [1u8; 16], None);
+    let sent = tokio::time::timeout(
+        crate::nearby::STEP_TIMEOUT + Duration::from_secs(2),
+        link.send(&PairFrame::Confirm),
+    )
+    .await;
+    assert!(matches!(
+        sent,
+        Ok(Err(crate::nearby::Stop::Failed(PairFailure::TimedOut)))
+    ));
+}

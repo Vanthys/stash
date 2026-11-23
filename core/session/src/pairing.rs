@@ -39,9 +39,20 @@ pub(crate) fn read_pair_request(bytes: &[u8]) -> Result<PairRequest, SessionErro
 
 impl Session {
     /// The new device's code, for the existing device's `code_pair` or
-    /// `accept_pairing`. It expires after `PAIR_REQUEST_TTL_MS`.
+    /// `accept_pairing`. Each has its own secret, which this device stops
+    /// answering to after `PAIR_REQUEST_TTL_MS`.
     pub async fn pairing_request(&self) -> Vec<u8> {
-        version::encode(&self.engine.lock().await.pair_request(now_ms()))
+        let now = now_ms();
+        let request = self.engine.lock().await.pair_request(now);
+        self.pair_requests.lock().unwrap().push((request.secret, now));
+        version::encode(&request)
+    }
+
+    /// The secrets of the request codes still answered at `now`, newest first.
+    pub(crate) fn live_pair_secrets(&self, now: u64) -> Vec<[u8; 32]> {
+        let mut issued = self.pair_requests.lock().unwrap();
+        issued.retain(|(_, created_at)| now.saturating_sub(*created_at) <= PAIR_REQUEST_TTL_MS);
+        issued.iter().rev().map(|(secret, _)| *secret).collect()
     }
 
     /// For a new device on another relay, or none: admits it right away and
@@ -89,9 +100,12 @@ impl Session {
     /// `accept_pairing`. Returns the inviter's relay, which `join` moves to.
     pub async fn apply_pair_response(&self, response_bytes: &[u8]) -> Result<Option<Relay>, SessionError> {
         let sealed: SealedBytes = unwrap_pairing(version::decode(response_bytes))?;
-        let mut engine = self.engine.lock().await;
-        let code = stash_crdt::open_pair_code(&engine.pair_secret(), &sealed).ok_or(SessionError::WrongPairingCode)?;
-        engine.apply_pair_response(&code.response)?;
+        let code = self
+            .live_pair_secrets(now_ms())
+            .iter()
+            .find_map(|secret| stash_crdt::open_pair_code(secret, &sealed))
+            .ok_or(SessionError::WrongPairingCode)?;
+        self.engine.lock().await.apply_pair_response(&code.response)?;
         Ok(code.relay.map(|relay| Relay {
             url: relay.url,
             passphrase: relay.passphrase,

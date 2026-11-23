@@ -252,8 +252,8 @@ pub enum SessionError {
     NotAPairingCode,
     /// A request code older than `PAIR_REQUEST_TTL_MS`.
     PairingCodeExpired,
-    /// A response code made for another request code, e.g. one shown before
-    /// this app restarted.
+    /// A response code made for another request code, one that expired, or
+    /// one shown before this app restarted.
     WrongPairingCode,
     /// Nearby pairing can't start.
     Nearby(String),
@@ -286,7 +286,7 @@ impl std::fmt::Display for SessionError {
             ),
             SessionError::WrongPairingCode => write!(
                 f,
-                "This code answers another pairing code. Scan the new device's current code again."
+                "This code answers another pairing code, or one that expired. Scan the new device's current code again."
             ),
             SessionError::Nearby(e) => write!(f, "{e}"),
         }
@@ -386,6 +386,9 @@ pub struct Session {
     removal_reported: StdMutex<bool>,
     /// Nearby pairing, while a pairing screen is open.
     nearby: StdMutex<nearby::Nearby>,
+    /// The secret and creation time of each request code shown, newest last.
+    /// Dropped after `PAIR_REQUEST_TTL_MS`, whatever a code claims.
+    pair_requests: StdMutex<Vec<([u8; 32], u64)>>,
     /// Wakes the LAN presence loop when membership or the epoch changes.
     presence_recheck: Arc<Notify>,
     thumbnails: ThumbnailStore,
@@ -431,6 +434,7 @@ impl Session {
             announcing: AsyncMutex::new(()),
             removal_reported: StdMutex::default(),
             nearby: StdMutex::default(),
+            pair_requests: StdMutex::default(),
             presence_recheck: Arc::default(),
             thumbnails,
         })

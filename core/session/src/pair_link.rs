@@ -65,7 +65,8 @@ impl Drop for Link {
             if let Ok(sealed) = seal_pair_frame(secret, *to_joiner, &relayed) {
                 let (client, token) = (client.clone(), pair_channel_token(secret, *to_joiner));
                 runtime.spawn(async move {
-                    let _ = client.push(&token, version::encode(&sealed)).await;
+                    let push = client.push(&token, version::encode(&sealed));
+                    let _ = tokio::time::timeout(STEP_TIMEOUT, push).await;
                 });
             }
         }
@@ -127,8 +128,8 @@ impl Link {
         let task = tokio::spawn(async move {
             let token = pair_channel_token(&secret, joiner);
             loop {
-                match reader_client.pull(&token).await {
-                    Ok(frames) => {
+                match tokio::time::timeout(STEP_TIMEOUT, reader_client.pull(&token)).await {
+                    Ok(Ok(frames)) => {
                         for bytes in frames {
                             let frame = match version::decode::<SealedBytes>(&bytes) {
                                 Received::Message(sealed) => match open_pair_frame(&secret, joiner, &sealed) {
@@ -146,7 +147,8 @@ impl Link {
                         }
                     }
                     // The steps time out if this keeps failing.
-                    Err(e) => log::info!("pairing by code can't reach the relay: {e}"),
+                    Ok(Err(e)) => log::info!("pairing by code can't reach the relay: {e}"),
+                    Err(_) => log::info!("pairing by code can't reach the relay: timed out"),
                 }
                 tokio::time::sleep(RELAY_POLL_EVERY).await;
             }
@@ -169,7 +171,15 @@ impl Link {
         matches!(self.writer, Writer::Relay { .. })
     }
 
+    /// Gives up after `STEP_TIMEOUT`, so a stalled relay or peer can't hold
+    /// an exchange, even a settled one, forever.
     pub(crate) async fn send(&mut self, frame: &PairFrame) -> Result<(), Stop> {
+        tokio::time::timeout(STEP_TIMEOUT, self.send_now(frame))
+            .await
+            .unwrap_or(Err(Stop::Failed(PairFailure::TimedOut)))
+    }
+
+    async fn send_now(&mut self, frame: &PairFrame) -> Result<(), Stop> {
         match &mut self.writer {
             Writer::Lan(writer) => writer
                 .send_frame(&version::encode(frame))

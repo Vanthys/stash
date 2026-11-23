@@ -10,10 +10,10 @@ use stash_crdt::{open_pair_frame, pair_channel_token};
 use stash_schema::version::{self, Received};
 use stash_schema::{PairFrame, RelayPairFrame, SealedBytes};
 
-use super::nearby::Tasks;
+use super::nearby::{STEP_TIMEOUT, Tasks};
 use super::pair_link::Link;
 use super::pairing::read_pair_request;
-use super::{Session, SessionError};
+use super::{Session, SessionError, now_ms};
 
 /// How often a device showing its code checks for a member that scanned it.
 const LISTEN_EVERY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 2000 });
@@ -54,8 +54,9 @@ impl Session {
     }
 }
 
-/// Starts an exchange for the newest `Commit` on the relay: older ones are
-/// from tries that ended. Stops once this device is in a group.
+/// Starts an exchange for the newest `Commit` on the relay, for the newest
+/// code still answered: older ones are from tries that ended. Stops once this
+/// device is in a group.
 async fn listen_loop(session: Weak<Session>) {
     loop {
         tokio::time::sleep(LISTEN_EVERY).await;
@@ -64,30 +65,35 @@ async fn listen_loop(session: Weak<Session>) {
         if strong.nearby.lock().unwrap().active.is_some() || !strong.has_relay() {
             continue;
         }
-        let secret = {
-            let engine = strong.engine.lock().await;
-            if engine.current_epoch().is_some() {
-                return;
-            }
-            engine.pair_secret()
-        };
+        if strong.engine.lock().await.current_epoch().is_some() {
+            return;
+        }
+        let secrets = strong.live_pair_secrets(now_ms());
+        if secrets.is_empty() {
+            continue;
+        }
         let client = strong.relay();
-        let frames = match client.pull(&pair_channel_token(&secret, true)).await {
-            Ok(frames) => frames,
-            Err(e) => {
+        let tokens: Vec<_> = secrets.iter().map(|secret| pair_channel_token(secret, true)).collect();
+        let pulled = match tokio::time::timeout(STEP_TIMEOUT, client.pull_many(&tokens)).await {
+            Ok(Ok(pulled)) => pulled,
+            Ok(Err(e)) => {
                 log::debug!("waiting for a member to scan the code failed: {e}");
                 continue;
             }
+            Err(_) => continue,
         };
-        let commit = frames
-            .iter()
-            .rev()
-            .filter_map(|bytes| match version::decode::<SealedBytes>(bytes) {
-                Received::Message(sealed) => open_pair_frame(&secret, true, &sealed),
-                _ => None,
-            })
-            .find(|relayed| matches!(relayed.frame, PairFrame::Commit(_)));
-        let Some(RelayPairFrame { attempt, frame }) = commit else {
+        let commit = secrets.iter().zip(&pulled).find_map(|(secret, frames)| {
+            frames
+                .iter()
+                .rev()
+                .filter_map(|bytes| match version::decode::<SealedBytes>(bytes) {
+                    Received::Message(sealed) => open_pair_frame(secret, true, &sealed),
+                    _ => None,
+                })
+                .find(|relayed| matches!(relayed.frame, PairFrame::Commit(_)))
+                .map(|relayed| (*secret, relayed))
+        });
+        let Some((secret, RelayPairFrame { attempt, frame })) = commit else {
             continue;
         };
         let joining = Arc::clone(&strong);
