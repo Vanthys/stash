@@ -74,7 +74,12 @@ impl DirectConnection {
 
     /// `Ok(None)` means the peer closed cleanly at a frame boundary.
     pub async fn recv_frame(&mut self) -> Result<Option<Vec<u8>>, DirectError> {
-        read_frame(&mut self.0).await
+        read_frame(&mut self.0, MAX_FRAME_LEN).await
+    }
+
+    /// `recv_frame` with a lower size limit, for frames from unknown peers.
+    pub async fn recv_frame_within(&mut self, max_len: usize) -> Result<Option<Vec<u8>>, DirectError> {
+        read_frame(&mut self.0, max_len.min(MAX_FRAME_LEN)).await
     }
 
     /// For an exchange that reads and writes at the same time, e.g. to see
@@ -90,7 +95,7 @@ pub struct FrameReader(OwnedReadHalf);
 impl FrameReader {
     /// Like `DirectConnection::recv_frame`.
     pub async fn recv_frame(&mut self) -> Result<Option<Vec<u8>>, DirectError> {
-        read_frame(&mut self.0).await
+        read_frame(&mut self.0, MAX_FRAME_LEN).await
     }
 }
 
@@ -112,7 +117,7 @@ async fn write_frame(stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Re
     Ok(())
 }
 
-async fn read_frame(stream: &mut (impl AsyncRead + Unpin)) -> Result<Option<Vec<u8>>, DirectError> {
+async fn read_frame(stream: &mut (impl AsyncRead + Unpin), max_len: usize) -> Result<Option<Vec<u8>>, DirectError> {
     let mut len_bytes = [0u8; 4];
     match stream.read_exact(&mut len_bytes).await {
         Ok(_) => {}
@@ -121,12 +126,16 @@ async fn read_frame(stream: &mut (impl AsyncRead + Unpin)) -> Result<Option<Vec<
     }
 
     let len = u32::from_be_bytes(len_bytes) as usize;
-    if len > MAX_FRAME_LEN {
+    if len > max_len {
         return Err(DirectError::FrameTooLarge(len));
     }
 
-    let mut buf = vec![0u8; len];
-    stream.read_exact(&mut buf).await?;
+    // Grows as bytes arrive, so a claimed length alone allocates nothing.
+    let mut buf = Vec::new();
+    stream.take(len as u64).read_to_end(&mut buf).await?;
+    if buf.len() < len {
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    }
     Ok(Some(buf))
 }
 
@@ -188,6 +197,25 @@ mod tests {
         let (mut a, mut b) = connected_pair().await;
         a.0.write_all(&(MAX_FRAME_LEN as u32 + 1).to_be_bytes()).await.unwrap();
         assert!(matches!(b.recv_frame().await, Err(DirectError::FrameTooLarge(_))));
+    }
+
+    #[tokio::test]
+    async fn a_lower_limit_rejects_a_frame_the_default_allows() {
+        let (mut a, mut b) = connected_pair().await;
+        a.send_frame(&[0u8; 100]).await.unwrap();
+        assert!(matches!(
+            b.recv_frame_within(99).await,
+            Err(DirectError::FrameTooLarge(100))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_frame_cut_short_is_an_error() {
+        let (mut a, mut b) = connected_pair().await;
+        a.0.write_all(&10u32.to_be_bytes()).await.unwrap();
+        a.0.write_all(b"short").await.unwrap();
+        drop(a);
+        assert!(matches!(b.recv_frame().await, Err(DirectError::Io(_))));
     }
 
     #[tokio::test]

@@ -22,6 +22,8 @@ pub enum SyncError {
     Incompatible(VersionError),
     /// A LAN peer didn't sign for what it was sent, so it may not have it.
     NoAck,
+    /// A LAN peer sent more than one connection may carry.
+    OverLimit,
 }
 
 impl From<EngineError> for SyncError {
@@ -50,6 +52,7 @@ impl std::fmt::Display for SyncError {
             SyncError::Direct(e) => write!(f, "{e}"),
             SyncError::Incompatible(e) => write!(f, "{e}"),
             SyncError::NoAck => write!(f, "the LAN peer didn't confirm the delivery"),
+            SyncError::OverLimit => write!(f, "the LAN peer sent more than one connection may carry"),
         }
     }
 }
