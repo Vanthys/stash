@@ -172,13 +172,14 @@ pub fn seal_removal_notice(
 }
 
 /// Recovery path for a stale or epoch-less device. Needs no current epoch.
+/// Pulls every member's control token for this device in one request.
 pub async fn pull_and_apply_control(
     engine: &mut Engine,
     client: &MailboxClient,
     now_ms: u64,
 ) -> Result<SyncSummary, SyncError> {
-    let raw = client.pull(&engine.own_control_token()).await?;
-    Ok(apply_control_frames(engine, now_ms, raw))
+    let raw = client.pull_many(&engine.own_control_tokens()).await?;
+    Ok(apply_control_frames(engine, now_ms, raw.concat()))
 }
 
 /// `pull_and_apply_control` for a shared engine, see `pull_and_apply_shared`.
@@ -187,38 +188,43 @@ pub async fn pull_and_apply_control_shared(
     client: &MailboxClient,
     now_ms: u64,
 ) -> Result<SyncSummary, SyncError> {
-    let token = engine.lock().await.own_control_token();
-    let raw = client.pull(&token).await?;
-    Ok(apply_control_frames(&mut *engine.lock().await, now_ms, raw))
+    let tokens = engine.lock().await.own_control_tokens();
+    let raw = client.pull_many(&tokens).await?;
+    Ok(apply_control_frames(&mut *engine.lock().await, now_ms, raw.concat()))
 }
 
-/// Uses a dedicated pairing token, not the control token: `pull_and_apply_control`
-/// drains that one and would discard the response. Safe before `recipient` is
-/// trusted because `PairResponse` is signed and its secret is X25519-wrapped.
+/// Leaves the response where the request's secret says, sealed under it, so
+/// the relay sees no device id. See `stash_crdt::seal_pair_response`.
 pub async fn deliver_pair_response(
     client: &MailboxClient,
-    recipient: &DeviceId,
+    request: &stash_schema::PairRequest,
     response: &stash_schema::PairResponse,
 ) -> Result<(), SyncError> {
-    let token = stash_crdt::pair_response_token(recipient);
-    let bytes = version::encode(response);
-    client.push(&token, bytes).await?;
+    let sealed = stash_crdt::seal_pair_response(&request.secret, response).map_err(EngineError::from)?;
+    client
+        .push(
+            &stash_crdt::pair_response_token(&request.secret),
+            version::encode(&sealed),
+        )
+        .await?;
     Ok(())
 }
 
-/// Returns every entry that decodes, in order: the pull drains the mailbox,
-/// so the caller picks one. Unverified; see `Engine::check_pair_response`.
+/// Returns every response to this run's `pair_request` that opens, in order:
+/// the pull drains the mailbox, so the caller picks one. Unverified; see
+/// `Engine::check_pair_response`.
 pub async fn poll_pair_responses(
+    engine: &AsyncMutex<Engine>,
     client: &MailboxClient,
-    own_device_id: &DeviceId,
 ) -> Result<Vec<stash_schema::PairResponse>, SyncError> {
-    let token = stash_crdt::pair_response_token(own_device_id);
+    let token = engine.lock().await.pair_response_token();
     let raw = client.pull(&token).await?;
+    let engine = engine.lock().await;
     let mut responses = Vec::new();
     let mut incompatible = None;
     for bytes in &raw {
-        match version::decode::<stash_schema::PairResponse>(bytes) {
-            Received::Message(response) => responses.push(response),
+        match version::decode::<stash_schema::SealedBytes>(bytes) {
+            Received::Message(sealed) => responses.extend(engine.open_relayed_pair_response(&sealed)),
             Received::Incompatible(e) => incompatible = Some(e),
             Received::Malformed => {}
         }

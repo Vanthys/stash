@@ -294,13 +294,17 @@ async fn polling_skips_a_pair_response_that_does_not_verify() {
 
     let mut stranger = stash_engine::Engine::new_genesis(DeviceIdentity::generate());
     let other = stash_engine::Engine::new_genesis(DeviceIdentity::generate());
-    let not_for_b = stranger.accept_pair_request(&other.pair_request()).unwrap();
-    stash_engine::sync::deliver_pair_response(&a.relay(), &b.device_id().await, &not_for_b)
+    let not_for_b = stranger.accept_pair_request(&other.pair_request().join).unwrap();
+    let b_request: stash_schema::PairRequest = match stash_schema::version::decode(&b.pairing_request().await) {
+        stash_schema::version::Received::Message(request) => request,
+        _ => unreachable!(),
+    };
+    stash_engine::sync::deliver_pair_response(&a.relay(), &b_request, &not_for_b)
         .await
         .unwrap();
     assert_eq!(b.poll_pair_response().await.unwrap(), None);
 
-    stash_engine::sync::deliver_pair_response(&a.relay(), &b.device_id().await, &not_for_b)
+    stash_engine::sync::deliver_pair_response(&a.relay(), &b_request, &not_for_b)
         .await
         .unwrap();
     a.accept_pairing(&b.pairing_request().await).await.unwrap();

@@ -12,13 +12,15 @@ pub mod pairing;
 pub mod reconcile;
 pub mod rotation;
 
-pub use control::{ControlError, control_token, open_control_entry, seal_control_entry};
+pub use control::{
+    ControlError, control_token_from, control_token_to, control_tokens_to_pull, open_control_entry, seal_control_entry,
+};
 pub use envelope::{EnvelopeError, open_log_entry, seal_log_entry};
 pub use hlc::HlcClock;
 pub use items::{ItemLog, new_item_id};
 pub use pairing::{
-    PairingError, accept_pair_request, apply_pair_response, pair_commitment, pair_response_token, short_code,
-    verified_join,
+    PairingError, accept_pair_request, apply_pair_response, open_pair_response, pair_commitment, pair_response_token,
+    seal_pair_response, short_code, verified_join,
 };
 pub use rotation::{
     EpochState, MembershipSet, RotationError, RotationOutcome, apply_catchup_response, apply_rotation,

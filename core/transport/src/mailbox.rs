@@ -329,6 +329,29 @@ impl MailboxClient {
     }
 }
 
+impl MailboxClient {
+    /// `pull` for several mailboxes in one request, answered in the same order.
+    pub async fn pull_many(&self, tokens: &[MailboxToken]) -> Result<Vec<Vec<Vec<u8>>>, TransportError> {
+        let url = format!("{}/pull", self.base_url_or_disabled()?);
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+        let resp = self.authorize(self.http.post(url)).body(tokens.concat()).send().await?;
+        if !resp.status().is_success() {
+            return Err(TransportError::Server(resp.status().as_u16()));
+        }
+        let bytes = resp.bytes().await?;
+        let per_token = framing::decode_frames(&bytes).ok_or(TransportError::Malformed)?;
+        if per_token.len() != tokens.len() {
+            return Err(TransportError::Malformed);
+        }
+        per_token
+            .iter()
+            .map(|frames| framing::decode_frames(frames).ok_or(TransportError::Malformed))
+            .collect()
+    }
+}
+
 /// Resolves once `last_activity` is older than `STALL_TIMEOUT`.
 async fn stall_watchdog(last_activity: Arc<StdMutex<Instant>>) {
     loop {

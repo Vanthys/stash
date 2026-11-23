@@ -15,8 +15,8 @@ use stash_crdt::{
 use stash_crypto::{CryptoError, DeviceIdentity};
 use stash_schema::{
     Attachment, BlobId, DeviceId, DevicePublicIdentity, Digest, EpochCatchupResponse, EpochRotate, GroupId, IdEntry,
-    IdList, ItemId, ItemOp, LogEntry, MAX_INLINE_TEXT, MailboxToken, MembershipOp, PairResponse, RelayUse, SealedBytes,
-    StashItem, Transports, WireEnvelope,
+    IdList, ItemId, ItemOp, LogEntry, MAX_INLINE_TEXT, MailboxToken, MembershipOp, PairRequest, PairResponse, RelayUse,
+    SealedBytes, StashItem, Transports, WireEnvelope,
 };
 use stash_search::{GroupKey, Query, SearchIndex};
 use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, StorageError, StorageKey, TransportsStore};
@@ -51,6 +51,8 @@ pub struct Engine {
     transports_store: Option<TransportsStore>,
     /// Devices we've received a valid message from since process start.
     heard_from: HashSet<DeviceId>,
+    /// Addresses and seals the response to this run's `pair_request` on the relay.
+    pair_secret: [u8; 32],
     /// Items changed by remote ops since the last `take_remote_changes`.
     remote_changes: Vec<ItemId>,
     /// Since the last `take_membership_changes`.
@@ -263,6 +265,7 @@ impl Engine {
             search: SearchIndex::new(),
             clock,
             heard_from: HashSet::new(),
+            pair_secret: stash_crypto::random_secret(),
             remote_changes: Vec::new(),
             membership_changes: Vec::new(),
             rotations: Vec::new(),
@@ -388,6 +391,7 @@ impl Engine {
             search,
             clock,
             heard_from: HashSet::new(),
+            pair_secret: stash_crypto::random_secret(),
             remote_changes: Vec::new(),
             membership_changes: Vec::new(),
             rotations: Vec::new(),
@@ -501,8 +505,22 @@ impl Engine {
 
     // --- Pairing ------------------------------------------------------------
 
-    pub fn pair_request(&self) -> MembershipOp {
-        self.own_join_op()
+    /// What this device shows to join. Its secret is new each run.
+    pub fn pair_request(&self) -> PairRequest {
+        PairRequest {
+            join: self.own_join_op(),
+            secret: self.pair_secret,
+        }
+    }
+
+    /// Where the response to `pair_request` waits on the relay.
+    pub fn pair_response_token(&self) -> MailboxToken {
+        stash_crdt::pair_response_token(&self.pair_secret)
+    }
+
+    /// The relayed response to `pair_request`, if it was sealed for it.
+    pub fn open_relayed_pair_response(&self, sealed: &SealedBytes) -> Option<PairResponse> {
+        stash_crdt::open_pair_response(&self.pair_secret, sealed)
     }
 
     /// Existing device's half. The join still has to be broadcast to the
@@ -1345,18 +1363,23 @@ impl Engine {
             .collect()
     }
 
-    /// Requires a current epoch. Stale devices recover via `open_from_control`.
-    pub fn open_from_mailbox(&mut self, now_ms: u64, envelope: &WireEnvelope) -> Result<InboundEvent, EngineError> {
+    /// Returns the sender too. Requires a current epoch. Stale devices recover
+    /// via `open_from_control`.
+    pub fn open_from_mailbox(
+        &mut self,
+        now_ms: u64,
+        envelope: &WireEnvelope,
+    ) -> Result<(DeviceId, InboundEvent), EngineError> {
         let epoch = self.epoch.clone().ok_or(EngineError::NoEpoch)?;
-        let sender_id = envelope.sender_id;
-        let entry = open_log_entry(&epoch, &self.membership, envelope)?;
+        let (sender_id, entry) = open_log_entry(&epoch, &self.membership, envelope)?;
         self.heard_from.insert(sender_id);
-        self.dispatch_log_entry(now_ms, sender_id, entry)
+        Ok((sender_id, self.dispatch_log_entry(now_ms, sender_id, entry)?))
     }
 
-    /// Stable across epochs; works without one.
-    pub fn own_control_token(&self) -> stash_schema::ControlToken {
-        stash_crdt::control_token(&self.identity.device_id())
+    /// One per other member, see `stash_crdt::control`. Stable across epochs;
+    /// works without one.
+    pub fn own_control_tokens(&self) -> Vec<stash_schema::ControlToken> {
+        stash_crdt::control_tokens_to_pull(&self.identity, &self.membership)
     }
 
     /// Doesn't depend on any epoch secret, so works when ours is missing or stale.
@@ -1388,11 +1411,10 @@ impl Engine {
         &mut self,
         now_ms: u64,
         envelope: &stash_schema::ControlEnvelope,
-    ) -> Result<InboundEvent, EngineError> {
-        let sender_id = envelope.sender_id;
-        let entry = stash_crdt::open_control_entry(&self.identity, &self.membership, envelope)?;
+    ) -> Result<(DeviceId, InboundEvent), EngineError> {
+        let (sender_id, entry) = stash_crdt::open_control_entry(&self.identity, &self.membership, envelope)?;
         self.heard_from.insert(sender_id);
-        self.dispatch_log_entry(now_ms, sender_id, entry)
+        Ok((sender_id, self.dispatch_log_entry(now_ms, sender_id, entry)?))
     }
 
     fn dispatch_log_entry(

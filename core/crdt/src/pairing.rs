@@ -2,15 +2,37 @@
 //! self-signed `MembershipOp::Join`. Trust comes from the human completing the
 //! out-of-band exchange (QR, NFC), not from any pre-shared key.
 
-use stash_crypto::{CryptoError, DeviceIdentity, hmac_sha256, hmac_sha256_parts, verify_signature};
-use stash_schema::{DeviceId, DevicePublicIdentity, EpochWrap, MailboxToken, MembershipOp, PairResponse};
+use stash_crypto::{
+    CryptoError, DeviceIdentity, aead_open, aead_seal, hkdf_derive, hmac_sha256_parts, random_nonce, verify_signature,
+};
+use stash_schema::{DevicePublicIdentity, EpochWrap, MailboxToken, MembershipOp, PairResponse, SealedBytes, wire};
 
 use crate::rotation::{EpochState, MembershipSet, self_signed_join};
 
-/// Stable pairing-response address. Must differ from `control_token`, because
-/// the control-channel drain would discard a `PairResponse` found there.
-pub fn pair_response_token(device_id: &DeviceId) -> MailboxToken {
-    hmac_sha256(device_id, b"stash-pairing-response")
+/// Where the response to a `PairRequest` waits on the relay. It comes from
+/// the request's secret, so only who saw the request can find it.
+pub fn pair_response_token(secret: &[u8; 32]) -> MailboxToken {
+    hkdf_derive(secret, b"stash-pair-response-token")
+}
+
+/// Seals a response for the relay under a key from the request's secret, so
+/// the relay sees none of the device ids in it.
+pub fn seal_pair_response(secret: &[u8; 32], response: &PairResponse) -> Result<SealedBytes, PairingError> {
+    let plaintext = wire::encode(response).map_err(|_| PairingError::InvalidRequest)?;
+    let nonce = random_nonce();
+    let ciphertext = aead_seal(&pair_response_key(secret), &nonce, &plaintext)?;
+    Ok(SealedBytes { nonce, ciphertext })
+}
+
+/// `None` if it wasn't sealed with this secret. Still to be checked, see
+/// `apply_pair_response`.
+pub fn open_pair_response(secret: &[u8; 32], sealed: &SealedBytes) -> Option<PairResponse> {
+    let plaintext = aead_open(&pair_response_key(secret), &sealed.nonce, &sealed.ciphertext).ok()?;
+    wire::decode(&plaintext).ok()
+}
+
+fn pair_response_key(secret: &[u8; 32]) -> [u8; 32] {
+    hkdf_derive(secret, b"stash-pair-response-key")
 }
 
 #[derive(Debug)]
@@ -140,6 +162,25 @@ pub fn apply_pair_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relayed_response_opens_only_with_the_request_secret() {
+        let existing = DeviceIdentity::generate();
+        let new_device = DeviceIdentity::generate();
+        let epoch = EpochState {
+            epoch: 1,
+            secret: [1u8; 32],
+        };
+        let response =
+            accept_pair_request(&existing, &epoch, &MembershipSet::new(), &self_signed_join(&new_device)).unwrap();
+
+        let sealed = seal_pair_response(&[7u8; 32], &response).unwrap();
+        assert_eq!(open_pair_response(&[7u8; 32], &sealed), Some(response));
+        assert_eq!(open_pair_response(&[8u8; 32], &sealed), None);
+        assert_ne!(pair_response_token(&[7u8; 32]), pair_response_token(&[8u8; 32]));
+        let id = new_device.device_id();
+        assert!(!sealed.ciphertext.windows(id.len()).any(|w| w == id));
+    }
 
     #[test]
     fn full_pairing_flow_converges_on_the_same_epoch() {

@@ -1,7 +1,9 @@
 //! Seal/open a `LogEntry` into a signed, encrypted `WireEnvelope`.
 
 use stash_crypto::{CryptoError, DeviceIdentity, aead_open, aead_seal, random_nonce, verify_signature};
-use stash_schema::{LogEntry, MailboxToken, MembershipOp, WireEnvelope, wire};
+use stash_schema::{
+    DeviceId, LogEntry, MailboxToken, MembershipOp, SignedEntry, WireEnvelope, signed_entry_signing_bytes, wire,
+};
 
 use crate::rotation::{EpochState, MembershipSet};
 
@@ -33,29 +35,39 @@ impl std::fmt::Display for EnvelopeError {
 
 impl std::error::Error for EnvelopeError {}
 
+/// The sender and its signature go inside the ciphertext, see `SignedEntry`.
 pub fn seal_log_entry(
     identity: &DeviceIdentity,
     epoch: &EpochState,
     mailbox_token: MailboxToken,
     entry: &LogEntry,
 ) -> Result<WireEnvelope, EnvelopeError> {
-    let plaintext = wire::encode(entry).map_err(|_| EnvelopeError::Malformed)?;
+    let entry = wire::encode(entry).map_err(|_| EnvelopeError::Malformed)?;
+    let sender_id = identity.device_id();
+    let signature = identity.sign(&signed_entry_signing_bytes(
+        &mailbox_token,
+        epoch.epoch,
+        &sender_id,
+        &entry,
+    ));
+    let plaintext = wire::encode(&SignedEntry {
+        sender_id,
+        entry,
+        signature,
+    })
+    .map_err(|_| EnvelopeError::Malformed)?;
     let nonce = random_nonce();
     let ciphertext = aead_seal(&epoch.content_key(), &nonce, &plaintext)?;
-
-    let mut envelope = WireEnvelope {
+    Ok(WireEnvelope {
         mailbox_token,
         epoch: epoch.epoch,
-        sender_id: identity.device_id(),
         nonce,
         ciphertext,
-        signature: [0u8; 64],
-    };
-    envelope.signature = identity.sign(&envelope.signing_bytes());
-    Ok(envelope)
+    })
 }
 
-/// `epoch` must match the sealer's epoch, otherwise this fails with `Crypto`.
+/// Returns the sender and the entry. `epoch` must match the sealer's epoch,
+/// otherwise this fails with `Crypto`.
 ///
 /// A sender that isn't a member yet is accepted only if the envelope carries
 /// its own self-signed join: holding the epoch key means some member admitted
@@ -64,30 +76,30 @@ pub fn open_log_entry(
     epoch: &EpochState,
     membership: &MembershipSet,
     envelope: &WireEnvelope,
-) -> Result<LogEntry, EnvelopeError> {
-    if let Some(sender) = membership.get(&envelope.sender_id) {
-        verify_signature(&sender.ed25519_public, &envelope.signing_bytes(), &envelope.signature)
-            .map_err(|_| EnvelopeError::BadSignature)?;
-        return decrypt(epoch, envelope);
-    }
-    if membership.is_removed(&envelope.sender_id) {
-        return Err(EnvelopeError::UnknownSender);
-    }
-    let entry = decrypt(epoch, envelope)?;
-    let LogEntry::Membership(MembershipOp::Join { device, signature }) = &entry else {
-        return Err(EnvelopeError::UnknownSender);
-    };
-    if device.device_id != envelope.sender_id || crate::rotation::verify_join(device, signature).is_err() {
-        return Err(EnvelopeError::UnknownSender);
-    }
-    verify_signature(&device.ed25519_public, &envelope.signing_bytes(), &envelope.signature)
-        .map_err(|_| EnvelopeError::BadSignature)?;
-    Ok(entry)
-}
-
-fn decrypt(epoch: &EpochState, envelope: &WireEnvelope) -> Result<LogEntry, EnvelopeError> {
+) -> Result<(DeviceId, LogEntry), EnvelopeError> {
     let plaintext = aead_open(&epoch.content_key(), &envelope.nonce, &envelope.ciphertext)?;
-    wire::decode(&plaintext).map_err(|_| EnvelopeError::Malformed)
+    let signed: SignedEntry = wire::decode(&plaintext).map_err(|_| EnvelopeError::Malformed)?;
+    let entry: LogEntry = wire::decode(&signed.entry).map_err(|_| EnvelopeError::Malformed)?;
+    let sender_key = match membership.get(&signed.sender_id) {
+        Some(sender) => sender.ed25519_public,
+        None if membership.is_removed(&signed.sender_id) => return Err(EnvelopeError::UnknownSender),
+        None => match &entry {
+            LogEntry::Membership(MembershipOp::Join { device, signature })
+                if device.device_id == signed.sender_id && crate::rotation::verify_join(device, signature).is_ok() =>
+            {
+                device.ed25519_public
+            }
+            _ => return Err(EnvelopeError::UnknownSender),
+        },
+    };
+    let signing_bytes = signed_entry_signing_bytes(
+        &envelope.mailbox_token,
+        envelope.epoch,
+        &signed.sender_id,
+        &signed.entry,
+    );
+    verify_signature(&sender_key, &signing_bytes, &signed.signature).map_err(|_| EnvelopeError::BadSignature)?;
+    Ok((signed.sender_id, entry))
 }
 
 #[cfg(test)]
@@ -125,14 +137,45 @@ mod tests {
         let envelope = seal_log_entry(&sender, &epoch, token, &sample_entry()).unwrap();
 
         assert_eq!(envelope.mailbox_token, token);
-        assert_eq!(envelope.sender_id, sender.device_id());
-
         let opened = open_log_entry(&epoch, &membership, &envelope).unwrap();
-        assert_eq!(opened, sample_entry());
+        assert_eq!(opened, (sender.device_id(), sample_entry()));
     }
 
     #[test]
-    fn tampered_ciphertext_fails_signature_check() {
+    fn the_sender_is_not_visible_outside_the_ciphertext() {
+        let sender = DeviceIdentity::generate();
+        let epoch = EpochState {
+            epoch: 1,
+            secret: [9u8; 32],
+        };
+        let envelope = seal_log_entry(&sender, &epoch, [0u8; 32], &sample_entry()).unwrap();
+        let bytes = wire::encode(&envelope).unwrap();
+        let id = sender.device_id();
+        assert!(!bytes.windows(id.len()).any(|w| w == id));
+    }
+
+    #[test]
+    fn a_member_cannot_readdress_another_members_entry() {
+        let sender = DeviceIdentity::generate();
+        let membership = membership_of(&[&sender]);
+        let epoch = EpochState {
+            epoch: 1,
+            secret: [9u8; 32],
+        };
+        let mut envelope = seal_log_entry(&sender, &epoch, [1u8; 32], &sample_entry()).unwrap();
+        // The same signed entry, opened and sealed again for another mailbox.
+        let plaintext = aead_open(&epoch.content_key(), &envelope.nonce, &envelope.ciphertext).unwrap();
+        envelope.mailbox_token = [2u8; 32];
+        envelope.ciphertext = aead_seal(&epoch.content_key(), &envelope.nonce, &plaintext).unwrap();
+
+        assert!(matches!(
+            open_log_entry(&epoch, &membership, &envelope),
+            Err(EnvelopeError::BadSignature)
+        ));
+    }
+
+    #[test]
+    fn tampered_ciphertext_fails_to_open() {
         let sender = DeviceIdentity::generate();
         let membership = membership_of(&[&sender]);
         let epoch = EpochState {
@@ -143,10 +186,9 @@ mod tests {
 
         *envelope.ciphertext.last_mut().unwrap() ^= 0xFF;
 
-        // The signature covers the ciphertext, so this fails before AEAD.
         assert!(matches!(
             open_log_entry(&epoch, &membership, &envelope),
-            Err(EnvelopeError::BadSignature)
+            Err(EnvelopeError::Crypto(_))
         ));
     }
 
@@ -180,7 +222,10 @@ mod tests {
         let join = LogEntry::Membership(self_signed_join(&newcomer));
         let envelope = seal_log_entry(&newcomer, &epoch, [0u8; 32], &join).unwrap();
 
-        assert_eq!(open_log_entry(&epoch, &MembershipSet::new(), &envelope).unwrap(), join);
+        assert_eq!(
+            open_log_entry(&epoch, &MembershipSet::new(), &envelope).unwrap(),
+            (newcomer.device_id(), join)
+        );
     }
 
     #[test]
