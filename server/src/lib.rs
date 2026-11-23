@@ -26,6 +26,9 @@ use mailbox::MailboxStore;
 /// Inside the data directory, next to the blob shards.
 const MAILBOX_DIR: &str = "mailboxes";
 
+/// Mailboxes one `/pull` may drain: a device pulls one per other member.
+const MAX_PULL_TOKENS: usize = 1024;
+
 #[derive(Clone)]
 pub struct AppState {
     mailbox: Arc<Mutex<MailboxStore>>,
@@ -129,6 +132,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/blob/:blob_id", get(get_blob).head(has_blob))
         .route(
+            "/pull",
+            post(pull_mailboxes).layer(DefaultBodyLimit::max(MAX_PULL_TOKENS * 32)),
+        )
+        .route(
             "/mailbox/:token",
             get(pull_mailbox)
                 .post(push_mailbox)
@@ -203,6 +210,23 @@ async fn pull_mailbox(State(state): State<AppState>, Path(token_hex): Path<Strin
     };
     let payloads = state.mailbox.lock().unwrap().pull(&token);
     (StatusCode::OK, stash_schema::framing::encode_frames(&payloads)).into_response()
+}
+
+/// Drains several mailboxes at once. The body is their tokens, 32 bytes each;
+/// the answer is one frame per token, in order, each the framed payloads.
+async fn pull_mailboxes(State(state): State<AppState>, body: Bytes) -> Response {
+    if !body.len().is_multiple_of(32) || body.len() / 32 > MAX_PULL_TOKENS {
+        warn!(len = body.len(), "pull_mailboxes: malformed token list");
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let mut mailbox = state.mailbox.lock().unwrap();
+    let per_token: Vec<Vec<u8>> = body
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .map(|token| stash_schema::framing::encode_frames(&mailbox.pull(token)))
+        .collect();
+    (StatusCode::OK, stash_schema::framing::encode_frames(&per_token)).into_response()
 }
 
 #[cfg(test)]
@@ -317,6 +341,50 @@ mod tests {
 
     async fn pulled(router: &Router) -> Vec<Vec<u8>> {
         stash_schema::framing::decode_frames(&body_of(router, &mailbox_path()).await).unwrap()
+    }
+
+    #[tokio::test]
+    async fn one_pull_drains_several_mailboxes_in_order() {
+        let router = build_router(state_open());
+        let (a, b, empty) = ([1u8; 32], [2u8; 32], [3u8; 32]);
+        for (token, payload) in [(a, b"a1"), (b, b"b1"), (a, b"a2")] {
+            let path = format!("/mailbox/{}", stash_schema::hex::encode(&token));
+            assert_eq!(post(&router, &path, payload.to_vec()).await, StatusCode::ACCEPTED);
+        }
+
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/pull")
+                    .body(Body::from([a, empty, b].concat()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let per_token: Vec<Vec<Vec<u8>>> = stash_schema::framing::decode_frames(&body)
+            .unwrap()
+            .iter()
+            .map(|frames| stash_schema::framing::decode_frames(frames).unwrap())
+            .collect();
+        assert_eq!(
+            per_token,
+            vec![vec![b"a1".to_vec(), b"a2".to_vec()], vec![], vec![b"b1".to_vec()]]
+        );
+        let again = body_of(&router, &format!("/mailbox/{}", stash_schema::hex::encode(&a))).await;
+        assert!(
+            stash_schema::framing::decode_frames(&again).unwrap().is_empty(),
+            "drained"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pull_with_a_partial_token_is_refused() {
+        let router = build_router(state_open());
+        assert_eq!(post(&router, "/pull", vec![0u8; 33]).await, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

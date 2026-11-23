@@ -135,12 +135,12 @@ pub async fn serve(
                 return Ok(Served::default());
             }
             Received::Message(DirectFrame::Mailbox(envelope)) => {
-                let opened = engine.lock().await.open_from_mailbox(now_ms, &envelope).is_ok();
-                opened.then_some(envelope.sender_id)
+                let opened = engine.lock().await.open_from_mailbox(now_ms, &envelope);
+                opened.ok().map(|(sender, _)| sender)
             }
             Received::Message(DirectFrame::Control(envelope)) => {
-                let opened = engine.lock().await.open_from_control(now_ms, &envelope).is_ok();
-                opened.then_some(envelope.sender_id)
+                let opened = engine.lock().await.open_from_control(now_ms, &envelope);
+                opened.ok().map(|(sender, _)| sender)
             }
             Received::Incompatible(_) => {
                 served.summary.incompatible += 1;

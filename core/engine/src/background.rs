@@ -164,7 +164,8 @@ mod tests {
 
         let background = BackgroundSync::spawn(Arc::clone(&b), client, Duration::from_millis(10));
         let mut ticks = background.subscribe();
-        recv_matching(&mut ticks, |t| matches!(t, SyncTick::MailboxPolled(_))).await;
+        // The last tick of a round.
+        recv_matching(&mut ticks, |t| matches!(t, SyncTick::ControlPolled(_))).await;
 
         drop(background);
 

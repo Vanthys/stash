@@ -51,18 +51,18 @@ Intermediate relays and mailboxes are completely untrusted. All transfers use Au
 │ DeviceIdentity {          │         │ WireEnvelope {                        │
 │   device_id: H(pub_key),  │         │   mailbox_token: BlindToken,          │
 │   ed25519_public: ...Pub, │         │   epoch: UInt64,                      │
-│   ed25519_private: ..Sec, │         │   sender_id: DeviceID,                │
-│   x25519_public: ....Pub, │         │   nonce: Fixed12ByteNonce,            │
-│   x25519_private: ...Sec, │         │   ciphertext: EncryptedItemPayload,   │
-│ }                         │         │   signature: Ed25519Sig               │
-└───────────────────────────┘         │ }                                     │
-                                      └───────────────────────────────────────┘
+│   ed25519_private: ..Sec, │         │   nonce: Fixed12ByteNonce,            │
+│   x25519_public: ....Pub, │         │   ciphertext: AEAD(SignedEntry {      │
+│   x25519_private: ...Sec, │         │     sender_id, entry, signature }),   │
+│ }                         │         │ }                                     │
+└───────────────────────────┘         └───────────────────────────────────────┘
 
 ```
 
 * **Dual Keypairs:** `DeviceIdentity` carries an Ed25519 keypair (identity/signing) and a separate X25519 keypair (kept distinct rather than converted from Ed25519, to avoid mixing signing and Diffie-Hellman key material). The X25519 keypair is used only for per-device epoch-key wrapping — see section 9.
 * **Tamper Proofing:** Modifying any byte causes AEAD decryption or signature verification to fail; tampered frames are discarded immediately.
-* **Blind Addressing:** The `mailbox_token` is derived via HMAC so relays cannot identify real device IDs or track user social graphs. Not true yet: `sender_id` travels in clear in every envelope, and the control token (section 9.6) is computable from a device id. Issue #154 fixes both.
+* **Sign, then encrypt:** the sender and its Ed25519 signature travel inside the ciphertext. The signature covers the entry, the sender, the `mailbox_token` and the epoch, so a member that opens an envelope can't seal it again for another member as the sender's.
+* **Blind Addressing:** The `mailbox_token` is derived via HMAC, and no envelope carries a device id in clear, so relays and anyone on the LAN cannot identify devices or see who talks to whom. Control tokens are pairwise (section 9.6), and a pair response on the relay is sealed under a secret from the request (section 7).
 
 $$\text{mailbox\_token} = \text{HMAC-SHA256}(\text{GroupKey}, \text{"mailbox:"} \mathbin{\Vert} \text{DeviceID} \mathbin{\Vert} \text{Epoch})$$
 
@@ -169,7 +169,7 @@ Stash minimizes connection latency by checking local interfaces before falling b
 ```
 
 1. **Local Sync (Zero Internet / Ultra-low Latency):** Devices advertise `_stash._tcp` over mDNS and sync over plain TCP connections (`core/engine/src/direct.rs`).
-2. **Mailbox Queue (Asynchronous Remote Sync):** If devices are separated by NAT or offline at different times, messages and small encrypted blobs drop into the ephemeral mailbox, which each device polls every 15 seconds while background sync is on. The mailbox keeps a message for the relay's retention (7 days by default) and at most 256 per device, and a pull empties it.
+2. **Mailbox Queue (Asynchronous Remote Sync):** If devices are separated by NAT or offline at different times, messages and small encrypted blobs drop into the ephemeral mailbox, which each device polls every 15 seconds while background sync is on. The mailbox keeps a message for the relay's retention (7 days by default) and at most 256 per device, and a pull empties it. A pull needs only the token, so knowing a token is what lets a device read or empty its mailbox. A device pulls its control tokens, one per other member, in one `POST /pull`.
 
 Routing is per recipient: each envelope goes to a member over the LAN when it's nearby and signs for it, through the relay if the member polls it, and is held for the member otherwise (`Session::deliver`). With no relay, a stash syncs whenever its devices share a network.
 
@@ -200,7 +200,7 @@ Routing is per recipient: each envelope goes to a member over the LAN when it's 
 
 | Classification | Opcode | Description |
 | --- | --- | --- |
-| **Membership** | `PAIR_REQUEST` / `_RESPONSE` | Out-of-band QR/code handshake establishing shared group secrets, or the same over a direct connection with a compared 6-digit code (nearby pairing, section 6). |
+| **Membership** | `PAIR_REQUEST` / `_RESPONSE` | Out-of-band QR/code handshake establishing shared group secrets, or the same over a direct connection with a compared 6-digit code (nearby pairing, section 6). The request carries the joiner's self-signed join and a random secret; the response also goes to the relay, under a token from that secret and sealed under a key from it, so only who saw the request can find or read it. |
 |  | `EPOCH_ROTATE` | Broadcasts a fresh epoch secret after a membership change, individually wrapped (X25519 ECDH) per remaining device. Double-delivered — regular channel *and* every recipient's stable control token. The regular copy is sealed under the new epoch, so only the control copy brings a member there. See sections 9 and 9.6. |
 |  | `EPOCH_CATCHUP_RESPONSE` | A fresh per-device wrap of the *current* epoch secret, sent unasked to a member that missed a rotation: over the LAN in a catch-up, or over the relay when its `DIGEST` shows an older epoch. Travels over the control channel, see section 9.6. |
 | **Sync Log** | `LOG_PUSH` | Pushes one signed, encrypted envelope to a member's mailbox: an item mutation (add, edit, deletion, group name) or a membership change. |
@@ -215,7 +215,7 @@ Routing is per recipient: each envelope goes to a member over the LAN when it's 
 
 ## 8. Invariant Guarantees
 
-* **Zero Relay Plaintext:** Intermediate mailboxes hold no plaintext, file titles, URLs, or unencrypted media. They do see which device ids talk to each other, until issue #154.
+* **Zero Relay Plaintext:** Intermediate mailboxes hold no plaintext, file titles, URLs, unencrypted media or device ids.
 * **Time-Decoupled Delivery:** Device A can add a link or photo, immediately turn off, and Device B will pull and decrypt the item upon booting hours later, within the relay's retention. An attachment over the upload limit is the exception: a device that has it must be online after B asks (section 4).
 * **Bounded Infrastructure Cost:** The relay only holds recent sync queues and expiring binary blobs; persistent multi-terabyte storage servers are completely eliminated.
 
@@ -407,17 +407,20 @@ The regular copy doesn't help either: the initiator has already moved on when it
 it, so that copy is under the new epoch and addressed to the new mailboxes, which no
 other member can open or find before it has the rotation. It is redundant today.
 
-The fix is a second, deliberately *stable* address per device:
+The fix is a second, deliberately *stable* address per pair of devices and direction:
 
-$$\text{control\_token} = \text{HMAC-SHA256}(\text{DeviceID}, \text{"stash-control-channel"})$$
+$$\text{control\_token}_{S \to R} = \text{HKDF}(\text{X25519}(S, R), \text{"stash-control-token"} \mathbin{\Vert} S_{pub} \mathbin{\Vert} R_{pub})$$
 
-Computable by any member from public information alone (`DeviceID` is already visible in
-the MembershipLog) — no epoch secret required, which is exactly why it works when
-nothing else does.
+Only `S` and `R` can compute it, from their long-term X25519 keys: no epoch secret
+required, which is exactly why it works when nothing else does. A removed device can
+only compute the tokens of pairs it was part of, which nobody reads any more, and the
+relay and the LAN can compute none. A device pulls one token per other member, in one
+request. The token tells the recipient who sent the envelope, so a `ControlEnvelope`
+carries no sender id.
 
 `EPOCH_ROTATE` is now **double-delivered**: once over the regular per-epoch channel,
 and once to every member's control token,
-as a durable breadcrumb a reconnecting device finds by polling its own control token —
+as a durable breadcrumb a reconnecting device finds by polling its control tokens —
 which, unlike its regular mailbox token, it can *always* compute, however far behind it
 has fallen. If the relay dropped that breadcrumb too, the device's next `DIGEST` shows
 a member that it is behind, and `EPOCH_CATCHUP_RESPONSE` comes back the same way. There
@@ -430,7 +433,7 @@ successful decrypt is only possible for whoever holds the claimed sender's priva
 so it doubles as authentication with no separate signature field required.
 
 **Necessary trade-off, made knowingly:** a `control_token` never changes, so a relay can
-correlate a device's control-channel traffic across epochs — unlike a regular
+correlate a pair's control-channel traffic across epochs — unlike a regular
 `mailbox_token`, which is unlinkable and fresh every epoch. The relay still never learns
 a device's actual identity or any message content, only that "the same pseudonymous
 address received control messages more than once." Rotation announcements, transports,

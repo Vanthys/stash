@@ -1,5 +1,5 @@
 use stash_schema::version::{self, Received};
-use stash_schema::{DeviceId, LogEntry, MembershipOp, PairResponse};
+use stash_schema::{DeviceId, LogEntry, MembershipOp, PairRequest, PairResponse};
 
 use super::{Outbound, Sealed, Session, SessionError, SessionEvent};
 use stash_engine::{EngineError, sync};
@@ -34,14 +34,14 @@ impl Session {
     /// Admits the new device, broadcasts the join, and sends it the response
     /// over the relay.
     pub async fn accept_pairing(&self, request_bytes: &[u8]) -> Result<PairAccepted, SessionError> {
-        let request: MembershipOp = unwrap_pairing(version::decode(request_bytes))?;
-        let response = self.admit(&request).await?;
+        let request: PairRequest = unwrap_pairing(version::decode(request_bytes))?;
+        let response = self.admit(&request.join).await?;
 
         let mut device_id = None;
         let mut relay_error = None;
-        if let MembershipOp::Join { device, .. } = &request {
+        if let MembershipOp::Join { device, .. } = &request.join {
             device_id = Some(device.device_id);
-            if let Err(e) = sync::deliver_pair_response(&self.relay(), &device.device_id, &response).await {
+            if let Err(e) = sync::deliver_pair_response(&self.relay(), &request, &response).await {
                 log::warn!("failed to deliver pair response via relay (manual QR/paste still works): {e}");
                 relay_error = Some(e.to_string());
             }
@@ -81,8 +81,7 @@ impl Session {
     /// polling. The newest entry that verifies wins, since showing the code
     /// again sends a fresher one. Entries that don't verify are skipped.
     pub async fn poll_pair_response(&self) -> Result<Option<Vec<u8>>, SessionError> {
-        let own_id = self.engine.lock().await.device_id();
-        let responses = sync::poll_pair_responses(&self.relay(), &own_id).await?;
+        let responses = sync::poll_pair_responses(&self.engine, &self.relay()).await?;
         let engine = self.engine.lock().await;
         for response in responses.into_iter().rev() {
             match engine.check_pair_response(&response) {

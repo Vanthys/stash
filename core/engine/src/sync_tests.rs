@@ -118,15 +118,14 @@ async fn pair_response_delivered_via_relay_survives_an_unrelated_control_poll() 
     let mut new_device = Engine::new_genesis(DeviceIdentity::generate());
 
     let request = new_device.pair_request();
-    let response = existing.accept_pair_request(&request).unwrap();
-    deliver_pair_response(&client, &new_device.device_id(), &response)
-        .await
-        .unwrap();
+    let response = existing.accept_pair_request(&request.join).unwrap();
+    deliver_pair_response(&client, &request, &response).await.unwrap();
 
     let control_summary = pull_and_apply_control(&mut new_device, &client, now()).await.unwrap();
     assert_eq!(control_summary, SyncSummary::default());
 
-    let polled = poll_pair_responses(&client, &new_device.device_id()).await.unwrap();
+    let new_device = AsyncMutex::new(new_device);
+    let polled = poll_pair_responses(&new_device, &client).await.unwrap();
     assert_eq!(polled, vec![response]);
 }
 
@@ -201,10 +200,12 @@ async fn messages_from_another_protocol_version_are_counted_not_mistaken_for_gar
 async fn a_pair_response_from_another_protocol_version_is_reported_as_such() {
     let (client, _dir) = spawn_test_relay().await;
     let new_device = Engine::new_genesis(DeviceIdentity::generate());
-    let token = stash_crdt::pair_response_token(&new_device.device_id());
-    client.push(&token, from_another_version(b"x")).await.unwrap();
+    client
+        .push(&new_device.pair_response_token(), from_another_version(b"x"))
+        .await
+        .unwrap();
 
-    let result = poll_pair_responses(&client, &new_device.device_id()).await;
+    let result = poll_pair_responses(&AsyncMutex::new(new_device), &client).await;
     match result {
         Err(SyncError::Incompatible(VersionError::Mismatch { ours, theirs })) => {
             assert_eq!(ours, stash_schema::PROTOCOL_VERSION);

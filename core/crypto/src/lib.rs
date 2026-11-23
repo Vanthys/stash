@@ -121,6 +121,12 @@ impl DeviceIdentity {
         plaintext.try_into().map_err(|_| CryptoError::Aead)
     }
 
+    /// Where what `sender` sends `recipient` on the control channel waits.
+    /// Only the two of them can compute it, and it never changes.
+    pub fn control_token(&self, their_x25519_public: &[u8; 32], sending: bool) -> [u8; 32] {
+        self.pairwise_key(their_x25519_public, b"stash-control-token", sending)
+    }
+
     /// Like `wrap_secret` for arbitrary plaintext. Uses a distinct HKDF label
     /// so its key never matches `wrap_secret`'s for the same ECDH input.
     pub fn wrap_bytes(

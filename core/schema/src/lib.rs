@@ -445,8 +445,15 @@ pub struct EpochCatchupResponse {
     pub wrap: EpochWrap,
 }
 
+/// What a new device shows to join: its self-signed `MembershipOp::Join`,
+/// and a secret that addresses and encrypts the response on the relay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairRequest {
+    pub join: MembershipOp,
+    pub secret: [u8; 32],
+}
+
 /// Pairing reply, carried out-of-band (QR, NFC). Trust comes from that channel.
-/// The request is just the new device's self-signed `MembershipOp::Join`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairResponse {
     pub sender_join: MembershipOp,
@@ -560,17 +567,42 @@ pub enum LogEntry {
     ItemsWanted(Vec<ItemId>),
 }
 
-/// `ciphertext` is an encoded `LogEntry` sealed under the epoch's content key.
-/// `signature` is the sender's Ed25519 signature over `signing_bytes()`.
+/// `ciphertext` is an encoded `SignedEntry` sealed under the epoch's content
+/// key, so the relay and the LAN see no sender.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireEnvelope {
     pub mailbox_token: MailboxToken,
     pub epoch: u64,
-    pub sender_id: DeviceId,
     pub nonce: [u8; 12],
     pub ciphertext: Vec<u8>,
+}
+
+/// What a `WireEnvelope` decrypts to. `entry` is an encoded `LogEntry`, and
+/// `signature` the sender's over `signed_entry_signing_bytes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedEntry {
+    pub sender_id: DeviceId,
+    pub entry: Vec<u8>,
     #[serde(with = "BigArray")]
     pub signature: [u8; 64],
+}
+
+/// Binds an entry to the mailbox and epoch it was sealed for, so a member
+/// that opens it can't pass it off to another member as the sender's.
+pub fn signed_entry_signing_bytes(
+    mailbox_token: &MailboxToken,
+    epoch: u64,
+    sender_id: &DeviceId,
+    entry: &[u8],
+) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"stash-signed-entry");
+    buf.extend_from_slice(mailbox_token);
+    buf.extend_from_slice(&epoch.to_be_bytes());
+    buf.extend_from_slice(sender_id);
+    buf.extend_from_slice(&(entry.len() as u32).to_be_bytes());
+    buf.extend_from_slice(entry);
+    buf
 }
 
 /// What a `DirectFrame::Ack` signs: every frame the receiver got, length-prefixed.
@@ -580,26 +612,13 @@ pub fn direct_ack_signing_bytes(frames: &[Vec<u8>]) -> Vec<u8> {
     buf
 }
 
-impl WireEnvelope {
-    pub fn signing_bytes(&self) -> Vec<u8> {
-        let mut buf = Vec::new();
-        buf.extend_from_slice(b"stash-wire-envelope");
-        buf.extend_from_slice(&self.mailbox_token);
-        buf.extend_from_slice(&self.epoch.to_be_bytes());
-        buf.extend_from_slice(&self.sender_id);
-        buf.extend_from_slice(&self.nonce);
-        buf.extend_from_slice(&(self.ciphertext.len() as u32).to_be_bytes());
-        buf.extend_from_slice(&self.ciphertext);
-        buf
-    }
-}
-
 /// Frame sent to a `ControlToken`, for messages between devices on different epochs.
-/// Unsigned: `ciphertext` is sealed pairwise, so a successful decrypt authenticates the sender.
+/// The token is pairwise, so it tells the recipient the sender, and no one
+/// else. Unsigned: `ciphertext` is sealed pairwise, so a successful decrypt
+/// authenticates the sender.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlEnvelope {
     pub control_token: ControlToken,
-    pub sender_id: DeviceId,
     pub nonce: [u8; 12],
     pub ciphertext: Vec<u8>,
 }
@@ -709,19 +728,30 @@ mod signed_type_wire_tests {
     }
 
     #[test]
-    fn wire_envelope_roundtrips_and_signing_bytes_are_stable() {
+    fn wire_envelope_and_signed_entry_roundtrip() {
         let envelope = WireEnvelope {
             mailbox_token: [1u8; 32],
             epoch: 3,
-            sender_id: [2u8; 32],
             nonce: [3u8; 12],
             ciphertext: b"sealed log entry".to_vec(),
-            signature: [6u8; 64],
         };
         let bytes = wire::encode(&envelope).unwrap();
-        let decoded: WireEnvelope = wire::decode(&bytes).unwrap();
-        assert_eq!(decoded, envelope);
-        assert_eq!(decoded.signing_bytes(), envelope.signing_bytes());
+        assert_eq!(wire::decode::<WireEnvelope>(&bytes).unwrap(), envelope);
+
+        let signed = SignedEntry {
+            sender_id: [2u8; 32],
+            entry: b"log entry".to_vec(),
+            signature: [6u8; 64],
+        };
+        let bytes = wire::encode(&signed).unwrap();
+        assert_eq!(wire::decode::<SignedEntry>(&bytes).unwrap(), signed);
+    }
+
+    #[test]
+    fn signed_entry_signing_bytes_bind_the_mailbox_and_epoch() {
+        let base = signed_entry_signing_bytes(&[1u8; 32], 3, &[2u8; 32], b"entry");
+        assert_ne!(base, signed_entry_signing_bytes(&[9u8; 32], 3, &[2u8; 32], b"entry"));
+        assert_ne!(base, signed_entry_signing_bytes(&[1u8; 32], 4, &[2u8; 32], b"entry"));
     }
 
     #[test]
@@ -791,7 +821,6 @@ mod signed_type_wire_tests {
     fn control_envelope_roundtrips() {
         let envelope = ControlEnvelope {
             control_token: [1u8; 32],
-            sender_id: [2u8; 32],
             nonce: [3u8; 12],
             ciphertext: b"pairwise-sealed log entry".to_vec(),
         };
@@ -968,14 +997,21 @@ mod golden_tests {
         let envelope = WireEnvelope {
             mailbox_token: [1u8; 32],
             epoch: 2,
-            sender_id: [3u8; 32],
             nonce: [4u8; 12],
             ciphertext: vec![5u8],
-            signature: [6u8; 64],
         };
         golden(
             &envelope,
-            "0101010101010101010101010101010101010101010101010101010101010101020303030303030303030303030303030303030303030303030303030303030303040404040404040404040404010506060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606",
+            "0101010101010101010101010101010101010101010101010101010101010101020404040404040404040404040105",
+        );
+        let signed = SignedEntry {
+            sender_id: [3u8; 32],
+            entry: vec![5u8],
+            signature: [6u8; 64],
+        };
+        golden(
+            &signed,
+            "0303030303030303030303030303030303030303030303030303030303030303010506060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606060606",
         );
     }
 }
