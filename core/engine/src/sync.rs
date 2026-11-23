@@ -193,48 +193,6 @@ pub async fn pull_and_apply_control_shared(
     Ok(apply_control_frames(&mut *engine.lock().await, now_ms, raw.concat()))
 }
 
-/// Leaves the response where the request's secret says, sealed under it, so
-/// the relay sees no device id. See `stash_crdt::seal_pair_response`.
-pub async fn deliver_pair_response(
-    client: &MailboxClient,
-    request: &stash_schema::PairRequest,
-    response: &stash_schema::PairResponse,
-) -> Result<(), SyncError> {
-    let sealed = stash_crdt::seal_pair_response(&request.secret, response).map_err(EngineError::from)?;
-    client
-        .push(
-            &stash_crdt::pair_response_token(&request.secret),
-            version::encode(&sealed),
-        )
-        .await?;
-    Ok(())
-}
-
-/// Returns every response to this run's `pair_request` that opens, in order:
-/// the pull drains the mailbox, so the caller picks one. Unverified; see
-/// `Engine::check_pair_response`.
-pub async fn poll_pair_responses(
-    engine: &AsyncMutex<Engine>,
-    client: &MailboxClient,
-) -> Result<Vec<stash_schema::PairResponse>, SyncError> {
-    let token = engine.lock().await.pair_response_token();
-    let raw = client.pull(&token).await?;
-    let engine = engine.lock().await;
-    let mut responses = Vec::new();
-    let mut incompatible = None;
-    for bytes in &raw {
-        match version::decode::<stash_schema::SealedBytes>(bytes) {
-            Received::Message(sealed) => responses.extend(engine.open_relayed_pair_response(&sealed)),
-            Received::Incompatible(e) => incompatible = Some(e),
-            Received::Malformed => {}
-        }
-    }
-    match incompatible {
-        Some(e) if responses.is_empty() => Err(SyncError::Incompatible(e)),
-        _ => Ok(responses),
-    }
-}
-
 #[cfg(test)]
 #[path = "sync_tests.rs"]
 mod tests;

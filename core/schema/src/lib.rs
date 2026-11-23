@@ -445,12 +445,15 @@ pub struct EpochCatchupResponse {
     pub wrap: EpochWrap,
 }
 
-/// What a new device shows to join: its self-signed `MembershipOp::Join`,
-/// and a secret that addresses and encrypts the response on the relay.
+/// What a new device shows to join: its self-signed `MembershipOp::Join`, a
+/// secret that addresses and encrypts the exchange that follows, and when it
+/// was made, so an old code stops working.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairRequest {
     pub join: MembershipOp,
     pub secret: [u8; 32],
+    /// Wall-clock ms.
+    pub created_at: u64,
 }
 
 /// Pairing reply, carried out-of-band (QR, NFC). Trust comes from that channel.
@@ -686,6 +689,22 @@ pub struct SealedBytes {
 pub struct PairRelay {
     pub url: String,
     pub passphrase: Option<String>,
+}
+
+/// A `PairFrame` of a pairing by code, through the relay. `attempt` is the
+/// inviter's, so frames left from an earlier try are told apart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayPairFrame {
+    pub attempt: [u8; 16],
+    pub frame: PairFrame,
+}
+
+/// The response code an inviter shows when the two devices aren't on one
+/// relay. Sealed under the request's secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairCode {
+    pub response: PairResponse,
+    pub relay: Option<PairRelay>,
 }
 
 #[cfg(test)]
@@ -982,6 +1001,13 @@ mod golden_tests {
                 passphrase: Some("p".to_string()),
             },
             "0175010170",
+        );
+        golden(
+            &RelayPairFrame {
+                attempt: [1u8; 16],
+                frame: PairFrame::Confirm,
+            },
+            "0101010101010101010101010101010103",
         );
         golden(
             &SealedBytes {

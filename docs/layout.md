@@ -36,7 +36,10 @@ stash/
 │           ├── actions.rs           # Whole app actions that leave work running (upload, resync, join)
 │           ├── items.rs             # Add/edit/group/remove, upload then broadcast, resync
 │           ├── attachments.rs       # Staging, fetch on demand, thumbnail cache
-│           ├── pairing.rs
+│           ├── pairing.rs           # Request and response codes, admitting a device
+│           ├── nearby.rs            # Nearby pairing: discovery and the code-comparing exchange
+│           ├── code_pairing.rs      # The same exchange through the relay, for a scanned code
+│           ├── pair_link.rs         # The exchange's two transports: a connection or two relay mailboxes
 │           ├── members.rs
 │           ├── syncing.rs           # Background loop, sync now, peer changes as events
 │           └── tests.rs             # Protocol tests over a real relay

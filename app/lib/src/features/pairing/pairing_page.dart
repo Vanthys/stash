@@ -296,12 +296,17 @@ class InvitePanel extends StatefulWidget {
 class _InvitePanelState extends State<InvitePanel> {
   final _name = TextEditingController();
   String? _deviceId;
+
+  /// For a new device on another relay or none, which scans it.
   String? _responseCode;
-  PairAcceptResult? _result;
   bool _finished = false;
 
-  /// Set when the new device is on a different relay or none, so it must scan the code.
+  /// Why the new device has to scan [_responseCode].
   String? _relayMismatch;
+
+  /// The code being paired by comparing codes, for [_useResponseCode].
+  PairEnvelope? _codeRequest;
+  String? _fallbackError;
 
   String? _retryError;
 
@@ -326,7 +331,7 @@ class _InvitePanelState extends State<InvitePanel> {
       return;
     }
     try {
-      await _accept(context.read<StashService>(), request);
+      await _acceptByResponseCode(context.read<StashService>(), request);
     } catch (e) {
       if (mounted) setState(() => _retryError = describeError(e));
     }
@@ -351,19 +356,66 @@ class _InvitePanelState extends State<InvitePanel> {
     );
   }
 
+  void _admitted(String name) {
+    if (_finished) return;
+    _finished = true;
+    widget.onJoined(name);
+  }
+
+  /// On one relay, both devices show a code to compare before anything is
+  /// admitted. Otherwise the new device scans a response code.
   Future<void> _accept(StashService service, PairEnvelope request) async {
+    final ownUrl = service.relayUrl;
+    if (ownUrl != null && request.relayUrl == ownUrl) {
+      final suggested = (request.deviceName ?? '').trim();
+      setState(() {
+        _codeRequest = request;
+        _fallbackError = null;
+      });
+      await context.read<NearbyModel>().pairByCode(
+        request.bytes,
+        suggested.isEmpty ? null : suggested,
+      );
+      return;
+    }
+    await _acceptByResponseCode(service, request);
+  }
+
+  /// The same relay URL doesn't mean the new device can read it, e.g.
+  /// without the passphrase. A response code carries this device's.
+  Future<void> _useResponseCode() async {
+    final request = _codeRequest;
+    if (request == null) return;
+    final service = context.read<StashService>();
+    final nearby = context.read<NearbyModel>();
+    try {
+      if (nearby.pairing) await nearby.cancel();
+      await _acceptByResponseCode(service, request);
+    } catch (e) {
+      if (mounted) setState(() => _fallbackError = describeError(e));
+    }
+  }
+
+  Future<void> _acceptByResponseCode(
+    StashService service,
+    PairEnvelope request,
+  ) async {
     final result = await service.devices.pairingAccept(
       request.bytes,
       requestCode: request.encode(),
     );
     final ownUrl = service.relayUrl;
-    final ownPassphrase = await service.relayPassphrase();
     String? mismatch;
-    if (request.carriesRelayInfo && request.relayUrl != ownUrl) {
+    if (request.relayUrl == ownUrl) {
+      mismatch =
+          "If the new device can't reach this relay, for example without "
+          'its passphrase, it uses this code instead.';
+    } else {
       mismatch = request.relayUrl == null
           ? 'The new device has no relay configured.'
+          : ownUrl == null
+          ? "This device has no relay, so the new device can't reach it there."
           : 'The new device is using a different relay (${request.relayUrl}).';
-      mismatch += ' Scan the code below on it.';
     }
     final deviceId = result.deviceId;
     final suggested = (request.deviceName ?? '').trim();
@@ -376,13 +428,10 @@ class _InvitePanelState extends State<InvitePanel> {
     _name.text = name;
     setState(() {
       _deviceId = deviceId;
-      _result = result;
       _relayMismatch = mismatch;
       _responseCode = PairEnvelope(
         kind: PairEnvelopeKind.response,
         bytes: result.responseBytes,
-        relayUrl: ownUrl,
-        relayPassphrase: ownPassphrase,
       ).encode();
     });
     // It may have announced itself already.
@@ -392,37 +441,45 @@ class _InvitePanelState extends State<InvitePanel> {
   @override
   Widget build(BuildContext context) {
     final service = context.read<StashService>();
-    final result = _result;
-    // Asked for explicitly when showing the code again.
-    final needsCode =
-        widget.retryRequest != null ||
-        _relayMismatch != null ||
-        (result != null && !result.relayDelivered);
+    final nearby = context.watch<NearbyModel>();
+    final responseCode = _responseCode;
+    final choosing = widget.retryRequest == null && responseCode == null;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
-          if (widget.retryRequest == null && result == null) ...[
-            NearbyInviteSection(
-              onAdmitted: (name) {
-                if (_finished) return;
-                _finished = true;
-                widget.onJoined(name);
-              },
-            ),
+          if (choosing) ...[
+            NearbyInviteSection(onAdmitted: _admitted),
             const _OrUseACode(),
-          ],
-          if (widget.retryRequest == null)
-            _PasteField(
-              label: 'Code from the new device',
-              onSubmit: (envelope) => _accept(service, envelope),
-            )
-          else if (_retryError != null)
+            if (nearby.pairing && nearby.byCode) ...[
+              PairingCodeCard(
+                nearby: nearby,
+                title: nearby.peerName == null
+                    ? 'Connecting...'
+                    : 'Pairing with "${nearby.peerName}"',
+              ),
+              // Until both show a code: the new device may not reach the relay.
+              if (nearby.code == null) _ShowResponseCode(_useResponseCode),
+            ] else ...[
+              _PasteField(
+                label: 'Code from the new device',
+                onSubmit: (envelope) => _accept(service, envelope),
+              ),
+              if (nearby.failedByCode && nearby.failure != null) ...[
+                const SizedBox(height: 12),
+                _Notice(nearby.failure!, isError: true),
+                if (_codeRequest != null) _ShowResponseCode(_useResponseCode),
+              ],
+            ],
+            if (_fallbackError != null) ...[
+              const SizedBox(height: 12),
+              _Notice(_fallbackError!, isError: true),
+            ],
+          ] else if (_retryError != null)
             _Notice("Couldn't show the code again: $_retryError", isError: true)
-          else if (result == null)
-            const CircularProgressIndicator(),
-          if (result != null && _responseCode != null) ...[
-            const SizedBox(height: 24),
+          else if (responseCode == null)
+            const CircularProgressIndicator()
+          else ...[
             TextField(
               controller: _name,
               decoration: const InputDecoration(
@@ -433,27 +490,34 @@ class _InvitePanelState extends State<InvitePanel> {
                   service.devices.setNickname(_deviceId!, value),
             ),
             const SizedBox(height: 16),
-            if (_relayMismatch != null)
-              _Notice(_relayMismatch!, isError: true)
-            else if (!result.relayDelivered)
-              _Notice(
-                'Couldn\'t send automatically: ${result.relayError ?? 'unknown error'}',
-                isError: true,
-              )
-            else
-              const _Notice('Sent. The new device will finish on its own.'),
+            _Notice(
+              '${_relayMismatch ?? 'The new device has to scan this code.'} '
+              'Scan the code below on it. It works only with the code you '
+              'scanned, and moves the new device to this relay.',
+            ),
             const SizedBox(height: 8),
-            if (needsCode)
-              _PairingCode(code: _responseCode!)
-            else
-              ExpansionTile(
-                title: const Text('Show code instead'),
-                shape: const Border(),
-                collapsedShape: const Border(),
-                children: [_PairingCode(code: _responseCode!)],
-              ),
+            _PairingCode(code: responseCode),
           ],
         ],
+      ),
+    );
+  }
+}
+
+/// Falls back from comparing codes to a response code the new device scans.
+class _ShowResponseCode extends StatelessWidget {
+  final VoidCallback onPressed;
+
+  const _ShowResponseCode(this.onPressed);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: TextButton.icon(
+        onPressed: onPressed,
+        icon: const Icon(Icons.qr_code),
+        label: const Text('Show a code for the new device to scan instead'),
       ),
     );
   }
@@ -469,29 +533,19 @@ class JoinPanel extends StatefulWidget {
 }
 
 class _JoinPanelState extends State<JoinPanel> {
-  static const _firstPollDelay = Duration(seconds: 2);
-  static const _maxPollDelay = Duration(seconds: 15);
-  static const _giveUpAfter = Duration(minutes: 10);
+  /// A code is accepted for 15 minutes, so a fresh one replaces it before then.
+  static const _refreshEvery = Duration(minutes: 10);
 
   String? _requestCode;
   String? _deviceName;
   String? _loadError;
   bool _done = false;
-
-  /// One poll at a time: the next is scheduled when the last one finishes.
-  Timer? _pollTimer;
-  Duration _pollDelay = _firstPollDelay;
-  DateTime? _giveUpAt;
-  bool _timedOut = false;
-
-  String? _pollError;
-
-  String? _applyError;
-
-  bool _showManualResponse = false;
+  Timer? _refresh;
 
   /// Null while loading.
   bool? _hasRelay;
+
+  late final NearbyModel _nearby = context.read<NearbyModel>();
 
   @override
   void initState() {
@@ -501,94 +555,49 @@ class _JoinPanelState extends State<JoinPanel> {
 
   @override
   void dispose() {
-    _pollTimer?.cancel();
+    _refresh?.cancel();
+    unawaited(_nearby.stopListeningForCode());
     super.dispose();
   }
 
   Future<void> _load() async {
     final service = context.read<StashService>();
     try {
-      final bytes = await service.pairingRequestBytes();
-      final relayUrl = service.relayUrl;
       final deviceName = await suggestedDeviceName();
       if (!mounted) return;
       setState(() {
         _deviceName = deviceName;
-        _requestCode = PairEnvelope(
-          kind: PairEnvelopeKind.request,
-          bytes: bytes,
-          relayUrl: relayUrl,
-          deviceName: deviceName,
-        ).encode();
-        _hasRelay = relayUrl != null;
+        _hasRelay = service.relayUrl != null;
       });
-      if (_hasRelay!) _startPolling();
+      await _showCode();
+      // Left meanwhile: dispose() already ran and would miss these.
+      if (!mounted) return;
+      _refresh = Timer.periodic(_refreshEvery, (_) => _showCode());
+      if (_hasRelay!) await _nearby.listenForCode();
     } catch (e) {
       if (mounted) setState(() => _loadError = describeError(e));
     }
   }
 
-  void _startPolling() {
-    _pollTimer?.cancel();
-    _pollDelay = _firstPollDelay;
-    _giveUpAt = DateTime.now().add(_giveUpAfter);
-    setState(() {
-      _timedOut = false;
-      _pollError = null;
-      _applyError = null;
-    });
-    _schedulePoll();
-  }
-
-  /// Waits longer after each empty poll, up to [_maxPollDelay].
-  void _schedulePoll() {
-    if (!mounted || _done) return;
-    if (DateTime.now().isAfter(_giveUpAt!)) {
-      setState(() => _timedOut = true);
-      return;
-    }
-    _pollTimer = Timer(_pollDelay, () async {
-      await _pollOnce();
-      final next = _pollDelay * 1.5;
-      _pollDelay = next > _maxPollDelay ? _maxPollDelay : next;
-      _schedulePoll();
-    });
-  }
-
-  Future<void> _pollOnce() async {
+  Future<void> _showCode() async {
     final service = context.read<StashService>();
-    // Backing out detaches the handle before this screen is disposed.
     if (!service.hasHandle) return;
-    Uint8List? bytes;
-    try {
-      bytes = await service.pairingPollResponse();
-      if (mounted && _pollError != null) setState(() => _pollError = null);
-    } catch (e) {
-      if (mounted && service.hasHandle) {
-        setState(() => _pollError = describeError(e));
-      }
-      return;
-    }
-    if (bytes == null || !mounted || !service.hasHandle) return;
-    try {
-      await service.pairingApplyResponse(bytes);
-      if (mounted) setState(() => _done = true);
-    } catch (e) {
-      // Those bytes are gone from the relay, so keep polling: the other
-      // device can send a fresh response with "Show code again".
-      if (mounted) {
-        setState(() {
-          _applyError =
-              "Received a response but couldn't apply it: ${describeError(e)}";
-          _showManualResponse = true;
-        });
-      }
-    }
+    final bytes = await service.pairingRequestBytes();
+    if (!mounted) return;
+    setState(() {
+      _requestCode = PairEnvelope(
+        kind: PairEnvelopeKind.request,
+        bytes: bytes,
+        relayUrl: service.relayUrl,
+        deviceName: _deviceName,
+      ).encode();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final service = context.read<StashService>();
+    final nearby = context.watch<NearbyModel>();
     if (_done) {
       return const Center(
         child: Padding(
@@ -614,24 +623,19 @@ class _JoinPanelState extends State<JoinPanel> {
             NearbyJoinSection(name: _deviceName!),
             const _OrUseACode(),
           ],
-          if (_requestCode == null)
+          if (nearby.pairing && nearby.byCode)
+            PairingCodeCard(nearby: nearby, title: 'A device scanned this code')
+          else if (_requestCode == null)
             const CircularProgressIndicator()
           else
             _PairingCode(code: _requestCode!),
           const SizedBox(height: 16),
+          if (nearby.failedByCode && nearby.failure != null) ...[
+            _Notice(nearby.failure!, isError: true),
+            const SizedBox(height: 12),
+          ],
           if (_hasRelay == true) ...[
-            if (_timedOut) ...[
-              const _Notice(
-                'No device has answered yet. Scan this code on a device that '
-                'is already in the stash, then try again.',
-              ),
-              const SizedBox(height: 8),
-              FilledButton.tonalIcon(
-                onPressed: _startPolling,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Try again'),
-              ),
-            ] else
+            if (!nearby.pairing)
               const Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
@@ -646,20 +650,19 @@ class _JoinPanelState extends State<JoinPanel> {
                   ),
                 ],
               ),
-            if (_pollError != null) ...[
-              const SizedBox(height: 12),
-              _Notice("Can't reach the relay: $_pollError", isError: true),
-            ],
-            if (_applyError != null) ...[
-              const SizedBox(height: 12),
-              _Notice(_applyError!, isError: true),
-            ],
             ExpansionTile(
               title: const Text('Other ways to join'),
               shape: const Border(),
               collapsedShape: const Border(),
-              initiallyExpanded: _showManualResponse,
-              children: [_joinPasteField(service)],
+              children: [
+                const Text(
+                  'If the other device is on another relay, it shows a code '
+                  'instead. Scan that one here.',
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 12),
+                _joinPasteField(service),
+              ],
             ),
           ] else if (_hasRelay == false) ...[
             const Text(
@@ -677,12 +680,7 @@ class _JoinPanelState extends State<JoinPanel> {
   Widget _joinPasteField(StashService service) => _PasteField(
     label: 'Code from the other device',
     onSubmit: (envelope) async {
-      _pollTimer?.cancel();
-      await service.pairingApplyResponse(
-        envelope.bytes,
-        relayUrl: envelope.relayUrl,
-        relayPassphrase: envelope.relayPassphrase,
-      );
+      await service.pairingApplyResponse(envelope.bytes);
       if (mounted) setState(() => _done = true);
     },
   );

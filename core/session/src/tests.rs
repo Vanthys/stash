@@ -208,10 +208,6 @@ async fn item_add_with_no_relay_against_a_real_group_marks_the_item_unsynced_not
     let (b, _b_dir) = new_unpaired_session(&relay_url).await;
 
     let accepted = a.accept_pairing(&b.pairing_request().await).await.unwrap();
-    assert!(
-        accepted.relay_error.is_some(),
-        "A has no relay, so automatic delivery can't have happened"
-    );
     b.apply_pair_response(&accepted.response_bytes).await.unwrap();
 
     let added = add_text(&a, "no relay").await;
@@ -258,59 +254,67 @@ async fn pairing_then_sync_now_converges_two_sessions() {
 }
 
 #[tokio::test]
-async fn accept_pairing_auto_delivers_a_response_the_new_device_can_poll_for() {
-    let (relay_url, _relay_dir) = spawn_test_relay().await;
-    let (a, _a_dir) = new_session(&relay_url).await;
-    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
-
-    assert_eq!(b.poll_pair_response().await.unwrap(), None);
+async fn a_response_code_moves_the_new_device_to_the_inviters_relay() {
+    let (relay_url, _relay_dir) = spawn_test_relay_private("secret").await;
+    let (a, _a_dir) = open_session(Start::Genesis, Some(&relay_url), Some("secret")).await;
+    let (b, _b_dir) = open_session(Start::Unpaired, None, None).await;
 
     let accepted = a.accept_pairing(&b.pairing_request().await).await.unwrap();
-    assert!(
-        accepted.relay_error.is_none(),
-        "relay delivery should succeed: {:?}",
-        accepted.relay_error
-    );
     assert_eq!(accepted.device_id, Some(b.device_id().await));
+    let passphrase = b"secret";
+    assert!(
+        !accepted
+            .response_bytes
+            .windows(passphrase.len())
+            .any(|w| w == passphrase),
+        "the passphrase is sealed"
+    );
+    b.join(&accepted.response_bytes).await.unwrap();
 
-    let response = b
-        .poll_pair_response()
-        .await
-        .unwrap()
-        .expect("accept should have delivered a response");
-    b.apply_pair_response(&response).await.unwrap();
-
-    let added = add_text(&a, "via relay auto-delivery").await;
+    let added = add_text(&a, "after the join").await;
     b.sync_now().await.unwrap();
     assert_eq!(b.items().await, vec![added]);
 }
 
-/// A response for another device, ahead of the real one in the mailbox.
 #[tokio::test]
-async fn polling_skips_a_pair_response_that_does_not_verify() {
+async fn a_response_code_for_another_request_is_refused() {
+    let (a, _a_dir) = open_session(Start::Genesis, None, None).await;
+    let (b, _b_dir) = open_session(Start::Unpaired, None, None).await;
+    let (other, _other_dir) = open_session(Start::Unpaired, None, None).await;
+
+    let accepted = a.accept_pairing(&other.pairing_request().await).await.unwrap();
+    assert!(matches!(
+        b.apply_pair_response(&accepted.response_bytes).await,
+        Err(SessionError::WrongPairingCode)
+    ));
+}
+
+#[tokio::test]
+async fn an_expired_request_code_is_refused() {
     let (relay_url, _relay_dir) = spawn_test_relay().await;
     let (a, _a_dir) = new_session(&relay_url).await;
     let (b, _b_dir) = new_unpaired_session(&relay_url).await;
-
-    let mut stranger = stash_engine::Engine::new_genesis(DeviceIdentity::generate());
-    let other = stash_engine::Engine::new_genesis(DeviceIdentity::generate());
-    let not_for_b = stranger.accept_pair_request(&other.pair_request().join).unwrap();
-    let b_request: stash_schema::PairRequest = match stash_schema::version::decode(&b.pairing_request().await) {
-        stash_schema::version::Received::Message(request) => request,
-        _ => unreachable!(),
+    let current = b.pairing_request().await;
+    let old = |minutes: i64| {
+        let mut request = match stash_schema::version::decode::<stash_schema::PairRequest>(&current) {
+            stash_schema::version::Received::Message(request) => request,
+            _ => unreachable!(),
+        };
+        request.created_at = now_ms().saturating_add_signed(minutes * 60_000);
+        stash_schema::version::encode(&request)
     };
-    stash_engine::sync::deliver_pair_response(&a.relay(), &b_request, &not_for_b)
-        .await
-        .unwrap();
-    assert_eq!(b.poll_pair_response().await.unwrap(), None);
 
-    stash_engine::sync::deliver_pair_response(&a.relay(), &b_request, &not_for_b)
-        .await
-        .unwrap();
-    a.accept_pairing(&b.pairing_request().await).await.unwrap();
-    let response = b.poll_pair_response().await.unwrap().expect("the real response");
-    b.apply_pair_response(&response).await.unwrap();
-    assert_eq!(b.members().await.len(), 2);
+    for request in [old(-16), old(16)] {
+        assert!(matches!(
+            a.accept_pairing(&request).await,
+            Err(SessionError::PairingCodeExpired)
+        ));
+        assert!(matches!(
+            a.code_pair(&request, "Phone".to_string()),
+            Err(SessionError::PairingCodeExpired)
+        ));
+    }
+    assert!(a.accept_pairing(&old(-14)).await.is_ok());
 }
 
 #[tokio::test]
@@ -319,7 +323,7 @@ async fn a_join_announcement_the_relay_missed_goes_out_with_the_next_sync() {
     let (a, _a_dir) = new_session(&relay_url).await;
     let (b, _b_dir) = new_unpaired_session(&spawn_failing_relay().await).await;
     let response = a.accept_pairing(&b.pairing_request().await).await.unwrap();
-    b.join(&response.response_bytes, None).await.unwrap();
+    b.join(&response.response_bytes).await.unwrap();
 
     b.set_relay(Some(relay(&relay_url, None))).await.unwrap();
     b.sync_now().await.unwrap();
@@ -1318,9 +1322,7 @@ async fn join_moves_to_the_groups_relay_and_announces_itself() {
     let (b, _b_dir) = new_unpaired_session(&other_relay).await;
 
     let accepted = a.accept_pairing(&b.pairing_request().await).await.unwrap();
-    b.join(&accepted.response_bytes, Some(relay(&group_relay, None)))
-        .await
-        .unwrap();
+    b.join(&accepted.response_bytes).await.unwrap();
 
     a.sync_now().await.unwrap();
     assert!(
@@ -1574,3 +1576,6 @@ mod lan;
 
 #[path = "nearby_tests.rs"]
 mod nearby;
+
+#[path = "code_pairing_tests.rs"]
+mod code_pairing;

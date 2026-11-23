@@ -111,25 +111,6 @@ async fn device_offline_during_rotation_recovers_by_polling_its_control_token() 
 }
 
 #[tokio::test]
-async fn pair_response_delivered_via_relay_survives_an_unrelated_control_poll() {
-    let (client, _dir) = spawn_test_relay().await;
-
-    let mut existing = Engine::new_genesis(DeviceIdentity::generate());
-    let mut new_device = Engine::new_genesis(DeviceIdentity::generate());
-
-    let request = new_device.pair_request();
-    let response = existing.accept_pair_request(&request.join).unwrap();
-    deliver_pair_response(&client, &request, &response).await.unwrap();
-
-    let control_summary = pull_and_apply_control(&mut new_device, &client, now()).await.unwrap();
-    assert_eq!(control_summary, SyncSummary::default());
-
-    let new_device = AsyncMutex::new(new_device);
-    let polled = poll_pair_responses(&new_device, &client).await.unwrap();
-    assert_eq!(polled, vec![response]);
-}
-
-#[tokio::test]
 async fn device_offline_across_multiple_rotations_catches_up_in_one_poll() {
     let (client, _dir) = spawn_test_relay().await;
 
@@ -194,23 +175,4 @@ async fn messages_from_another_protocol_version_are_counted_not_mistaken_for_gar
             incompatible: 1
         }
     );
-}
-
-#[tokio::test]
-async fn a_pair_response_from_another_protocol_version_is_reported_as_such() {
-    let (client, _dir) = spawn_test_relay().await;
-    let new_device = Engine::new_genesis(DeviceIdentity::generate());
-    client
-        .push(&new_device.pair_response_token(), from_another_version(b"x"))
-        .await
-        .unwrap();
-
-    let result = poll_pair_responses(&AsyncMutex::new(new_device), &client).await;
-    match result {
-        Err(SyncError::Incompatible(VersionError::Mismatch { ours, theirs })) => {
-            assert_eq!(ours, stash_schema::PROTOCOL_VERSION);
-            assert_eq!(theirs, ours + 1);
-        }
-        other => panic!("expected an incompatible error, got {other:?}"),
-    }
 }

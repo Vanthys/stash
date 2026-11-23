@@ -51,8 +51,6 @@ pub struct Engine {
     transports_store: Option<TransportsStore>,
     /// Devices we've received a valid message from since process start.
     heard_from: HashSet<DeviceId>,
-    /// Addresses and seals the response to this run's `pair_request` on the relay.
-    pair_secret: [u8; 32],
     /// Items changed by remote ops since the last `take_remote_changes`.
     remote_changes: Vec<ItemId>,
     /// Since the last `take_membership_changes`.
@@ -265,7 +263,6 @@ impl Engine {
             search: SearchIndex::new(),
             clock,
             heard_from: HashSet::new(),
-            pair_secret: stash_crypto::random_secret(),
             remote_changes: Vec::new(),
             membership_changes: Vec::new(),
             rotations: Vec::new(),
@@ -391,7 +388,6 @@ impl Engine {
             search,
             clock,
             heard_from: HashSet::new(),
-            pair_secret: stash_crypto::random_secret(),
             remote_changes: Vec::new(),
             membership_changes: Vec::new(),
             rotations: Vec::new(),
@@ -505,22 +501,14 @@ impl Engine {
 
     // --- Pairing ------------------------------------------------------------
 
-    /// What this device shows to join. Its secret is new each run.
-    pub fn pair_request(&self) -> PairRequest {
+    /// What this device shows to join, with a new secret each time. The
+    /// caller keeps the secret for as long as it accepts answers to it.
+    pub fn pair_request(&self, now_ms: u64) -> PairRequest {
         PairRequest {
             join: self.own_join_op(),
-            secret: self.pair_secret,
+            secret: stash_crypto::random_secret(),
+            created_at: now_ms,
         }
-    }
-
-    /// Where the response to `pair_request` waits on the relay.
-    pub fn pair_response_token(&self) -> MailboxToken {
-        stash_crdt::pair_response_token(&self.pair_secret)
-    }
-
-    /// The relayed response to `pair_request`, if it was sealed for it.
-    pub fn open_relayed_pair_response(&self, sealed: &SealedBytes) -> Option<PairResponse> {
-        stash_crdt::open_pair_response(&self.pair_secret, sealed)
     }
 
     /// Existing device's half. The join still has to be broadcast to the

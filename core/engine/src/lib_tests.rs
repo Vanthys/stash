@@ -155,7 +155,7 @@ fn pairing_then_item_sync_converges_two_engines() {
     let mut new_device = Engine::new_unpaired(DeviceIdentity::generate());
     assert!(new_device.current_epoch().is_none());
 
-    let request = new_device.pair_request().join;
+    let request = new_device.pair_request(now()).join;
     let response = existing.accept_pair_request(&request).unwrap();
     new_device.apply_pair_response(&response).unwrap();
 
@@ -175,7 +175,9 @@ fn pairing_then_item_sync_converges_two_engines() {
 fn a_freshly_paired_device_is_heard_from_once_it_announces_itself() {
     let mut existing = Engine::new_genesis(DeviceIdentity::generate());
     let mut new_device = Engine::new_unpaired(DeviceIdentity::generate());
-    let response = existing.accept_pair_request(&new_device.pair_request().join).unwrap();
+    let response = existing
+        .accept_pair_request(&new_device.pair_request(now()).join)
+        .unwrap();
     new_device.apply_pair_response(&response).unwrap();
     assert!(!existing.heard_from(&new_device.device_id()));
 
@@ -195,7 +197,7 @@ fn accepting_a_pair_request_broadcasts_the_new_member_like_any_join() {
     third.epoch = existing.current_epoch().cloned();
 
     let new_device = Engine::new_unpaired(DeviceIdentity::generate());
-    let request = new_device.pair_request().join;
+    let request = new_device.pair_request(now()).join;
     existing.accept_pair_request(&request).unwrap();
 
     let sealed = existing.seal_for_all_members(&LogEntry::Membership(request)).unwrap();
@@ -284,7 +286,7 @@ fn membership_and_epoch_survive_a_real_restart() {
 
     {
         let mut new_device = Engine::new_unpaired_with_storage(new_identity, dir.path(), TEST_STORAGE_KEY).unwrap();
-        let request = new_device.pair_request().join;
+        let request = new_device.pair_request(now()).join;
         let response = existing.accept_pair_request(&request).unwrap();
         new_device.apply_pair_response(&response).unwrap();
         assert_eq!(new_device.current_epoch(), existing.current_epoch());
@@ -491,11 +493,11 @@ fn add_and_deliver(from: &mut Engine, others: [&mut Engine; 2], text: &str) {
 fn a_device_invited_by_a_second_member_learns_and_reaches_every_member() {
     let mut a = Engine::new_genesis(DeviceIdentity::generate());
     let mut b = Engine::new_unpaired(DeviceIdentity::generate());
-    let response = a.accept_pair_request(&b.pair_request().join).unwrap();
+    let response = a.accept_pair_request(&b.pair_request(now()).join).unwrap();
     b.apply_pair_response(&response).unwrap();
 
     let mut c = Engine::new_unpaired(DeviceIdentity::generate());
-    let response = b.accept_pair_request(&c.pair_request().join).unwrap();
+    let response = b.accept_pair_request(&c.pair_request(now()).join).unwrap();
     c.apply_pair_response(&response).unwrap();
 
     let mut everyone = vec![a.device_id(), b.device_id(), c.device_id()];
@@ -517,10 +519,10 @@ fn a_device_invited_by_a_second_member_learns_and_reaches_every_member() {
 fn a_removed_device_knows_it_and_its_replayed_join_is_refused() {
     let mut a = Engine::new_genesis(DeviceIdentity::generate());
     let mut b = Engine::new_unpaired(DeviceIdentity::generate());
-    let response = a.accept_pair_request(&b.pair_request().join).unwrap();
+    let response = a.accept_pair_request(&b.pair_request(now()).join).unwrap();
     b.apply_pair_response(&response).unwrap();
     let mut c = Engine::new_unpaired(DeviceIdentity::generate());
-    let response = a.accept_pair_request(&c.pair_request().join).unwrap();
+    let response = a.accept_pair_request(&c.pair_request(now()).join).unwrap();
     c.apply_pair_response(&response).unwrap();
     deliver(&a, &mut b, &LogEntry::Membership(c.own_join_op())).unwrap();
     assert!(!c.is_removed());
@@ -812,10 +814,10 @@ fn remote_item_ops_are_reported_once_each() {
 fn remote_membership_changes_are_reported_once_each() {
     let mut a = Engine::new_genesis(DeviceIdentity::generate());
     let mut b = Engine::new_unpaired(DeviceIdentity::generate());
-    let response = a.accept_pair_request(&b.pair_request().join).unwrap();
+    let response = a.accept_pair_request(&b.pair_request(now()).join).unwrap();
     b.apply_pair_response(&response).unwrap();
     let c = Engine::new_unpaired(DeviceIdentity::generate());
-    a.accept_pair_request(&c.pair_request().join).unwrap();
+    a.accept_pair_request(&c.pair_request(now()).join).unwrap();
     // Pairing is local, not a remote change.
     assert!(b.take_membership_changes().is_empty());
 
@@ -849,10 +851,10 @@ fn remote_membership_changes_are_reported_once_each() {
 fn a_replayed_membership_history_applies_without_changing_anything() {
     let mut a = Engine::new_genesis(DeviceIdentity::generate());
     let mut b = Engine::new_unpaired(DeviceIdentity::generate());
-    let response = a.accept_pair_request(&b.pair_request().join).unwrap();
+    let response = a.accept_pair_request(&b.pair_request(now()).join).unwrap();
     b.apply_pair_response(&response).unwrap();
     let mut c = Engine::new_unpaired(DeviceIdentity::generate());
-    let response = a.accept_pair_request(&c.pair_request().join).unwrap();
+    let response = a.accept_pair_request(&c.pair_request(now()).join).unwrap();
     c.apply_pair_response(&response).unwrap();
     deliver(&a, &mut b, &LogEntry::Membership(c.own_join_op())).unwrap();
     let (leave, rotate) = a.remove_device(c.device_id()).unwrap();
@@ -965,7 +967,7 @@ fn the_previous_epoch_and_member_transports_survive_a_restart() {
 /// A device paired into `inviter`'s group.
 fn joined(inviter: &mut Engine) -> Engine {
     let mut device = Engine::new_unpaired(DeviceIdentity::generate());
-    let response = inviter.accept_pair_request(&device.pair_request().join).unwrap();
+    let response = inviter.accept_pair_request(&device.pair_request(now()).join).unwrap();
     device.apply_pair_response(&response).unwrap();
     device
 }
@@ -1076,9 +1078,19 @@ fn a_join_cannot_take_over_a_members_id() {
 fn no_device_id_is_sent_in_clear() {
     let mut a = Engine::new_genesis(DeviceIdentity::generate());
     let mut b = Engine::new_unpaired(DeviceIdentity::generate());
-    let response = a.accept_pair_request(&b.pair_request().join).unwrap();
+    let response = a.accept_pair_request(&b.pair_request(now()).join).unwrap();
     b.apply_pair_response(&response).unwrap();
-    let relayed = stash_crdt::seal_pair_response(&b.pair_request().secret, &response).unwrap();
+    let secret = b.pair_request(now()).secret;
+    let code = stash_schema::PairCode { response, relay: None };
+    let relayed = stash_crdt::seal_pair_code(&secret, &code).unwrap();
+    let frame = stash_schema::RelayPairFrame {
+        attempt: [1u8; 16],
+        frame: stash_schema::PairFrame::Reveal {
+            join: a.own_join_op(),
+            nonce: [2u8; 32],
+        },
+    };
+    let pair_frame = stash_crdt::seal_pair_frame(&secret, true, &frame).unwrap();
 
     let entry = LogEntry::Membership(a.own_join_op());
     let (_token, mailbox) = a.seal_for(b.device_id(), &entry).unwrap();
@@ -1087,6 +1099,7 @@ fn no_device_id_is_sent_in_clear() {
         stash_schema::version::encode(&mailbox),
         stash_schema::version::encode(&control),
         stash_schema::version::encode(&relayed),
+        stash_schema::version::encode(&pair_frame),
     ];
     for id in [a.device_id(), b.device_id()] {
         for bytes in &sent {

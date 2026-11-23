@@ -8,18 +8,19 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use stash_crdt::{pair_commitment, short_code, verified_join};
-use stash_schema::version::{self, Received};
-use stash_schema::{DevicePublicIdentity, PairFrame, PairRelay, wire};
-use stash_transport::{DirectConnection, DirectListener, FrameWriter, LanPresence, Presence};
-use tokio::sync::{mpsc, oneshot};
+use stash_schema::version;
+use stash_schema::{DevicePublicIdentity, MembershipOp, PairFrame, PairRelay, wire};
+use stash_transport::{DirectListener, LanPresence, Presence};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use super::pair_link::Link;
 use super::{Relay, Session, SessionError, SessionEvent};
 
 /// How long each side waits for the other's next step.
-const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const STEP_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 10 });
 /// How long the users get to compare the codes.
-const CONFIRM_TIMEOUT: Duration = if cfg!(test) {
+pub(crate) const CONFIRM_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(2)
 } else {
     Duration::from_secs(120)
@@ -39,16 +40,19 @@ pub enum NearbyEvent {
     /// The inviter's list of devices waiting to join changed.
     PairablesChanged,
     /// Both sides show `code` and wait for their user. `peer_name` is the
-    /// name the joining device suggests, on the inviter.
+    /// name the joining device suggests, on the inviter. `by_code` for a
+    /// pairing by code, through the relay.
     Code {
         code: u32,
         peer_name: Option<String>,
+        by_code: bool,
     },
     /// This side's user confirmed; the other's hasn't yet.
     WaitingForPeer,
     /// The joining device is in the group and on `relay`, if the inviter had one.
     Joined {
         relay: Option<Relay>,
+        by_code: bool,
     },
     /// The inviter admitted the device.
     Admitted(stash_schema::DeviceId),
@@ -68,7 +72,7 @@ pub enum PairFailure {
 }
 
 /// How an exchange stopped short.
-enum Stop {
+pub(crate) enum Stop {
     /// This side's user cancelled.
     Here,
     Failed(PairFailure),
@@ -80,12 +84,12 @@ impl From<PairFailure> for Stop {
     }
 }
 
-fn error(e: impl std::fmt::Display) -> Stop {
+pub(crate) fn error(e: impl std::fmt::Display) -> Stop {
     Stop::Failed(PairFailure::Error(e.to_string()))
 }
 
 /// Background tasks that stop when dropped.
-struct Tasks(Vec<JoinHandle<()>>);
+pub(crate) struct Tasks(pub(crate) Vec<JoinHandle<()>>);
 
 impl Drop for Tasks {
     fn drop(&mut self) {
@@ -101,7 +105,7 @@ struct Found {
 }
 
 /// The one pairing in progress.
-struct Active {
+pub(crate) struct Active {
     id: u64,
     /// Takes the user's answer to the code.
     answer: Option<oneshot::Sender<bool>>,
@@ -115,17 +119,19 @@ struct Active {
 pub(crate) struct Nearby {
     /// The joining side's listener and advert.
     listening: Option<Tasks>,
+    /// The joining side's wait for an inviter that scanned its code.
+    pub(crate) code_listening: Option<Tasks>,
     /// The inviting side's browse.
     browsing: Option<Tasks>,
     found: HashMap<String, Found>,
-    active: Option<Active>,
+    pub(crate) active: Option<Active>,
     next_id: u64,
 }
 
 impl Nearby {
     /// Stops the pairing in progress, unless it's settled. The other side
     /// sees the connection close.
-    fn cancel_unsettled(&mut self) {
+    pub(crate) fn cancel_unsettled(&mut self) {
         if self.active.as_ref().is_some_and(|a| !a.settled) {
             self.active = None;
         }
@@ -216,7 +222,10 @@ impl Session {
     pub(crate) fn nearby_pair_at(self: &Arc<Self>, addrs: Vec<SocketAddr>, name: String) -> Result<(), SessionError> {
         let session = Arc::clone(self);
         self.start_active(move |id, answer| async move {
-            let result = session.invite(id, &addrs, &name, answer).await;
+            let result = match Link::connect(&addrs).await {
+                Ok(link) => session.invite(id, link, None, &name, answer).await,
+                Err(stop) => Err(stop),
+            };
             session.end_active(id, result);
         })
         .ok_or_else(|| SessionError::Nearby("already pairing with a device".to_string()))
@@ -255,7 +264,7 @@ impl Session {
     }
 
     /// Runs `exchange` as the one pairing in progress. `None` if there is one.
-    fn start_active<F, Fut>(&self, exchange: F) -> Option<()>
+    pub(crate) fn start_active<F, Fut>(&self, exchange: F) -> Option<()>
     where
         F: FnOnce(u64, oneshot::Receiver<bool>) -> Fut,
         Fut: std::future::Future<Output = ()> + Send + 'static,
@@ -277,7 +286,7 @@ impl Session {
         Some(())
     }
 
-    fn end_active(&self, id: u64, result: Result<NearbyEvent, Stop>) {
+    pub(crate) fn end_active(&self, id: u64, result: Result<NearbyEvent, Stop>) {
         {
             let mut nearby = self.nearby.lock().unwrap();
             if nearby.active.as_ref().is_some_and(|a| a.id == id) {
@@ -294,15 +303,16 @@ impl Session {
         }
     }
 
-    /// The inviting side.
-    async fn invite(
+    /// The inviting side. `expected` is the join in a scanned request code:
+    /// only that device may answer.
+    pub(crate) async fn invite(
         self: &Arc<Self>,
         id: u64,
-        addrs: &[SocketAddr],
+        mut link: Link,
+        expected: Option<MembershipOp>,
         name: &str,
         answer: oneshot::Receiver<bool>,
     ) -> Result<NearbyEvent, Stop> {
-        let mut link = Link::connect(addrs).await?;
         let own_join = self.engine.lock().await.own_join_op();
         let own = verified_join(&own_join).map_err(error)?.clone();
         let nonce = stash_crypto::random_secret();
@@ -315,11 +325,16 @@ impl Session {
         else {
             return Err(error("the other device answered out of order"));
         };
+        if expected.is_some_and(|expected| expected != joiner_join) {
+            link.cancel().await;
+            return Err(error("a different device answered"));
+        }
         let joiner = verified_join(&joiner_join).map_err(error)?.clone();
         link.send(&PairFrame::Reveal { join: own_join, nonce }).await?;
         self.emit(SessionEvent::Nearby(NearbyEvent::Code {
             code: short_code(&own, &joiner, &nonce, &joiner_nonce),
             peer_name: Some(name.to_string()),
+            by_code: link.is_relay(),
         }));
 
         link.both_confirm(answer, || self.emit(SessionEvent::Nearby(NearbyEvent::WaitingForPeer)))
@@ -356,14 +371,13 @@ impl Session {
         Ok(NearbyEvent::Admitted(joiner.device_id))
     }
 
-    /// The joining side, for a connection the listener accepted.
-    async fn join_nearby(
+    /// The joining side, for an inviter's connection or its first frame on the relay.
+    pub(crate) async fn join_exchange(
         self: &Arc<Self>,
         id: u64,
-        conn: DirectConnection,
+        mut link: Link,
         answer: oneshot::Receiver<bool>,
     ) -> Result<NearbyEvent, Stop> {
-        let mut link = Link::new(conn);
         let PairFrame::Commit(commitment) = link.next(STEP_TIMEOUT).await? else {
             return Err(error("the other device started out of order"));
         };
@@ -387,6 +401,7 @@ impl Session {
         self.emit(SessionEvent::Nearby(NearbyEvent::Code {
             code: short_code(&inviter, &own, &inviter_nonce, &nonce),
             peer_name: None,
+            by_code: link.is_relay(),
         }));
 
         link.confirm(answer).await?;
@@ -413,7 +428,10 @@ impl Session {
         }
         self.finish_join(relay.clone()).await.map_err(error)?;
         let _ = link.send(&PairFrame::Done).await;
-        Ok(NearbyEvent::Joined { relay })
+        Ok(NearbyEvent::Joined {
+            relay,
+            by_code: link.is_relay(),
+        })
     }
 
     async fn open_pair_relay(
@@ -446,7 +464,7 @@ async fn listen_loop(session: Weak<Session>, listener: DirectListener) {
         let started = strong.start_active(|id, answer| {
             let conn = conn.take().expect("started once");
             async move {
-                let result = joining.join_nearby(id, conn, answer).await;
+                let result = joining.join_exchange(id, Link::new(conn), answer).await;
                 joining.end_active(id, result);
             }
         });
@@ -489,134 +507,5 @@ async fn browse_loop(session: Weak<Session>, presence: LanPresence) {
             }
         }
         session.emit(SessionEvent::Nearby(NearbyEvent::PairablesChanged));
-    }
-}
-
-/// One side of the exchange. A task reads the other side's frames, so waiting
-/// on the user can watch for the other side giving up at the same time.
-struct Link {
-    incoming: mpsc::UnboundedReceiver<Result<PairFrame, PairFailure>>,
-    writer: FrameWriter,
-    _reader: Tasks,
-}
-
-impl Link {
-    async fn connect(addrs: &[SocketAddr]) -> Result<Self, Stop> {
-        for addr in addrs {
-            match tokio::time::timeout(STEP_TIMEOUT, DirectConnection::connect(addr)).await {
-                Ok(Ok(conn)) => return Ok(Self::new(conn)),
-                Ok(Err(e)) => log::info!("can't reach a nearby device at {addr}: {e}"),
-                Err(_) => log::info!("can't reach a nearby device at {addr}: timed out"),
-            }
-        }
-        Err(error("can't reach that device"))
-    }
-
-    fn new(conn: DirectConnection) -> Self {
-        let (mut reader, writer) = conn.split();
-        let (sender, incoming) = mpsc::unbounded_channel();
-        let task = tokio::spawn(async move {
-            loop {
-                let frame = match reader.recv_frame().await {
-                    Ok(Some(bytes)) => match version::decode::<PairFrame>(&bytes) {
-                        Received::Message(PairFrame::Cancel) => Err(PairFailure::Cancelled),
-                        Received::Message(PairFrame::Busy) => Err(PairFailure::Busy),
-                        Received::Message(frame) => Ok(frame),
-                        Received::Incompatible(e) => Err(PairFailure::Error(e.to_string())),
-                        Received::Malformed => Err(PairFailure::Error("not a pairing message".to_string())),
-                    },
-                    Ok(None) | Err(_) => Err(PairFailure::Cancelled),
-                };
-                let last = frame.is_err();
-                if sender.send(frame).is_err() || last {
-                    return;
-                }
-            }
-        });
-        Self {
-            incoming,
-            writer,
-            _reader: Tasks(vec![task]),
-        }
-    }
-
-    async fn send(&mut self, frame: &PairFrame) -> Result<(), Stop> {
-        self.writer
-            .send_frame(&version::encode(frame))
-            .await
-            .map_err(|_| Stop::Failed(PairFailure::Cancelled))
-    }
-
-    async fn cancel(&mut self) {
-        let _ = self.send(&PairFrame::Cancel).await;
-    }
-
-    async fn next(&mut self, timeout: Duration) -> Result<PairFrame, Stop> {
-        match tokio::time::timeout(timeout, self.incoming.recv()).await {
-            Ok(Some(frame)) => Ok(frame?),
-            Ok(None) => Err(Stop::Failed(PairFailure::Cancelled)),
-            Err(_) => {
-                self.cancel().await;
-                Err(Stop::Failed(PairFailure::TimedOut))
-            }
-        }
-    }
-
-    /// The joining side: waits for its user, then says so. The inviter sends
-    /// nothing meanwhile but a cancel.
-    async fn confirm(&mut self, answer: oneshot::Receiver<bool>) -> Result<(), Stop> {
-        tokio::select! {
-            answered = tokio::time::timeout(CONFIRM_TIMEOUT, answer) => match answered {
-                Ok(Ok(true)) => self.send(&PairFrame::Confirm).await,
-                Ok(_) => {
-                    self.cancel().await;
-                    Err(Stop::Here)
-                }
-                Err(_) => {
-                    self.cancel().await;
-                    Err(Stop::Failed(PairFailure::TimedOut))
-                }
-            },
-            frame = self.incoming.recv() => Err(match frame {
-                Some(Err(failure)) => failure.into(),
-                _ => error("the other device answered out of order"),
-            }),
-        }
-    }
-
-    /// The inviting side: waits for its own user and the joining side's
-    /// `Confirm`, in either order. `waiting` runs when its user confirmed first.
-    /// Waits a step longer than the joining side, whose clock starts later:
-    /// its own timeout should end a pairing its user never confirmed.
-    async fn both_confirm(&mut self, answer: oneshot::Receiver<bool>, waiting: impl Fn()) -> Result<(), Stop> {
-        let deadline = tokio::time::Instant::now() + CONFIRM_TIMEOUT + STEP_TIMEOUT;
-        let mut answer = Some(answer);
-        let mut here = false;
-        let mut there = false;
-        while !(here && there) {
-            tokio::select! {
-                answered = async { answer.as_mut().expect("guarded").await }, if answer.is_some() => {
-                    answer = None;
-                    if answered != Ok(true) {
-                        self.cancel().await;
-                        return Err(Stop::Here);
-                    }
-                    here = true;
-                    if !there {
-                        waiting();
-                    }
-                }
-                frame = self.incoming.recv(), if !there => match frame {
-                    Some(Ok(PairFrame::Confirm)) => there = true,
-                    Some(Err(failure)) => return Err(failure.into()),
-                    _ => return Err(error("the other device answered out of order")),
-                },
-                _ = tokio::time::sleep_until(deadline) => {
-                    self.cancel().await;
-                    return Err(Stop::Failed(PairFailure::TimedOut));
-                }
-            }
-        }
-        Ok(())
     }
 }
