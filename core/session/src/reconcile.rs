@@ -91,7 +91,7 @@ impl Session {
             if engine.is_removed() {
                 return;
             }
-            engine.seal_for_control_all_members(&LogEntry::Digest(engine.digest(now_ms())))
+            engine.seal_for_control_all_members(now_ms(), &LogEntry::Digest(engine.digest(now_ms())))
         };
         self.reconciling.lock().unwrap().last_digest = Some(Instant::now());
         match sealed {
@@ -241,7 +241,7 @@ impl Session {
             let engine = self.engine.lock().await;
             entries
                 .iter()
-                .filter_map(|entry| Some((device_id, engine.seal_for_control(device_id, entry).ok()?)))
+                .filter_map(|entry| Some((device_id, engine.seal_for_control(now_ms(), device_id, entry).ok()?)))
                 .collect()
         };
         if let Err(e) = sync::push_control(&self.relay(), sealed).await {

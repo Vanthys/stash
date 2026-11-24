@@ -123,9 +123,9 @@ impl DeviceIdentity {
         plaintext.try_into().map_err(|_| CryptoError::Aead)
     }
 
-    /// Where what `sender` sends `recipient` on the control channel waits.
-    /// Only the two of them can compute it, and it never changes.
-    pub fn control_token(&self, their_x25519_public: &[u8; 32], sending: bool) -> [u8; 32] {
+    /// What the control tokens from `sender` to `recipient` are derived
+    /// from, one per period. Only the two of them can compute it.
+    pub fn control_key(&self, their_x25519_public: &[u8; 32], sending: bool) -> [u8; 32] {
         self.pairwise_key(their_x25519_public, b"stash-control-token", sending)
     }
 

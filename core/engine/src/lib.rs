@@ -1367,15 +1367,16 @@ impl Engine {
         Ok((sender_id, self.dispatch_log_entry(now_ms, sender_id, entry)?))
     }
 
-    /// One per other member, see `stash_crdt::control`. Stable across epochs;
-    /// works without one.
-    pub fn own_control_tokens(&self) -> Vec<stash_schema::ControlToken> {
-        stash_crdt::control_tokens_to_pull(&self.identity, &self.membership)
+    /// Two per other member, this period's and the last, see
+    /// `stash_crdt::control`. Independent of epochs; works without one.
+    pub fn own_control_tokens(&self, now_ms: u64) -> Vec<stash_schema::ControlToken> {
+        stash_crdt::control_tokens_to_pull(&self.identity, &self.membership, now_ms)
     }
 
     /// Doesn't depend on any epoch secret, so works when ours is missing or stale.
     pub fn seal_for_control(
         &self,
+        now_ms: u64,
         recipient: DeviceId,
         entry: &LogEntry,
     ) -> Result<stash_schema::ControlEnvelope, EngineError> {
@@ -1384,16 +1385,22 @@ impl Engine {
             &self.membership,
             recipient,
             entry,
+            now_ms,
         )?)
     }
 
     /// Used to double-deliver `EpochRotate` as a durable breadcrumb.
-    pub fn seal_for_control_all_members(&self, entry: &LogEntry) -> Result<Vec<ControlFor>, EngineError> {
+    pub fn seal_for_control_all_members(&self, now_ms: u64, entry: &LogEntry) -> Result<Vec<ControlFor>, EngineError> {
         let me = self.identity.device_id();
         self.membership
             .active_members()
             .filter(|member| member.device_id != me)
-            .map(|member| Ok((member.device_id, self.seal_for_control(member.device_id, entry)?)))
+            .map(|member| {
+                Ok((
+                    member.device_id,
+                    self.seal_for_control(now_ms, member.device_id, entry)?,
+                ))
+            })
             .collect()
     }
 
@@ -1403,7 +1410,7 @@ impl Engine {
         now_ms: u64,
         envelope: &stash_schema::ControlEnvelope,
     ) -> Result<(DeviceId, InboundEvent), EngineError> {
-        let (sender_id, entry) = stash_crdt::open_control_entry(&self.identity, &self.membership, envelope)?;
+        let (sender_id, entry) = stash_crdt::open_control_entry(&self.identity, &self.membership, envelope, now_ms)?;
         self.heard_from.insert(sender_id);
         Ok((sender_id, self.dispatch_log_entry(now_ms, sender_id, entry)?))
     }

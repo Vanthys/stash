@@ -152,9 +152,9 @@ impl Session {
         let engine = self.engine.lock().await;
         let sealed = match only {
             Some(device_id) => engine
-                .seal_for_control(device_id, &entry)
+                .seal_for_control(now_ms(), device_id, &entry)
                 .map(|envelope| vec![(device_id, envelope)]),
-            None => engine.seal_for_control_all_members(&entry),
+            None => engine.seal_for_control_all_members(now_ms(), &entry),
         };
         drop(engine);
         self.send_membership(sealed.map(Outbound::Control), "transports").await;

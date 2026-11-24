@@ -371,13 +371,32 @@ impl MailboxClient {
     }
 }
 
+/// The most tokens the relay takes in one `POST /pull`.
+pub const MAX_PULL_TOKENS: usize = 1024;
+
 impl MailboxClient {
-    /// `pull` for several mailboxes in one request, answered in the same order.
+    /// `pull` for several mailboxes, answered in the same order. One request
+    /// per `MAX_PULL_TOKENS`. A pull drains what it gets, so once one request
+    /// went through, a later one that fails only leaves its tokens empty:
+    /// their messages stay on the relay for the next pull.
     pub async fn pull_many(&self, tokens: &[MailboxToken]) -> Result<Vec<Vec<Vec<u8>>>, TransportError> {
-        let url = format!("{}/pull", self.base_url_or_disabled()?);
-        if tokens.is_empty() {
-            return Ok(Vec::new());
+        self.base_url_or_disabled()?;
+        let mut pulled = Vec::with_capacity(tokens.len());
+        for batch in tokens.chunks(MAX_PULL_TOKENS) {
+            match self.pull_batch(batch).await {
+                Ok(answers) => pulled.extend(answers),
+                Err(e) if pulled.is_empty() => return Err(e),
+                Err(e) => {
+                    log::warn!("pulling {} mailboxes failed, left for the next pull: {e}", batch.len());
+                    pulled.resize(pulled.len() + batch.len(), Vec::new());
+                }
+            }
         }
+        Ok(pulled)
+    }
+
+    async fn pull_batch(&self, tokens: &[MailboxToken]) -> Result<Vec<Vec<Vec<u8>>>, TransportError> {
+        let url = format!("{}/pull", self.base_url_or_disabled()?);
         let resp = self.authorize(self.http.post(url)).body(tokens.concat()).send().await?;
         if !resp.status().is_success() {
             return Err(TransportError::Server(resp.status().as_u16()));
@@ -487,6 +506,62 @@ mod tests {
             RelayLimits::parse(r#"{"status":"ok","version":"0.1.1","protocol":3}"#),
             None
         );
+    }
+
+    /// More tokens than the relay takes at once go out in several requests,
+    /// answered in order.
+    #[tokio::test]
+    async fn a_pull_past_the_relays_limit_is_split() {
+        let (base_url, _dir) = spawn_test_relay().await;
+        let client = MailboxClient::new(base_url);
+        let tokens: Vec<MailboxToken> = (0..MAX_PULL_TOKENS as u32 + 2)
+            .map(|i| {
+                let mut token = [0u8; 32];
+                token[..4].copy_from_slice(&i.to_be_bytes());
+                token
+            })
+            .collect();
+        let (first, last) = (tokens[0], tokens[tokens.len() - 1]);
+        client.push(&first, b"first".to_vec()).await.unwrap();
+        client.push(&last, b"last".to_vec()).await.unwrap();
+
+        let pulled = client.pull_many(&tokens).await.unwrap();
+        assert_eq!(pulled.len(), tokens.len());
+        assert_eq!(pulled[0], vec![b"first".to_vec()]);
+        assert_eq!(pulled[tokens.len() - 1], vec![b"last".to_vec()]);
+        assert!(pulled[1..tokens.len() - 1].iter().all(Vec::is_empty));
+    }
+
+    /// What the first request drained isn't lost when a later one fails.
+    #[tokio::test]
+    async fn a_failed_later_batch_keeps_what_earlier_ones_drained() {
+        let requests = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&requests);
+        let router = axum::Router::new().route(
+            "/pull",
+            axum::routing::post(move |body: Bytes| {
+                let counter = Arc::clone(&counter);
+                async move {
+                    if counter.fetch_add(1, Ordering::SeqCst) > 0 {
+                        return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                    }
+                    let mut answers = vec![framing::encode_frames(&[]); body.len() / 32];
+                    answers[0] = framing::encode_frames(&[b"drained".to_vec()]);
+                    Ok(framing::encode_frames(&answers))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = MailboxClient::new(format!("http://{addr}"));
+
+        let tokens = vec![[0u8; 32]; MAX_PULL_TOKENS + 2];
+        let pulled = client.pull_many(&tokens).await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        assert_eq!(pulled.len(), tokens.len());
+        assert_eq!(pulled[0], vec![b"drained".to_vec()]);
+        assert!(pulled[MAX_PULL_TOKENS..].iter().all(Vec::is_empty));
     }
 
     #[tokio::test]

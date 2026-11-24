@@ -9,6 +9,7 @@ publish.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream"] }
 bytes = "1"
 futures-util = { version = "0.3", default-features = false }
+log = "0.4.34"
 stash-crypto = { path = "../crypto" }
 stash-schema = { path = "../schema" }
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "net", "io-util", "fs"] }
