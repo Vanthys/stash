@@ -1,20 +1,23 @@
 # Stash
 
-End-to-end encrypted sync for notes, links and files across your own
-devices. Devices sync through a relay that only ever sees ciphertext, and a
-single device works without one.
+[![CI](https://github.com/Vanthys/stash/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/Vanthys/stash/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)
+![Flutter](https://img.shields.io/badge/Flutter-stable-02569B?logo=flutter)
 
-**Status:** early and in active use by its author. Storage and wire formats
-can still change between versions.
+End-to-end encrypted sync for notes, links and files across your own devices. Devices on the same network sync directly; apart, they sync through a relay that only ever sees ciphertext. The relay is optional. 
+
+**Status:** Work-in-Progress. Storage and wire formats can still change between versions.
 
 ## Features
 
 - Notes in Markdown (with math), links, images, videos, audio, PDFs and other files
 - Search, filters and grouping on the dashboard
 - Notes are edited in place, with a warning if another device changed them
-- Pair a device by scanning a QR code; removing one rotates the group key
-- Optional private relay, protected by a passphrase
-- Local data is encrypted at rest on desktop
+- Sync over the local network, no internet needed
+- Pair a device nearby or with a QR or text code, checked by comparing a 6-digit code when both are on the network or the same relay; removing a device rotates the group key
+- Optional relay, private behind a passphrase if you like
+- Local data is encrypted at rest
 
 ## Platforms
 
@@ -23,17 +26,13 @@ can still change between versions.
 | Linux | Supported |
 | Windows | Supported |
 | Android | Supported |
-| macOS | Planned |
+| macOS | Supported, less tested |
 | iOS | Planned |
 | Web | Not a target |
 
 ## How it works
 
-Each device keeps its own log of items (a CRDT), so edits merge without a
-server deciding. Devices exchange signed, encrypted envelopes through a
-blind relay: a mailbox and a blob store that both drop what they hold
-after 7 days. The relay can't read anything it stores. Details are in [docs/technical.md](docs/technical.md); what's missing
-or deliberately left out is in [docs/roadmap.md](docs/roadmap.md).
+Each device keeps its own log of items (a CRDT), so edits merge without a server deciding. Devices exchange signed, encrypted envelopes: directly when they find each other on the network, otherwise through a blind relay, a mailbox and a blob store that drop what they hold after a set time (7 days by default). The relay can't read anything it stores, and devices compare digests to fetch what it lost. Details are in [docs/technical.md](docs/technical.md); what's missing or deliberately left out is in [docs/roadmap.md](docs/roadmap.md).
 
 ## Run a relay
 
@@ -45,24 +44,18 @@ mkdir -p data && sudo chown 10001:10001 data
 docker compose up -d
 ```
 
-It listens on `127.0.0.1:7420`; put a reverse proxy with TLS in front of it.
-[server/DEPLOY.md](server/DEPLOY.md) covers logging in to the image
-registry, making the relay private, and troubleshooting. For local
-development, `just run-server` runs it without Docker.
+It listens on `127.0.0.1:7420`; put a reverse proxy with TLS in front of it. [server/DEPLOY.md](server/DEPLOY.md) covers logging in to the image registry, making the relay private, and troubleshooting. For local development, `just run-server` runs it without Docker.
 
 ## Development
 
 Prerequisites:
 
-- Rust (stable, edition 2024) and [`just`](https://github.com/casey/just)
+- Rust (stable) and [`just`](https://github.com/casey/just)
 - Flutter (stable) with `flutter` and `dart` on your `PATH`
-- `flutter_rust_bridge_codegen` **2.13.0**, matching the pinned runtime:
-  `cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked`
-  (codegen also installs `cargo-expand` on first run)
-- Linux only: libmpv for video and audio playback (`sudo apt install libmpv-dev`), also
-  needed at runtime
-- Android only: an Android NDK, `cargo install cargo-ndk`, and
-  `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android`
+- A C compiler: thumbnails use libwebp, built from source
+- `flutter_rust_bridge_codegen` **2.13.0**, matching the pinned runtime: `cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked` (codegen also installs `cargo-expand` on first run)
+- Linux only: libmpv for video and audio playback (`sudo apt install libmpv-dev`), also needed at runtime
+- Android only: an Android NDK, `cargo install cargo-ndk`, and `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android`
 
 Then:
 
@@ -72,18 +65,11 @@ just run     # build and launch the app
 just test    # Rust tests (just test-app for Flutter tests, just lint for both linters)
 ```
 
-The FFI bindings (`bridge/src/frb_generated.rs`, `app/lib/src/rust/`) are
-generated and gitignored; `build`/`test`/`run` regenerate them automatically
-when missing or when anything in `bridge/src/api/` changed. App code imports
-them through `app/lib/src/rust_api.dart`.
+The FFI bindings (`bridge/src/frb_generated.rs`, `app/lib/src/rust/`) are generated and gitignored; `build`/`test`/`run` regenerate them automatically when missing or when anything in `bridge/src/api/` changed. App code imports them through `app/lib/src/rust_api.dart`.
 
-Releases: release-please keeps a release PR open on `dev`. Merging it tags
-the release and opens the `dev` $->$ `main` PR; see
-[docs/technical.md](docs/technical.md) on versioning.
+Releases: release-please keeps a release PR open on `dev`. Merging it tags the release and opens the `dev` → `main` PR; see [docs/technical.md](docs/technical.md) on versioning.
 
-The Rust workspace (`core/*`, `bridge/`, `server/`) backs the Flutter app in
-`app/`. See [docs/layout.md](docs/layout.md) for what lives where, and the
-`justfile` for all tasks.
+The Rust workspace (`core/*`, `bridge/`, `server/`) backs the Flutter app in `app/`. See [docs/layout.md](docs/layout.md) for what lives where, and the `justfile` for all tasks.
 
 ## License
 
