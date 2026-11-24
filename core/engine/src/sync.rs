@@ -20,7 +20,7 @@ pub enum SyncError {
     Direct(DirectError),
     /// The other device speaks another protocol version.
     Incompatible(VersionError),
-    /// A LAN peer didn't sign for what it was sent, so it may not have it.
+    /// A LAN peer didn't ack what it was sent, so it may not have it.
     NoAck,
     /// A LAN peer sent more than one connection may carry.
     OverLimit,

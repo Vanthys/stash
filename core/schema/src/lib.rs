@@ -9,7 +9,7 @@ use serde_big_array::BigArray;
 /// only sync with equal versions. The relay carries these messages as opaque
 /// bytes, so its own API is versioned separately. `golden_tests` fails when
 /// an encoding changes, as a reminder.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 pub type DeviceId = [u8; 32];
 
@@ -608,8 +608,8 @@ pub fn signed_entry_signing_bytes(
     buf
 }
 
-/// What a `DirectFrame::Ack` signs: every frame the receiver got, length-prefixed.
-pub fn direct_ack_signing_bytes(frames: &[Vec<u8>]) -> Vec<u8> {
+/// What a `DirectFrame::Ack` MACs: every frame the receiver got, length-prefixed.
+pub fn direct_ack_bytes(frames: &[Vec<u8>]) -> Vec<u8> {
     let mut buf = b"stash-direct-ack".to_vec();
     buf.extend_from_slice(&framing::encode_frames(frames));
     buf
@@ -639,10 +639,11 @@ pub enum DirectFrame {
     BlobEnd {
         found: bool,
     },
-    /// The receiver's signature over `direct_ack_signing_bytes` of the frames
-    /// it got, so the sender knows they reached that device and not whoever
-    /// answered at its address.
-    Ack(#[serde(with = "BigArray")] [u8; 64]),
+    /// The receiver's HMAC over `direct_ack_bytes` of the frames it got,
+    /// under a key only it and the sender share, so the sender knows they
+    /// reached that device and not whoever answered at its address, and no
+    /// one else learns which device answered.
+    Ack([u8; 32]),
 }
 
 /// One frame of a nearby pairing (technical.md section 6), in this order over
@@ -866,7 +867,7 @@ mod golden_tests {
     #[test]
     fn protocol_version() {
         assert_eq!(
-            PROTOCOL_VERSION, 5,
+            PROTOCOL_VERSION, 6,
             "update the golden bytes below together with the version"
         );
     }
@@ -980,8 +981,8 @@ mod golden_tests {
         );
         golden(&DirectFrame::BlobEnd { found: true }, "0401");
         golden(
-            &DirectFrame::Ack([2u8; 64]),
-            "0502020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202",
+            &DirectFrame::Ack([2u8; 32]),
+            "050202020202020202020202020202020202020202020202020202020202020202",
         );
     }
 

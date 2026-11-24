@@ -552,9 +552,12 @@ impl Engine {
             .map_err(PairingError::Crypto)?)
     }
 
-    /// Signs for the frames of a LAN connection, see `direct::serve`.
-    pub fn sign_direct_ack(&self, frames: &[Vec<u8>]) -> [u8; 64] {
-        self.identity.sign(&stash_schema::direct_ack_signing_bytes(frames))
+    /// The key that MACs LAN acks between this device and `member`, see
+    /// `direct::serve` and `direct::deliver`; `acking` on the receiver's side.
+    /// `None` if it isn't a member.
+    pub fn direct_ack_key(&self, member: &DeviceId, acking: bool) -> Option<[u8; 32]> {
+        let member = self.membership.get(member)?;
+        Some(self.identity.direct_ack_key(&member.x25519_public, acking))
     }
 
     /// An active member's signing key, to check what it signs.

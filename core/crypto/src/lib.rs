@@ -129,6 +129,13 @@ impl DeviceIdentity {
         self.pairwise_key(their_x25519_public, b"stash-control-token", sending)
     }
 
+    /// What a LAN receiver MACs its ack with: only it and the member that
+    /// delivered can compute it, so an onlooker can't tell who acked.
+    /// `acking` is true on the receiver's side.
+    pub fn direct_ack_key(&self, their_x25519_public: &[u8; 32], acking: bool) -> [u8; 32] {
+        self.pairwise_key(their_x25519_public, b"stash-direct-ack", acking)
+    }
+
     /// Like `wrap_secret` for arbitrary plaintext. Uses a distinct HKDF label
     /// so its key never matches `wrap_secret`'s for the same ECDH input.
     pub fn wrap_bytes(
@@ -215,6 +222,15 @@ pub fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
         mac.update(part);
     }
     mac.finalize().into_bytes().into()
+}
+
+/// Whether `tag` is `hmac_sha256_parts(key, parts)`, compared in constant time.
+pub fn hmac_sha256_parts_matches(key: &[u8], parts: &[&[u8]], tag: &[u8; 32]) -> bool {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    for part in parts {
+        mac.update(part);
+    }
+    mac.verify_slice(tag).is_ok()
 }
 
 /// OWASP 2023 guidance for PBKDF2-HMAC-SHA256. Runs once per relay connection setup.
