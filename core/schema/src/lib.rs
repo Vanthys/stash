@@ -9,7 +9,7 @@ use serde_big_array::BigArray;
 /// only sync with equal versions. The relay carries these messages as opaque
 /// bytes, so its own API is versioned separately. `golden_tests` fails when
 /// an encoding changes, as a reminder.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 pub type DeviceId = [u8; 32];
 
@@ -866,7 +866,7 @@ mod golden_tests {
     #[test]
     fn protocol_version() {
         assert_eq!(
-            PROTOCOL_VERSION, 4,
+            PROTOCOL_VERSION, 5,
             "update the golden bytes below together with the version"
         );
     }

@@ -14,6 +14,7 @@ use stash_crypto::verify_signature;
 use stash_schema::version::{self, Received};
 use stash_schema::{BlobId, ControlEnvelope, DeviceId, DirectFrame, WireEnvelope, direct_ack_signing_bytes};
 use stash_transport::{DirectConnection, DirectError};
+use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::Engine;
@@ -57,24 +58,31 @@ pub async fn deliver(
     verify_signature(recipient_key, &direct_ack_signing_bytes(frames), &signature).map_err(|_| SyncError::NoAck)
 }
 
-/// Asks the peer at `addr` for an encrypted blob. `Ok(None)` if it doesn't
-/// have it. Unauthenticated: the blob key in the item catches a wrong blob.
-/// `idle` bounds the wait for each piece, not the whole transfer.
-pub async fn fetch_blob(addr: SocketAddr, blob_id: &BlobId, idle: Duration) -> Result<Option<Vec<u8>>, SyncError> {
+/// Asks the peer at `addr` for an encrypted blob, handing each piece to
+/// `sink` as it arrives. `Ok(false)` if it doesn't have it. Unauthenticated:
+/// the caller checks the blob's hash, and the blob key in the item catches a
+/// wrong blob. `idle` bounds the wait for each piece, not the whole transfer.
+pub async fn fetch_blob(
+    addr: SocketAddr,
+    blob_id: &BlobId,
+    idle: Duration,
+    mut sink: impl FnMut(&[u8]) -> std::io::Result<()>,
+) -> Result<bool, SyncError> {
     let mut conn = tokio::time::timeout(idle, DirectConnection::connect(addr))
         .await
         .map_err(|_| timed_out())??;
     conn.send_frame(&version::encode(&DirectFrame::BlobRequest(*blob_id)))
         .await?;
     conn.finish().await?;
-    let mut blob = Vec::new();
     loop {
         let frame = tokio::time::timeout(idle, conn.recv_frame())
             .await
             .map_err(|_| timed_out())??;
         match frame.map(|bytes| version::decode::<DirectFrame>(&bytes)) {
-            Some(Received::Message(DirectFrame::BlobChunk(chunk))) => blob.extend_from_slice(&chunk),
-            Some(Received::Message(DirectFrame::BlobEnd { found })) => return Ok(found.then_some(blob)),
+            Some(Received::Message(DirectFrame::BlobChunk(chunk))) => {
+                sink(&chunk).map_err(|e| SyncError::Direct(DirectError::Io(e)))?
+            }
+            Some(Received::Message(DirectFrame::BlobEnd { found })) => return Ok(found),
             Some(Received::Incompatible(e)) => return Err(SyncError::Incompatible(e)),
             _ => return Err(SyncError::NoAck),
         }
@@ -130,8 +138,13 @@ pub async fn serve(
                 if recv(conn).await?.is_some() {
                     return Err(SyncError::NoAck);
                 }
-                let blob = engine.lock().await.attachment_ciphertext(&blob_id).ok().flatten();
-                send_blob(conn, blob).await?;
+                let blob = engine
+                    .lock()
+                    .await
+                    .blob_store()
+                    .ok()
+                    .and_then(|store| store.reader(&blob_id).ok().flatten());
+                send_blob(conn, blob.map(|(file, _)| file)).await?;
                 return Ok(Served::default());
             }
             Received::Message(DirectFrame::Mailbox(envelope)) => {
@@ -168,16 +181,39 @@ pub async fn serve(
     Ok(served)
 }
 
-async fn send_blob(conn: &mut DirectConnection, blob: Option<Vec<u8>>) -> Result<(), SyncError> {
+/// Sends the blob a piece at a time from disk, so it isn't held in memory.
+async fn send_blob(conn: &mut DirectConnection, blob: Option<std::fs::File>) -> Result<(), SyncError> {
     let found = blob.is_some();
-    for chunk in blob.as_deref().unwrap_or_default().chunks(BLOB_CHUNK) {
-        conn.send_frame(&version::encode(&DirectFrame::BlobChunk(chunk.to_vec())))
-            .await?;
+    if let Some(file) = blob {
+        let mut file = tokio::fs::File::from_std(file);
+        let mut buf = vec![0u8; BLOB_CHUNK];
+        loop {
+            let n = read_full(&mut file, &mut buf)
+                .await
+                .map_err(|e| SyncError::Direct(DirectError::Io(e)))?;
+            if n == 0 {
+                break;
+            }
+            conn.send_frame(&version::encode(&DirectFrame::BlobChunk(buf[..n].to_vec())))
+                .await?;
+        }
     }
     conn.send_frame(&version::encode(&DirectFrame::BlobEnd { found }))
         .await?;
     conn.finish().await?;
     Ok(())
+}
+
+/// Reads until `buf` is full or the file ends.
+async fn read_full(file: &mut tokio::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]).await? {
+            0 => break,
+            n => filled += n,
+        }
+    }
+    Ok(filled)
 }
 
 fn timed_out() -> SyncError {

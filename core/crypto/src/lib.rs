@@ -1,6 +1,8 @@
 //! Device identity and crypto primitives: ChaCha20-Poly1305, Ed25519, X25519,
 //! HKDF and HMAC-SHA256. Raw bytes only; no wire formats or protocol state.
 
+pub mod chunked;
+
 use chacha20poly1305::{
     ChaCha20Poly1305, Key, Nonce,
     aead::{Aead, KeyInit},

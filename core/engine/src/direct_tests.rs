@@ -135,12 +135,20 @@ async fn a_blob_is_fetched_in_pieces_and_a_missing_one_says_so() {
     let attachment = b
         .store_attachment("big.bin", "application/octet-stream", &plaintext, None)
         .unwrap();
-    let ciphertext = b.attachment_ciphertext(&attachment.blob_id).unwrap().unwrap();
+    let ciphertext = b.blob_store().unwrap().get(&attachment.blob_id).unwrap().unwrap();
     let addr = serving(Arc::new(AsyncMutex::new(b))).await;
 
-    let fetched = fetch_blob(addr, &attachment.blob_id, TIMEOUT).await.unwrap();
-    assert_eq!(fetched, Some(ciphertext));
-    assert_eq!(fetch_blob(addr, &[0u8; 32], TIMEOUT).await.unwrap(), None);
+    let mut fetched = Vec::new();
+    let found = fetch_blob(addr, &attachment.blob_id, TIMEOUT, |chunk| {
+        fetched.extend_from_slice(chunk);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert!(found);
+    assert_eq!(fetched, ciphertext);
+    let missing = fetch_blob(addr, &[0u8; 32], TIMEOUT, |_| Ok(())).await.unwrap();
+    assert!(!missing);
 }
 
 #[tokio::test]

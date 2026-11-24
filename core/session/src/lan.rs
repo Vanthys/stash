@@ -4,6 +4,7 @@
 //! that, and holds it for the recipient otherwise.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -616,15 +617,26 @@ impl Session {
             .filter(|peer| !peer.cooling_down())
             .flat_map(|peer| peer.addrs.iter().copied())
             .collect();
+        let Ok(store) = self.engine.lock().await.blob_store() else {
+            return false;
+        };
         for addr in peers {
-            match direct::fetch_blob(addr, blob_id, BLOB_IDLE_TIMEOUT).await {
-                Ok(Some(ciphertext)) => {
-                    let stored = self.engine.lock().await.store_attachment_ciphertext(&ciphertext);
-                    if stored.is_ok_and(|id| id == *blob_id) {
-                        return true;
-                    }
+            // Dropped unfinished, it leaves nothing behind.
+            let mut writer = match store.writer() {
+                Ok(writer) => writer,
+                Err(e) => {
+                    log::warn!("can't store a fetched blob: {e}");
+                    return false;
                 }
-                Ok(None) => {}
+            };
+            match direct::fetch_blob(addr, blob_id, BLOB_IDLE_TIMEOUT, |chunk| writer.write_all(chunk)).await {
+                // Checked before it's stored, so wrong bytes never touch the store.
+                Ok(true) => match writer.finish_as(blob_id) {
+                    Ok(true) => return true,
+                    Ok(false) => log::info!("a LAN peer sent the wrong blob"),
+                    Err(e) => log::warn!("can't store a fetched blob: {e}"),
+                },
+                Ok(false) => {}
                 Err(e) => log::info!("fetching a blob from a LAN peer failed: {e}"),
             }
         }
