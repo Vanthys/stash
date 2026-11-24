@@ -1,8 +1,9 @@
 //! Replicated item log (LWW fields, durable tombstones), device membership,
 //! and epoch key rotation. See technical.md sections 5, 7 and 9.
 //!
-//! `control` is the one channel whose address does not rotate per epoch, so it
-//! can reach devices that don't share a current epoch with the sender.
+//! `control` is the one channel whose address changes per week, not per
+//! epoch, so it can reach devices that don't share a current epoch with the
+//! sender.
 
 pub mod control;
 pub mod envelope;

@@ -258,7 +258,7 @@ impl Session {
             }
             let control = control
                 .iter()
-                .filter_map(|entry| engine.seal_for_control(device_id, entry).ok())
+                .filter_map(|entry| engine.seal_for_control(now_ms(), device_id, entry).ok())
                 .map(direct::control_frame);
             let items = engine
                 .active_items()

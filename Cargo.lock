@@ -2653,6 +2653,7 @@ dependencies = [
  "axum",
  "bytes",
  "futures-util",
+ "log",
  "mdns-sd",
  "reqwest",
  "stash-crypto",

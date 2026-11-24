@@ -170,7 +170,7 @@ Stash minimizes connection latency by checking local interfaces before falling b
 ```
 
 1. **Local Sync (Zero Internet / Ultra-low Latency):** Devices advertise `_stash._tcp` over mDNS and sync over plain TCP connections (`core/engine/src/direct.rs`).
-2. **Mailbox Queue (Asynchronous Remote Sync):** If devices are separated by NAT or offline at different times, messages and small encrypted blobs drop into the ephemeral mailbox, which each device polls every 15 seconds while background sync is on. The mailbox keeps a message for the relay's retention (7 days by default) and at most 256 per device, and a pull empties it. A pull needs only the token, so knowing a token is what lets a device read or empty its mailbox. A device pulls its control tokens, one per other member, in one `POST /pull`.
+2. **Mailbox Queue (Asynchronous Remote Sync):** If devices are separated by NAT or offline at different times, messages and small encrypted blobs drop into the ephemeral mailbox, which each device polls every 15 seconds while background sync is on. The mailbox keeps a message for the relay's retention (7 days by default) and at most 256 per device, and a pull empties it. A pull needs only the token, so knowing a token is what lets a device read or empty its mailbox. A device pulls its control tokens, this week's and last week's per other member, in one `POST /pull`.
 
 Routing is per recipient: each envelope goes to a member over the LAN when it's nearby and signs for it, through the relay if the member polls it, and is held for the member otherwise (`Session::deliver`). With no relay, a stash syncs whenever its devices share a network.
 
@@ -205,7 +205,7 @@ Routing is per recipient: each envelope goes to a member over the LAN when it's 
 | Classification | Opcode | Description |
 | --- | --- | --- |
 | **Membership** | `PAIR_REQUEST` / `_RESPONSE` | Establishes shared group secrets after both users compared a 6-digit code: over a direct connection (nearby pairing) or through the relay (pairing by code), see section 6. The request carries the joiner's self-signed join, a random secret and when it was made. Between devices on different relays the response is a code the joiner scans instead, sealed under the secret. |
-|  | `EPOCH_ROTATE` | Broadcasts a fresh epoch secret after a membership change, individually wrapped (X25519 ECDH) per remaining device. Double-delivered — regular channel *and* every recipient's stable control token. The regular copy is sealed under the new epoch, so only the control copy brings a member there. See sections 9 and 9.6. |
+|  | `EPOCH_ROTATE` | Broadcasts a fresh epoch secret after a membership change, individually wrapped (X25519 ECDH) per remaining device. Double-delivered — regular channel *and* every recipient's control token. The regular copy is sealed under the new epoch, so only the control copy brings a member there. See sections 9 and 9.6. |
 |  | `EPOCH_CATCHUP_RESPONSE` | A fresh per-device wrap of the *current* epoch secret, sent unasked to a member that missed a rotation: over the LAN in a catch-up, or over the relay when its `DIGEST` shows an older epoch. Travels over the control channel, see section 9.6. |
 | **Sync Log** | `LOG_PUSH` | Pushes one signed, encrypted envelope to a member's mailbox: an item mutation (add, edit, deletion, group name) or a membership change. |
 |  | `DIGEST` | Hashes over what the sender holds, sent to every member now and then over the control channel. See section 6. |
@@ -411,15 +411,22 @@ The regular copy doesn't help either: the initiator has already moved on when it
 it, so that copy is under the new epoch and addressed to the new mailboxes, which no
 other member can open or find before it has the rotation. It is redundant today.
 
-The fix is a second, deliberately *stable* address per pair of devices and direction:
+The fix is a second address per pair of devices and direction that doesn't depend on
+the epoch, only on the week, $p = \lfloor t / 7\,\text{days} \rfloor$:
 
-$$\text{control\_token}_{S \to R} = \text{HKDF}(\text{X25519}(S, R), \text{"stash-control-token"} \mathbin{\Vert} S_{pub} \mathbin{\Vert} R_{pub})$$
+$$\text{control\_key}_{S \to R} = \text{HKDF}(\text{X25519}(S, R), \text{"stash-control-token"} \mathbin{\Vert} S_{pub} \mathbin{\Vert} R_{pub})$$
+
+$$\text{control\_token}_{S \to R}(p) = \text{HMAC}(\text{control\_key}_{S \to R}, \text{"stash-control-period"} \mathbin{\Vert} p)$$
 
 Only `S` and `R` can compute it, from their long-term X25519 keys: no epoch secret
 required, which is exactly why it works when nothing else does. A removed device can
 only compute the tokens of pairs it was part of, which nobody reads any more, and the
-relay and the LAN can compute none. A device pulls one token per other member, in one
-request. The token tells the recipient who sent the envelope, so a `ControlEnvelope`
+relay and the LAN can compute none. A sender uses this week's token. A device pulls
+this week's and last week's per other member, in one request, so what waited on the
+relay over a week boundary still reaches it; anything older is past the relay's
+default retention, and digests repair the rest. An envelope is matched against last
+week's, this week's and next week's tokens, so a sender whose clock is a little ahead
+is still recognised. The token tells the recipient who sent the envelope, so a `ControlEnvelope`
 carries no sender id.
 
 `EPOCH_ROTATE` is now **double-delivered**: once over the regular per-epoch channel,
@@ -436,9 +443,15 @@ under the shared `content_key`. That buys back the signature `WIRE_ENVELOPE` nee
 successful decrypt is only possible for whoever holds the claimed sender's private key,
 so it doubles as authentication with no separate signature field required.
 
-**Necessary trade-off, made knowingly:** a `control_token` never changes, so a relay can
-correlate a pair's control-channel traffic across epochs — unlike a regular
-`mailbox_token`, which is unlinkable and fresh every epoch. The relay still never learns
+**Necessary trade-off, made knowingly:** a `control_token` can't follow epochs, so it
+changes every week instead. Within a week a relay can correlate a pair's
+control-channel traffic, across epochs too — unlike a regular `mailbox_token`, which is
+fresh every epoch. A relay that watches every pull can also follow a device from one
+week to the next, since a pull holds last week's and this week's tokens together; the
+tokens are sorted, so the request doesn't say which belong to one pair, but which of
+them messages arrive on can. What the weekly change limits is a relay or its logs looked
+at later, or with a gap of more than a week: tokens from before the gap don't match
+those after it. The relay still never learns
 a device's actual identity or any message content, only that "the same pseudonymous
 address received control messages more than once." Rotation announcements, transports,
 digests and the id lists and requests that follow them pay this cost; the bulk of traffic (items, membership) stays on the

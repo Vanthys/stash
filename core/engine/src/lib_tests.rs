@@ -136,9 +136,9 @@ fn a_device_offline_during_rotation_recovers_via_the_control_channel() {
     );
 
     let control_envelope = a
-        .seal_for_control(d.device_id(), &LogEntry::EpochRotate(rotate))
+        .seal_for_control(now(), d.device_id(), &LogEntry::EpochRotate(rotate))
         .unwrap();
-    assert!(d.own_control_tokens().contains(&control_envelope.control_token));
+    assert!(d.own_control_tokens(now()).contains(&control_envelope.control_token));
 
     let (sender, event) = d.open_from_control(now(), &control_envelope).unwrap();
     assert_eq!(sender, a.device_id());
@@ -832,7 +832,7 @@ fn remote_membership_changes_are_reported_once_each() {
     // The rotation reaches B on the control channel, since it's sealed for the new epoch.
     let (leave, rotate) = a.remove_device(c.device_id()).unwrap();
     let envelope = a
-        .seal_for_control(b.device_id(), &LogEntry::EpochRotate(rotate.clone()))
+        .seal_for_control(now(), b.device_id(), &LogEntry::EpochRotate(rotate.clone()))
         .unwrap();
     b.open_from_control(now(), &envelope).unwrap();
     deliver(&a, &mut b, &LogEntry::Membership(leave)).unwrap();
@@ -864,7 +864,9 @@ fn a_replayed_membership_history_applies_without_changing_anything() {
 
     // Over the control channel, as a catch-up sends it.
     for op in a.membership_history() {
-        let envelope = a.seal_for_control(b.device_id(), &LogEntry::Membership(op)).unwrap();
+        let envelope = a
+            .seal_for_control(now(), b.device_id(), &LogEntry::Membership(op))
+            .unwrap();
         b.open_from_control(now(), &envelope).unwrap();
     }
     assert_eq!(member_ids(&b), member_ids(&a));
@@ -885,7 +887,7 @@ fn a_member_that_missed_a_rotation_catches_up_unasked_and_keeps_the_old_epoch() 
 
     let response = a.catchup_response_for(b.device_id()).unwrap();
     let envelope = a
-        .seal_for_control(b.device_id(), &LogEntry::EpochCatchupResponse(response))
+        .seal_for_control(now(), b.device_id(), &LogEntry::EpochCatchupResponse(response))
         .unwrap();
     b.open_from_control(now(), &envelope).unwrap();
     assert_eq!(b.current_epoch(), a.current_epoch());
@@ -905,7 +907,7 @@ fn a_removed_devices_late_transports_are_ignored() {
         updated_ms: 1,
     };
     let envelope = c
-        .seal_for_control(a.device_id(), &LogEntry::Transports(transports))
+        .seal_for_control(now(), a.device_id(), &LogEntry::Transports(transports))
         .unwrap();
 
     a.remove_device(c.device_id()).unwrap();
@@ -932,7 +934,7 @@ fn the_previous_epoch_and_member_transports_survive_a_restart() {
         let previous = a.current_epoch().cloned();
         a.remove_device(c.device_id()).unwrap();
         let envelope = b
-            .seal_for_control(a.device_id(), &LogEntry::Transports(lan_only))
+            .seal_for_control(now(), a.device_id(), &LogEntry::Transports(lan_only))
             .unwrap();
         a.open_from_control(now(), &envelope).unwrap();
         assert_eq!(a.take_transports_changes(), [b.device_id()]);
@@ -943,7 +945,9 @@ fn the_previous_epoch_and_member_transports_survive_a_restart() {
             updated_ms: 1,
             ..lan_only
         };
-        let envelope = b.seal_for_control(a.device_id(), &LogEntry::Transports(stale)).unwrap();
+        let envelope = b
+            .seal_for_control(now(), a.device_id(), &LogEntry::Transports(stale))
+            .unwrap();
         a.open_from_control(now(), &envelope).unwrap();
         assert!(a.take_transports_changes().is_empty());
 
@@ -991,7 +995,7 @@ fn a_removed_device_cannot_move_a_member_that_missed_its_removal() {
     // B was offline for the removal and only gets the rotation's control copy.
     let (_leave, rotate) = a.remove_device(c.device_id()).unwrap();
     let copy = a
-        .seal_for_control(b.device_id(), &LogEntry::EpochRotate(rotate))
+        .seal_for_control(now(), b.device_id(), &LogEntry::EpochRotate(rotate))
         .unwrap();
     b.open_from_control(now(), &copy).unwrap();
     assert!(!b.is_active_member(&c.device_id()), "the rotation brings the removal");
@@ -1001,7 +1005,7 @@ fn a_removed_device_cannot_move_a_member_that_missed_its_removal() {
     let (_, forged) = c.remove_device([9u8; 32]).unwrap();
     let catchup = c.catchup_response_for(b.device_id()).unwrap();
     for entry in [LogEntry::EpochRotate(forged), LogEntry::EpochCatchupResponse(catchup)] {
-        let envelope = c.seal_for_control(b.device_id(), &entry).unwrap();
+        let envelope = c.seal_for_control(now(), b.device_id(), &entry).unwrap();
         assert!(b.open_from_control(now(), &envelope).is_err());
     }
     assert_eq!(b.current_epoch(), a.current_epoch());
@@ -1094,7 +1098,7 @@ fn no_device_id_is_sent_in_clear() {
 
     let entry = LogEntry::Membership(a.own_join_op());
     let (_token, mailbox) = a.seal_for(b.device_id(), &entry).unwrap();
-    let control = a.seal_for_control(b.device_id(), &entry).unwrap();
+    let control = a.seal_for_control(now(), b.device_id(), &entry).unwrap();
     let sent = [
         stash_schema::version::encode(&mailbox),
         stash_schema::version::encode(&control),

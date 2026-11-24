@@ -2,7 +2,7 @@
 //! over the LAN. Callers decide when and with whom to sync.
 //!
 //! `EpochRotate` is delivered twice: on the regular mailbox and on each
-//! member's stable control token. A device that missed a rotation can't read
+//! member's control token. A device that missed a rotation can't read
 //! the regular copy, since it's sealed under the epoch it lacks. Digests
 //! and the epoch they bring back use the control channel for the same reason.
 
@@ -147,10 +147,11 @@ pub async fn broadcast_epoch_rotate(
     engine: &Engine,
     client: &MailboxClient,
     rotate: &stash_schema::EpochRotate,
+    now_ms: u64,
 ) -> Result<(), SyncError> {
     let entry = LogEntry::EpochRotate(rotate.clone());
     broadcast(engine, client, &entry).await?;
-    push_control(client, engine.seal_for_control_all_members(&entry)?).await
+    push_control(client, engine.seal_for_control_all_members(now_ms, &entry)?).await
 }
 
 /// Tells a removed device about its removal, on its control token: the
@@ -161,13 +162,14 @@ pub fn seal_removal_notice(
     removed: DeviceId,
     leave: &stash_schema::MembershipOp,
     rotate: &stash_schema::EpochRotate,
+    now_ms: u64,
 ) -> Result<Vec<ControlFor>, EngineError> {
     [
         LogEntry::Membership(leave.clone()),
         LogEntry::EpochRotate(rotate.clone()),
     ]
     .iter()
-    .map(|entry| Ok((removed, engine.seal_for_control(removed, entry)?)))
+    .map(|entry| Ok((removed, engine.seal_for_control(now_ms, removed, entry)?)))
     .collect()
 }
 
@@ -178,7 +180,7 @@ pub async fn pull_and_apply_control(
     client: &MailboxClient,
     now_ms: u64,
 ) -> Result<SyncSummary, SyncError> {
-    let raw = client.pull_many(&engine.own_control_tokens()).await?;
+    let raw = client.pull_many(&engine.own_control_tokens(now_ms)).await?;
     Ok(apply_control_frames(engine, now_ms, raw.concat()))
 }
 
@@ -188,7 +190,7 @@ pub async fn pull_and_apply_control_shared(
     client: &MailboxClient,
     now_ms: u64,
 ) -> Result<SyncSummary, SyncError> {
-    let tokens = engine.lock().await.own_control_tokens();
+    let tokens = engine.lock().await.own_control_tokens(now_ms);
     let raw = client.pull_many(&tokens).await?;
     Ok(apply_control_frames(&mut *engine.lock().await, now_ms, raw.concat()))
 }
