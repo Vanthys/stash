@@ -426,6 +426,7 @@ impl Session {
             link.cancel().await;
             return Err(error(e));
         }
+        self.forget_pair_requests();
         self.finish_join(relay.clone()).await.map_err(error)?;
         let _ = link.send(&PairFrame::Done).await;
         Ok(NearbyEvent::Joined {

@@ -40,19 +40,42 @@ pub(crate) fn read_pair_request(bytes: &[u8]) -> Result<PairRequest, SessionErro
 impl Session {
     /// The new device's code, for the existing device's `code_pair` or
     /// `accept_pairing`. Each has its own secret, which this device stops
-    /// answering to after `PAIR_REQUEST_TTL_MS`.
+    /// answering to after `PAIR_REQUEST_TTL_MS`, also across restarts.
     pub async fn pairing_request(&self) -> Vec<u8> {
         let now = now_ms();
         let request = self.engine.lock().await.pair_request(now);
-        self.pair_requests.lock().unwrap().push((request.secret, now));
+        // Both writes under one lock, so `forget_pair_requests` can't run between them.
+        let mut issued = self.pair_requests.lock().unwrap();
+        issued.push((request.secret, now));
+        if let Err(e) = self.pair_request_store.add(&request.secret, now) {
+            log::warn!("failed to keep the pairing code for a restart: {e}");
+        }
+        drop(issued);
         version::encode(&request)
     }
 
     /// The secrets of the request codes still answered at `now`, newest first.
     pub(crate) fn live_pair_secrets(&self, now: u64) -> Vec<[u8; 32]> {
         let mut issued = self.pair_requests.lock().unwrap();
+        let before = issued.len();
         issued.retain(|(_, created_at)| now.saturating_sub(*created_at) <= PAIR_REQUEST_TTL_MS);
+        if issued.len() < before
+            && let Err(e) = self
+                .pair_request_store
+                .remove_before(now.saturating_sub(PAIR_REQUEST_TTL_MS))
+        {
+            log::warn!("failed to drop expired pairing codes: {e}");
+        }
         issued.iter().rev().map(|(secret, _)| *secret).collect()
+    }
+
+    /// Once this device joined, no code it showed is answered again.
+    pub(crate) fn forget_pair_requests(&self) {
+        let mut issued = self.pair_requests.lock().unwrap();
+        issued.clear();
+        if let Err(e) = self.pair_request_store.clear() {
+            log::warn!("failed to drop the pairing codes after joining: {e}");
+        }
     }
 
     /// For a new device on another relay, or none: admits it right away and
@@ -106,6 +129,7 @@ impl Session {
             .find_map(|secret| stash_crdt::open_pair_code(secret, &sealed))
             .ok_or(SessionError::WrongPairingCode)?;
         self.engine.lock().await.apply_pair_response(&code.response)?;
+        self.forget_pair_requests();
         Ok(code.relay.map(|relay| Relay {
             url: relay.url,
             passphrase: relay.passphrase,

@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::Instant;
 
 use stash_schema::version::VersionError;
-use stash_storage::{StorageError, ThumbnailStore};
+use stash_storage::{PairRequestStore, StorageError, ThumbnailStore};
 use stash_transport::{DirectError, MailboxClient, RelayLimits, TransportError};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 
@@ -392,8 +392,10 @@ pub struct Session {
     /// Nearby pairing, while a pairing screen is open.
     nearby: StdMutex<nearby::Nearby>,
     /// The secret and creation time of each request code shown, newest last.
-    /// Dropped after `PAIR_REQUEST_TTL_MS`, whatever a code claims.
+    /// Dropped after `PAIR_REQUEST_TTL_MS`, whatever a code claims, or once
+    /// this device joined. Kept in `pair_request_store` across restarts.
     pair_requests: StdMutex<Vec<([u8; 32], u64)>>,
+    pair_request_store: PairRequestStore,
     /// Wakes the LAN presence loop when membership or the epoch changes.
     presence_recheck: Arc<Notify>,
     thumbnails: ThumbnailStore,
@@ -413,6 +415,19 @@ impl Session {
             Start::Existing => Engine::open(identity, &data_dir, storage_key)?,
         };
         let thumbnails = ThumbnailStore::open(data_dir.join("thumbnails"), storage_key)?;
+        let pair_request_store = PairRequestStore::open(data_dir.join("pair_requests.sqlite3"), storage_key)?;
+        let pair_requests = if engine.current_epoch().is_some() {
+            pair_request_store.clear()?;
+            Vec::new()
+        } else {
+            pair_request_store.remove_before(now_ms().saturating_sub(pairing::PAIR_REQUEST_TTL_MS))?;
+            // Losing them only means showing a new code, so they never block opening.
+            pair_request_store.all().unwrap_or_else(|e| {
+                log::warn!("dropping unreadable pairing codes: {e}");
+                let _ = pair_request_store.clear();
+                Vec::new()
+            })
+        };
         let client = Relay::connect(relay.as_ref()).await;
         Ok(Self {
             engine: Arc::new(AsyncMutex::new(engine)),
@@ -439,7 +454,8 @@ impl Session {
             announcing: AsyncMutex::new(()),
             removal_reported: StdMutex::default(),
             nearby: StdMutex::default(),
-            pair_requests: StdMutex::default(),
+            pair_requests: StdMutex::new(pair_requests),
+            pair_request_store,
             presence_recheck: Arc::default(),
             thumbnails,
         })

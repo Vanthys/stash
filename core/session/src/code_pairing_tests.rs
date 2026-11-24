@@ -271,3 +271,100 @@ async fn a_send_to_a_stalled_relay_gives_up() {
         Ok(Err(crate::nearby::Stop::Failed(PairFailure::TimedOut)))
     ));
 }
+
+/// An unpaired session whose app can be restarted with `restart`.
+async fn restartable_joiner(relay_url: Option<&str>) -> (Arc<Session>, tempfile::TempDir, ([u8; 32], [u8; 32])) {
+    let dir = tempfile::tempdir().unwrap();
+    let identity = DeviceIdentity::generate();
+    let keys = identity.to_secret_bytes();
+    let config = SessionConfig {
+        identity,
+        data_dir: dir.path().to_path_buf(),
+        storage_key: TEST_STORAGE_KEY,
+        relay: relay_url.map(|url| relay(url, None)),
+    };
+    (
+        Arc::new(Session::open(config, Start::Unpaired).await.unwrap()),
+        dir,
+        keys,
+    )
+}
+
+/// Closes `session` and opens its data again, as the app does on launch.
+async fn restart(
+    session: Arc<Session>,
+    dir: &tempfile::TempDir,
+    (ed25519_seed, x25519_secret): ([u8; 32], [u8; 32]),
+) -> Arc<Session> {
+    let relay = session.connection.read().unwrap().relay.clone();
+    drop(session);
+    let config = SessionConfig {
+        identity: DeviceIdentity::from_secret_bytes(ed25519_seed, x25519_secret),
+        data_dir: dir.path().to_path_buf(),
+        storage_key: TEST_STORAGE_KEY,
+        relay,
+    };
+    Arc::new(Session::open(config, Start::Existing).await.unwrap())
+}
+
+#[tokio::test]
+async fn a_joiner_that_restarted_after_its_code_was_scanned_still_pairs() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, b_dir, b_keys) = restartable_joiner(Some(&relay_url)).await;
+    let request = b.pairing_request().await;
+    let mut a_events = a.subscribe();
+    a.code_pair(&request, "Phone".to_string()).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let b = restart(b, &b_dir, b_keys).await;
+    let mut b_events = b.subscribe();
+    b.code_listen();
+    assert_eq!(code(&mut a_events).await, code(&mut b_events).await);
+    a.nearby_confirm();
+    b.nearby_confirm();
+    assert!(matches!(outcome(&mut a_events).await, NearbyEvent::Admitted(_)));
+    assert!(matches!(outcome(&mut b_events).await, NearbyEvent::Joined { .. }));
+    assert!(b.pair_request_store.all().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_joiner_that_restarted_still_opens_a_response_code() {
+    let (a, _a_dir) = open_session(Start::Genesis, None, None).await;
+    let (b, b_dir, b_keys) = restartable_joiner(None).await;
+    let request = b.pairing_request().await;
+    let b = restart(b, &b_dir, b_keys).await;
+
+    let accepted = a.accept_pairing(&request).await.unwrap();
+    b.apply_pair_response(&accepted.response_bytes).await.unwrap();
+    assert!(has_epoch(&b).await);
+
+    let b = restart(b, &b_dir, b_keys).await;
+    assert!(b.live_pair_secrets(now_ms()).is_empty(), "dropped once joined");
+}
+
+#[tokio::test]
+async fn a_restart_doesnt_bring_back_an_expired_code() {
+    let (b, b_dir, b_keys) = restartable_joiner(None).await;
+    b.pairing_request().await;
+    let created_at = b.pair_requests.lock().unwrap()[0].1;
+
+    let b = restart(b, &b_dir, b_keys).await;
+    assert_eq!(b.live_pair_secrets(created_at).len(), 1);
+    assert!(b.live_pair_secrets(created_at + PAIR_REQUEST_TTL_MS + 1).is_empty());
+    assert!(b.pair_request_store.all().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_unreadable_code_doesnt_keep_a_joiner_from_opening() {
+    let (b, b_dir, b_keys) = restartable_joiner(None).await;
+    b.pairing_request().await;
+    stash_storage::PairRequestStore::open(b_dir.path().join("pair_requests.sqlite3"), [9u8; 32])
+        .unwrap()
+        .add(&[1u8; 32], now_ms())
+        .unwrap();
+
+    let b = restart(b, &b_dir, b_keys).await;
+    assert!(b.live_pair_secrets(now_ms()).is_empty());
+    assert!(b.pair_request_store.all().unwrap().is_empty());
+}
