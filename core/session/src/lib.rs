@@ -634,11 +634,10 @@ struct SyncClaim<'a> {
 
 impl<'a> SyncClaim<'a> {
     fn new(syncing: &'a StdMutex<HashSet<ItemId>>, item_id: ItemId) -> Option<Self> {
-        syncing
-            .lock()
-            .unwrap()
-            .insert(item_id)
-            .then_some(Self { syncing, item_id })
+        // Lazily, after the lock is released: a claim built and dropped here
+        // would lock it again, and free the other run's claim.
+        let claimed = syncing.lock().unwrap().insert(item_id);
+        claimed.then(|| Self { syncing, item_id })
     }
 }
 
