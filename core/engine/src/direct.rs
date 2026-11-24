@@ -1,6 +1,6 @@
 //! Exchanges with a LAN peer over one `DirectConnection` each (technical.md
 //! section 6). The sender writes its frames and closes its side; the receiver
-//! applies them and signs an ack if all of them applied, or answers a blob
+//! applies them and MACs an ack if all of them applied, or answers a blob
 //! request.
 //!
 //! Frames are the same sealed envelopes the relay carries, so they need no
@@ -10,9 +10,9 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use stash_crypto::verify_signature;
+use stash_crypto::{hmac_sha256, hmac_sha256_parts_matches};
 use stash_schema::version::{self, Received};
-use stash_schema::{BlobId, ControlEnvelope, DeviceId, DirectFrame, WireEnvelope, direct_ack_signing_bytes};
+use stash_schema::{BlobId, ControlEnvelope, DeviceId, DirectFrame, WireEnvelope, direct_ack_bytes};
 use stash_transport::{DirectConnection, DirectError};
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex as AsyncMutex;
@@ -31,11 +31,12 @@ pub fn control_frame(envelope: ControlEnvelope) -> Vec<u8> {
     version::encode(&DirectFrame::Control(envelope))
 }
 
-/// Sends `frames` to the device with `recipient_key` at `addr`. `Ok` only once
-/// that device signed for them; anything else means use the relay.
+/// Sends `frames` to the member at `addr` that shares `ack_key` with this
+/// device (`Engine::direct_ack_key`). `Ok` only once that member acked them;
+/// anything else means use the relay.
 pub async fn deliver(
     addr: SocketAddr,
-    recipient_key: &[u8; 32],
+    ack_key: &[u8; 32],
     frames: &[Vec<u8>],
     timeout: Duration,
 ) -> Result<(), SyncError> {
@@ -50,12 +51,16 @@ pub async fn deliver(
     let answer = tokio::time::timeout(timeout, exchange)
         .await
         .map_err(|_| timed_out())??;
-    let signature = match answer.map(|bytes| version::decode::<DirectFrame>(&bytes)) {
-        Some(Received::Message(DirectFrame::Ack(signature))) => signature,
+    let tag = match answer.map(|bytes| version::decode::<DirectFrame>(&bytes)) {
+        Some(Received::Message(DirectFrame::Ack(tag))) => tag,
         Some(Received::Incompatible(e)) => return Err(SyncError::Incompatible(e)),
         _ => return Err(SyncError::NoAck),
     };
-    verify_signature(recipient_key, &direct_ack_signing_bytes(frames), &signature).map_err(|_| SyncError::NoAck)
+    if hmac_sha256_parts_matches(ack_key, &[&direct_ack_bytes(frames)], &tag) {
+        Ok(())
+    } else {
+        Err(SyncError::NoAck)
+    }
 }
 
 /// Asks the peer at `addr` for an encrypted blob, handing each piece to
@@ -104,7 +109,7 @@ pub const MAX_SERVED_FRAME: usize = 4 * 1024 * 1024;
 pub const MAX_SERVED_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SERVED_FRAMES: usize = 4096;
 
-/// Answers one accepted connection: applies its frames and signs for them, or
+/// Answers one accepted connection: applies its frames and acks them, or
 /// sends the blob it asked for. Each frame is opened as it arrives, and the
 /// first that doesn't, say from a stranger or an epoch this device hasn't
 /// caught up to, ends the connection without an ack, so the sender uses the
@@ -175,8 +180,18 @@ pub async fn serve(
         frames.push(bytes);
     }
 
-    let signature = engine.lock().await.sign_direct_ack(&frames);
-    conn.send_frame(&version::encode(&DirectFrame::Ack(signature))).await?;
+    // Every frame is sealed by the member that connected, so there is one
+    // sender, and the ack is keyed to it.
+    let key = match served.senders[..] {
+        [sender] => engine.lock().await.direct_ack_key(&sender, true),
+        _ => None,
+    };
+    let Some(key) = key else {
+        conn.finish().await?;
+        return Ok(served);
+    };
+    let tag = hmac_sha256(&key, &direct_ack_bytes(&frames));
+    conn.send_frame(&version::encode(&DirectFrame::Ack(tag))).await?;
     conn.finish().await?;
     Ok(served)
 }

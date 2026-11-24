@@ -1,6 +1,6 @@
 //! LAN sync (technical.md section 6): the listener, mDNS presence, the peers
 //! found with it, and `deliver`, which sends each envelope over the LAN when
-//! its recipient is nearby and signs for it, through the relay if it reads
+//! its recipient is nearby and acks it, through the relay if it reads
 //! that, and holds it for the recipient otherwise.
 
 use std::collections::{HashMap, HashSet};
@@ -18,7 +18,7 @@ use tokio::task::JoinHandle;
 
 use super::{HeldSend, ItemSnapshot, Outbound, Session, SessionError, SessionEvent, SyncPath, now_ms};
 
-/// How long a nearby peer gets to sign for a delivery before the relay is used.
+/// How long a nearby peer gets to ack a delivery before the relay is used.
 const DELIVER_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a connecting peer may take to send everything and close.
 const SERVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -30,10 +30,10 @@ const BLOB_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the advert is refreshed: tokens change every hour and epoch.
 /// Peers whose cooldown ran out are retried as often.
 const ADVERTISE_EVERY: Duration = Duration::from_secs(60);
-/// How long a peer that didn't sign for a delivery is passed over. It stays
+/// How long a peer that didn't ack a delivery is passed over. It stays
 /// known: mDNS may not report it again for a long time.
 const FAILED_PEER_COOLDOWN_MS: u64 = 30_000;
-/// A catch-up goes out in deliveries of about this size, each signed for
+/// A catch-up goes out in deliveries of about this size, each acked
 /// within `DELIVER_TIMEOUT`, so a large stash doesn't time out.
 const CATCH_UP_CHUNK_BYTES: usize = 256 * 1024;
 /// Sends held for one member past this drop the oldest. A LAN catch-up still
@@ -238,8 +238,8 @@ impl Session {
     /// Sends `device_id`, over the LAN only, this device's transports, every
     /// membership op and the current epoch, which bring it back if it missed a
     /// rotation, then every item, removal and group name. That covers what
-    /// was held for it, so a full catch-up releases those. Whether it signed
-    /// for all of it.
+    /// was held for it, so a full catch-up releases those. Whether it acked
+    /// all of it.
     pub(crate) async fn send_catch_up(&self, device_id: DeviceId) -> bool {
         let transports = self.own_transports().await;
         // What's held up to now is covered by these frames; what's held later
@@ -385,7 +385,7 @@ impl Session {
         first_error.map_or(Ok(held), Err)
     }
 
-    /// Sends to `recipient` over the LAN if it's nearby and signs, and through
+    /// Sends to `recipient` over the LAN if it's nearby and acks, and through
     /// the relay if it polls it. Held if neither: the relay would be a dead
     /// end, and a rotation left there could strand it on an old epoch. A
     /// member that has a relay but doesn't poll still gets it there, for when
@@ -529,7 +529,7 @@ impl Session {
         }
     }
 
-    /// Whether `recipient` is nearby and signed for `frames`, at any of its
+    /// Whether `recipient` is nearby and acked `frames`, at any of its
     /// addresses. A peer that doesn't is passed over for a while, see
     /// `FAILED_PEER_COOLDOWN_MS`.
     async fn deliver_direct(&self, recipient: DeviceId, frames: &[Vec<u8>]) -> bool {
@@ -537,7 +537,7 @@ impl Session {
             Some(peer) if !peer.cooling_down() => (peer.addrs.clone(), peer.found),
             _ => return false,
         };
-        let Some(key) = self.engine.lock().await.member_key(&recipient) else {
+        let Some(key) = self.engine.lock().await.direct_ack_key(&recipient, false) else {
             return false;
         };
         let mut reached = None;
@@ -571,7 +571,7 @@ impl Session {
     }
 
     /// Catches up the peers passed over for now. After a new epoch: a peer
-    /// on the old one couldn't sign for the last catch-up, and may now.
+    /// on the old one couldn't ack the last catch-up, and may now.
     pub(crate) async fn retry_passed_over_peers(&self) {
         let failed: Vec<DeviceId> = self
             .peers
