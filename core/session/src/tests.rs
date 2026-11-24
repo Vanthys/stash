@@ -701,6 +701,7 @@ async fn the_relays_own_limit_caps_the_upload_limit() {
     assert!(!relay.has_blob(&blob_id).await.unwrap());
     // Not tried, so nothing to report.
     while let Ok(event) = events.try_recv() {
+        eprintln!("EV {event:?}");
         assert!(!matches!(event, SessionEvent::SyncError(_)), "{event:?}");
     }
 
@@ -1674,3 +1675,70 @@ mod nearby;
 
 #[path = "code_pairing_tests.rs"]
 mod code_pairing;
+
+/// The background upload of `add_item_and_sync` and another sync of the same
+/// item at once still finish, and the item reaches the other device.
+async fn concurrent_syncs_of_one_item_finish() {
+    let (relay_url, _relay_dir) = spawn_test_relay().await;
+    let (a, _a_dir) = new_session(&relay_url).await;
+    let (b, _b_dir) = new_unpaired_session(&relay_url).await;
+    pair(&a, &b).await;
+    let mut events = a.subscribe();
+
+    let staged = a
+        .stage_attachment("v.mp4".into(), "video/mp4".into(), &vec![5u8; 300_000], None)
+        .await
+        .unwrap();
+    let added = a
+        .add_item_and_sync(String::new(), &[staged.blob_id], None, None)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), a.sync_item(id(&added)))
+        .await
+        .expect("stuck");
+    // Uploaded once: a single run reached the end of the blob.
+    let finished_upload = |event: &SessionEvent| {
+        matches!(event, SessionEvent::TransferProgress {
+            direction: TransferDirection::Upload,
+            sent_bytes,
+            total_bytes,
+            ..
+        } if sent_bytes == total_bytes)
+    };
+    let mut finished_uploads = 0;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match events.recv().await.unwrap() {
+                event if finished_upload(&event) => finished_uploads += 1,
+                SessionEvent::ItemUpsert(s) if s.item.item_id == id(&added) && s.synced => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("never synced");
+
+    let summary = tokio::time::timeout(Duration::from_secs(10), b.sync_now())
+        .await
+        .expect("stuck")
+        .unwrap();
+    // Sent once: the Join, then the item.
+    assert_eq!(summary.applied, 2);
+    assert_eq!(b.items().await.iter().map(id).collect::<Vec<_>>(), vec![id(&added)]);
+    while let Ok(event) = events.try_recv() {
+        if finished_upload(&event) {
+            finished_uploads += 1;
+        }
+    }
+    assert_eq!(finished_uploads, 1);
+}
+
+#[tokio::test]
+async fn concurrent_syncs_of_one_item_finish_single_threaded() {
+    concurrent_syncs_of_one_item_finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_syncs_of_one_item_finish_multi_threaded() {
+    concurrent_syncs_of_one_item_finish().await;
+}
