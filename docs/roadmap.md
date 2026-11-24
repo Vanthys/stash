@@ -32,9 +32,9 @@ rediscover in the code.
   limits. The relay stays disposable. Devices compare digests and fetch
   what they lack instead of the relay guaranteeing storage, so a lost
   message shows up late, by up to the digest interval (30 minutes).
-- **The `synced` flag doesn't know about digests.** An item reads as
-  synced once it was handed to the relay, not once a member's digest
-  shows it arrived.
+- **`synced` means handed to the relay** for members that poll it, not
+  that their digest shows the item arrived. Only sends held for a member
+  that doesn't poll wait for its digest.
 - **Tombstones are kept forever.** They could be dropped once every
   member's digest has them.
 - **Web is not a target.** `app/web/` is unused scaffolding: no wasm build,
@@ -45,16 +45,7 @@ rediscover in the code.
 
 ## Planned
 
-Roughly in priority order.
-
-### 1. Direct sync
-- **Beyond LAN:** NAT traversal (STUN/TURN/hole punching). A TURN fallback
-  is another relay, so this means reaching the relay less, not removing it.
-  It only helps when both devices are online at once.
-
-### 2. Project hygiene
-- `dart format` check in CI. The Dart code isn't consistently formatted yet.
-- More app-side tests. Few cover `StashService`, pairing or sync from Dart.
+Tracked as [open issues](https://github.com/Vanthys/stash/issues).
 
 ## Decisions
 
