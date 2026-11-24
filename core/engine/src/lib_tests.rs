@@ -252,6 +252,7 @@ fn op_created_at(op: &ItemOp) -> stash_schema::HlcTimestamp {
         ItemOp::Add(item) => item.created_at,
         ItemOp::Remove { tombstone_at, .. } => *tombstone_at,
         ItemOp::NameGroup { named_at, .. } => *named_at,
+        ItemOp::Retime { at, .. } => *at,
     }
 }
 
@@ -309,7 +310,7 @@ fn membership_and_epoch_survive_a_real_restart() {
 fn item_id_of(op: &ItemOp) -> ItemId {
     match op {
         ItemOp::Add(item) => item.item_id,
-        ItemOp::Remove { item_id, .. } => *item_id,
+        ItemOp::Remove { item_id, .. } | ItemOp::Retime { item_id, .. } => *item_id,
         ItemOp::NameGroup { .. } => unreachable!("not an item op"),
     }
 }
@@ -1112,4 +1113,113 @@ fn no_device_id_is_sent_in_clear() {
     }
     assert_eq!(b.open_from_mailbox(now(), &mailbox).unwrap().0, a.device_id());
     assert_eq!(b.open_from_control(now(), &control).unwrap().0, a.device_id());
+}
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// #165: B's clock is a day ahead. A retimes B's edit when it arrives, so
+/// A's later edit wins on both, also once B reopens its store.
+#[test]
+fn an_edit_from_a_far_future_clock_doesnt_beat_a_later_edit() {
+    let (a_dir, b_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let b_identity = DeviceIdentity::generate();
+    let (ed25519_seed, x25519_secret) = b_identity.to_secret_bytes();
+    let mut a = engine_with_storage(&a_dir);
+    let mut b = Engine::new_genesis_with_storage(b_identity, b_dir.path(), TEST_STORAGE_KEY).unwrap();
+    let ahead = now() + DAY_MS;
+
+    let added = a.add_item(now(), "first", Vec::new(), None).unwrap();
+    let id = item_id_of(&added);
+    b.apply_remote_item_op(ahead, added);
+    let future = b.edit_item(ahead, id, "from the future").unwrap();
+    assert!(b.take_retimes().is_empty(), "B's own edits look fine to B");
+
+    a.apply_remote_item_op(now() + 1_000, future);
+    let retimes = a.take_retimes();
+    assert_eq!(retimes.len(), 1);
+    assert_eq!(
+        a.get_item(&id).unwrap().text,
+        "from the future",
+        "still the newest so far"
+    );
+    let later = a.edit_item(now() + 2_000, id, "later").unwrap();
+    assert_eq!(a.get_item(&id).unwrap().text, "later");
+
+    // B gets the later edit before the retime: it loses at first.
+    b.apply_remote_item_op(ahead + 2_000, later);
+    assert_eq!(b.get_item(&id).unwrap().text, "from the future");
+    for retime in retimes {
+        b.apply_remote_item_op(ahead + 3_000, retime);
+    }
+    assert_eq!(b.get_item(&id).unwrap().text, "later");
+    assert!(b.take_retimes().is_empty());
+
+    drop(b);
+    let b_identity = DeviceIdentity::from_secret_bytes(ed25519_seed, x25519_secret);
+    let reopened = Engine::open(b_identity, b_dir.path(), TEST_STORAGE_KEY).unwrap();
+    assert_eq!(reopened.get_item(&id).unwrap().text, "later");
+}
+
+#[test]
+fn an_edit_within_the_drift_bound_isnt_retimed() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let added = b
+        .add_item(
+            now() + stash_crdt::hlc::MAX_DRIFT_MS / 2,
+            "a bit ahead",
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+    a.apply_remote_item_op(now(), added);
+    assert!(a.take_retimes().is_empty());
+}
+
+/// An earlier edit from ahead moved A's clock up to the drift bound; the
+/// next one is still retimed to A's wall clock, so C's edit made after it wins.
+#[test]
+fn a_retime_uses_the_wall_clock_even_after_the_clock_was_pulled_ahead() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let mut c = Engine::new_genesis(DeviceIdentity::generate());
+    let ahead = now() + DAY_MS;
+
+    let unrelated = b.add_item(ahead, "unrelated, from ahead", Vec::new(), None).unwrap();
+    a.apply_remote_item_op(now(), unrelated);
+
+    let added = c.add_item(now(), "first", Vec::new(), None).unwrap();
+    let id = item_id_of(&added);
+    a.apply_remote_item_op(now(), added.clone());
+    b.apply_remote_item_op(ahead, added);
+    let future = b.edit_item(ahead + 1, id, "from the future").unwrap();
+    a.apply_remote_item_op(now() + 10, future);
+
+    let later = c.edit_item(now() + 1_000, id, "later").unwrap();
+    a.apply_remote_item_op(now() + 1_000, later);
+    assert_eq!(a.get_item(&id).unwrap().text, "later");
+}
+
+/// Without a store the engine keeps versions in memory, so a late retime
+/// picks the same version as with one.
+#[test]
+fn a_late_retime_picks_the_later_edit_without_a_store_too() {
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let mut b = Engine::new_genesis(DeviceIdentity::generate());
+    let ahead = now() + DAY_MS;
+
+    let added = a.add_item(now(), "first", Vec::new(), None).unwrap();
+    let id = item_id_of(&added);
+    b.apply_remote_item_op(ahead, added);
+    let future = b.edit_item(ahead, id, "from the future").unwrap();
+    a.apply_remote_item_op(now() + 1_000, future);
+    let retimes = a.take_retimes();
+    let later = a.edit_item(now() + 2_000, id, "later").unwrap();
+
+    b.apply_remote_item_op(ahead + 2_000, later);
+    assert_eq!(b.get_item(&id).unwrap().text, "from the future");
+    for retime in retimes {
+        b.apply_remote_item_op(ahead + 3_000, retime);
+    }
+    assert_eq!(b.get_item(&id).unwrap().text, "later");
 }

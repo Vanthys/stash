@@ -622,11 +622,20 @@ impl Session {
         let transports_changed = engine.take_transports_changes();
         let blob_requests = engine.take_blob_requests();
         let reconcile = engine.take_reconcile();
+        let retimes: Vec<_> = engine
+            .take_retimes()
+            .into_iter()
+            .map(|op| engine.seal_for_all_members(&stash_schema::LogEntry::Item(op)))
+            .collect();
         drop(engine);
         // Uploaded by `run_transfers`.
         self.blob_requests.lock().unwrap().extend(blob_requests);
         for event in out {
             self.emit(event);
+        }
+        // Digests repair what doesn't get through.
+        for sealed in retimes {
+            self.push(sealed, "retime", None).await;
         }
         self.send_rotations(rotations).await;
         if new_epoch {

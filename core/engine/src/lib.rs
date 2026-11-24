@@ -62,6 +62,10 @@ pub struct Engine {
     blob_requests: Vec<BlobId>,
     /// Reconciliation messages from members, see `take_reconcile`.
     reconcile_inbox: Vec<(DeviceId, Reconcile)>,
+    /// See `take_retimes`.
+    retimes: Vec<ItemOp>,
+    /// Every version applied, without an item store, for `stored_versions`.
+    unstored_versions: Vec<StashItem>,
 }
 
 #[derive(Debug)]
@@ -270,6 +274,8 @@ impl Engine {
             transports_changes: Vec::new(),
             blob_requests: Vec::new(),
             reconcile_inbox: Vec::new(),
+            retimes: Vec::new(),
+            unstored_versions: Vec::new(),
             item_store: None,
             blob_store: None,
             membership_store: None,
@@ -346,7 +352,12 @@ impl Engine {
 
         let item_store = ItemOpStore::open(data_dir.join("items.sqlite3"), storage_key)?;
         let mut items = ItemLog::new();
-        for op in item_store.all_ops()? {
+        // Retimes first, so no version wins on its own time before them.
+        let (retimes, ops): (Vec<_>, Vec<_>) = item_store
+            .all_ops()?
+            .into_iter()
+            .partition(|op| matches!(op, ItemOp::Retime { .. }));
+        for op in retimes.into_iter().chain(ops) {
             items.apply(op);
         }
         let mut search = SearchIndex::new();
@@ -395,6 +406,8 @@ impl Engine {
             transports_changes: Vec::new(),
             blob_requests: Vec::new(),
             reconcile_inbox: Vec::new(),
+            retimes: Vec::new(),
+            unstored_versions: Vec::new(),
             item_store: Some(item_store),
             blob_store: Some(blob_store),
             membership_store: Some(membership_store),
@@ -406,9 +419,13 @@ impl Engine {
     /// Every item mutation goes through here. The index is refreshed from the
     /// log, not from `op`, so an op that loses the LWW merge changes nothing.
     fn apply_item_op(&mut self, op: &ItemOp) {
-        self.items.apply(op.clone());
+        if let stash_crdt::items::Applied::Reconsider(item_id) = self.items.apply(op.clone()) {
+            self.items.reconsider(&item_id, self.stored_versions(&item_id));
+        }
         match op {
-            ItemOp::Add(StashItem { item_id, .. }) | ItemOp::Remove { item_id, .. } => self.reindex(item_id),
+            ItemOp::Add(StashItem { item_id, .. })
+            | ItemOp::Remove { item_id, .. }
+            | ItemOp::Retime { item_id, .. } => self.reindex(item_id),
             // Every member matches the group's name in search.
             ItemOp::NameGroup { group_id, .. } => {
                 let members: Vec<ItemId> = self
@@ -435,8 +452,37 @@ impl Engine {
         }
     }
 
-    fn persist(&self, op: &ItemOp) {
+    /// Every version of `item_id` this device got, including the ones that
+    /// lost: from the item store, or kept in memory without one.
+    fn stored_versions(&self, item_id: &ItemId) -> Vec<StashItem> {
         let Some(store) = &self.item_store else {
+            return self
+                .unstored_versions
+                .iter()
+                .filter(|item| item.item_id == *item_id)
+                .cloned()
+                .collect();
+        };
+        match store.all_ops() {
+            Ok(ops) => ops
+                .into_iter()
+                .filter_map(|op| match op {
+                    ItemOp::Add(item) if item.item_id == *item_id => Some(item),
+                    _ => None,
+                })
+                .collect(),
+            Err(e) => {
+                log::error!("failed to read item versions: {e}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn persist(&mut self, op: &ItemOp) {
+        let Some(store) = &self.item_store else {
+            if let ItemOp::Add(item) = op {
+                self.unstored_versions.push(item.clone());
+            }
             return;
         };
         // Best-effort: in-memory state is already correct.
@@ -1140,6 +1186,16 @@ impl Engine {
         self.items.remove_ops()
     }
 
+    pub fn retime_ops(&self) -> impl Iterator<Item = ItemOp> + '_ {
+        self.items.retime_ops()
+    }
+
+    /// Retimes this device made of versions that arrived too far ahead of
+    /// its clock, since the last call, to send to every member.
+    pub fn take_retimes(&mut self) -> Vec<ItemOp> {
+        std::mem::take(&mut self.retimes)
+    }
+
     /// A handle to the blob store, to read or write a large blob without
     /// holding the engine. See `attachments`.
     pub fn blob_store(&self) -> Result<BlobStore, AttachmentError> {
@@ -1200,15 +1256,25 @@ impl Engine {
             ItemOp::Add(item) => item.modified_at,
             ItemOp::Remove { tombstone_at, .. } => *tombstone_at,
             ItemOp::NameGroup { named_at, .. } => *named_at,
+            ItemOp::Retime { at, .. } => *at,
+        };
+        // Taken before `observe`, which moves the clock up to the drift bound.
+        let retime = match &op {
+            ItemOp::Add(item) => self.retime_if_ahead(now_ms, item),
+            _ => None,
         };
         self.clock.observe(now_ms, remote_ts);
+        if let Some(retime) = retime {
+            self.apply_item_op(&retime);
+            self.retimes.push(retime);
+        }
         if matches!(&op, ItemOp::Add(item) if item.is_expired(now_ms)) {
             return;
         }
         match &op {
-            ItemOp::Add(StashItem { item_id, .. }) | ItemOp::Remove { item_id, .. } => {
-                self.remote_changes.push(*item_id)
-            }
+            ItemOp::Add(StashItem { item_id, .. })
+            | ItemOp::Remove { item_id, .. }
+            | ItemOp::Retime { item_id, .. } => self.remote_changes.push(*item_id),
             // Every member shows the group's name.
             ItemOp::NameGroup { group_id, .. } => self.remote_changes.extend(
                 self.items
@@ -1218,6 +1284,27 @@ impl Engine {
             ),
         }
         self.apply_item_op(&op);
+    }
+
+    /// A retime of `item` to now, if it's further ahead of `now_ms` than
+    /// `MAX_DRIFT_MS` and no member retimed it that far already.
+    fn retime_if_ahead(&self, now_ms: u64, item: &StashItem) -> Option<ItemOp> {
+        use stash_crdt::hlc;
+        let (physical_ms, _, _) = hlc::unpack(item.modified_at);
+        if physical_ms <= now_ms.saturating_add(hlc::MAX_DRIFT_MS) {
+            return None;
+        }
+        // The wall clock, not `self.clock`: an earlier edit from ahead may
+        // have moved that up to the drift bound, past edits made after this.
+        let at = hlc::pack(now_ms, 0, hlc::device_tiebreak(&self.identity.device_id()));
+        if self.items.effective_time(&item.item_id, item.modified_at) <= at {
+            return None;
+        }
+        Some(ItemOp::Retime {
+            item_id: item.item_id,
+            of: item.modified_at,
+            at,
+        })
     }
 
     /// Whether `take_remote_changes` has anything.
