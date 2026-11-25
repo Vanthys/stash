@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../ui/platform.dart';
+
 enum ResizeEdge {
   top,
   bottom,
@@ -52,11 +54,7 @@ class WindowChrome extends ChangeNotifier {
   static const _enabledKey = 'stash.custom_title_bar';
 
   /// Platforms whose runner implements the channel.
-  static bool get platformHasChrome =>
-      !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.windows ||
-          defaultTargetPlatform == TargetPlatform.linux ||
-          defaultTargetPlatform == TargetPlatform.macOS);
+  static bool get platformHasChrome => isDesktop;
 
   /// The user setting. Off uses the system title bar.
   bool enabled = true;

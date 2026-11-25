@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../rust/api/tray.dart' as rust;
 import '../icon/render.dart';
+import '../ui/platform.dart';
 import 'app_log.dart';
 import 'theme_settings.dart';
 import 'window_chrome.dart';
@@ -84,11 +85,7 @@ class TrayService extends ChangeNotifier with WidgetsBindingObserver {
   /// The pixel sizes in assets/icon/tray/.
   static const _sizes = [16, 20, 24, 32, 48];
 
-  static bool get platformHasTray =>
-      !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.windows ||
-          defaultTargetPlatform == TargetPlatform.linux ||
-          defaultTargetPlatform == TargetPlatform.macOS);
+  static bool get platformHasTray => isDesktop;
 
   /// Show the tray icon.
   bool enabled = false;

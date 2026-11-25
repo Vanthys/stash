@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/ui/notice.dart';
+import '../../core/ui/snack.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/title_bar.dart';
@@ -48,10 +50,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
     try {
       await action();
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(describeError(e))));
-      }
+      if (mounted) context.showSnack(describeError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -323,23 +322,17 @@ class _OpenError extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return Column(
       children: [
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: scheme.errorContainer,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Text(
-            "Couldn't open your existing stash on this device:\n"
-            '${service.bootstrapError}\n\n'
-            'Starting a new stash replaces it. Joining one replaces it once '
-            'the join completes, and cancelling the join keeps it. Your '
-            'other devices still have your synced items.',
-            style: TextStyle(color: scheme.onErrorContainer, fontSize: 12),
-          ),
+        Notice(
+          "Couldn't open your existing stash on this device:\n"
+          '${service.bootstrapError}\n\n'
+          'Starting a new stash replaces it. Joining one replaces it once '
+          'the join completes, and cancelling the join keeps it. Your '
+          'other devices still have your synced items.',
+          isError: true,
+          textAlign: TextAlign.start,
+          style: const TextStyle(fontSize: 12),
         ),
         const SizedBox(height: 8),
         TextButton.icon(

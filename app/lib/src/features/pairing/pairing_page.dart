@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/ui/snack.dart';
 import '../../core/widgets/title_bar.dart';
 import 'invite_panel.dart';
 
@@ -19,9 +20,7 @@ class PairingPage extends StatelessWidget {
         onJoined: (name) {
           final messenger = ScaffoldMessenger.of(context);
           Navigator.of(context).pop();
-          messenger.showSnackBar(
-            SnackBar(content: Text('$name joined the stash.')),
-          );
+          messenger.showMessage('$name joined the stash.');
         },
       ),
     );

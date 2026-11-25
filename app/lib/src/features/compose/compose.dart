@@ -1,7 +1,6 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:mime/mime.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
@@ -66,9 +65,8 @@ class _ComposeSheetState extends State<_ComposeSheet> {
     if (picked.isNotEmpty) setState(() => _files.addAll(picked));
   }
 
-  NewAttachment _attachment(PlatformFile file) => NewAttachment(
+  NewAttachment _attachment(PlatformFile file) => NewAttachment.fromFile(
     name: file.name,
-    mimeType: lookupMimeType(file.name) ?? 'application/octet-stream',
     readBytes: file.readAsBytes,
     path: kIsWeb ? null : file.path,
   );

@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart'
     show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../ui/platform.dart';
 import 'app_log.dart';
 import 'multicast_lock.dart';
 import 'stash_service.dart';
@@ -206,7 +206,7 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
+    if (!hostIsMobile) return;
     switch (state) {
       case AppLifecycleState.paused:
         _inBackground = true;

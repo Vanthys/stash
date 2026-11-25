@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/app_log.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/ui/confirm.dart';
 import '../../core/utils/describe_error.dart';
 
 class LeaveSection extends StatefulWidget {
@@ -18,42 +19,24 @@ class _LeaveSectionState extends State<LeaveSection> {
   Future<void> _confirmAndLeave() async {
     final service = context.read<StashService>();
     final navigator = Navigator.of(context);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) {
-        final scheme = Theme.of(context).colorScheme;
-        return AlertDialog(
-          icon: const Icon(Icons.logout),
-          title: const Text('Leave this stash?'),
-          content: const Text(
-            'Your other devices are told that this device left, and its identity, keys, relay settings and '
-            'local items are deleted. Items that exist only on this device are lost; your other devices keep theirs.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: scheme.error,
-                foregroundColor: scheme.onError,
-              ),
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Leave stash'),
-            ),
-          ],
-        );
-      },
+    final confirmed = await confirm(
+      context,
+      icon: Icons.logout,
+      title: 'Leave this stash?',
+      content:
+          'Your other devices are told that this device left, and its identity, keys, relay settings and '
+          'local items are deleted. Items that exist only on this device are lost; your other devices keep theirs.',
+      confirmLabel: 'Leave stash',
+      destructive: true,
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
     setState(() => _busy = true);
     try {
       await service.announceLeave();
     } catch (e) {
       AppLog.instance.warning('leave not announced: $e');
       if (!mounted) return;
-      if (await _confirmLeaveUnannounced(e) != true) {
+      if (!await _confirmLeaveUnannounced(e)) {
         if (mounted) setState(() => _busy = false);
         return;
       }
@@ -62,29 +45,15 @@ class _LeaveSectionState extends State<LeaveSection> {
     navigator.popUntil((route) => route.isFirst);
   }
 
-  Future<bool?> _confirmLeaveUnannounced(Object error) {
-    return showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        icon: const Icon(Icons.cloud_off_outlined),
-        title: const Text("Couldn't tell your other devices"),
-        content: Text(
-          '${describeError(error)}\n\n'
-          'If you leave anyway, they keep listing this device until you remove it from one of them.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Leave anyway'),
-          ),
-        ],
-      ),
-    );
-  }
+  Future<bool> _confirmLeaveUnannounced(Object error) => confirm(
+    context,
+    icon: Icons.cloud_off_outlined,
+    title: "Couldn't tell your other devices",
+    content:
+        '${describeError(error)}\n\n'
+        'If you leave anyway, they keep listing this device until you remove it from one of them.',
+    confirmLabel: 'Leave anyway',
+  );
 
   @override
   Widget build(BuildContext context) {
