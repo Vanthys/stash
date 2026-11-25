@@ -7,8 +7,7 @@ import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
-import 'attachment_thumbnail.dart';
-import 'attachment_viewer.dart';
+import 'attachment_tile.dart';
 import 'burn_badge.dart';
 import 'item_status.dart';
 import 'link_preview_card.dart';
@@ -368,7 +367,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
                   ),
                 SliverList.builder(
                   itemCount: item.attachments.length,
-                  itemBuilder: (context, i) => _AttachmentTile(
+                  itemBuilder: (context, i) => AttachmentTile(
                     item: item,
                     attachment: item.attachments[i],
                     locations: _locations,
@@ -404,60 +403,6 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _AttachmentTile extends StatelessWidget {
-  final ItemView item;
-  final AttachmentView attachment;
-
-  final Future<Map<String, AttachmentLocation>>? locations;
-
-  const _AttachmentTile({
-    required this.item,
-    required this.attachment,
-    required this.locations,
-  });
-
-  /// Null while it isn't known.
-  static String? _locationLabel(AttachmentLocation? location) =>
-      switch (location) {
-        AttachmentLocation.thisDevice => 'On this device',
-        AttachmentLocation.relay => 'On the relay',
-        AttachmentLocation.otherDevice => 'Only on another device',
-        AttachmentLocation.unknown || null => null,
-      };
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      leading: SizedBox.square(
-        dimension: 48,
-        child: hasThumbnail(attachment)
-            ? AttachmentThumbnail(itemId: item.id, attachment: attachment)
-            : Icon(kindIcon(attachment.kind)),
-      ),
-      title: Text(attachment.name, overflow: TextOverflow.ellipsis),
-      subtitle: FutureBuilder(
-        future: locations,
-        builder: (context, snapshot) {
-          final where = _locationLabel(snapshot.data?[attachment.blobId]);
-          final size = formatBytes(attachment.sizeBytes);
-          return Text(where == null ? size : '$size · $where');
-        },
-      ),
-      trailing: IconButton(
-        tooltip: 'Save',
-        icon: Icon(saveIcon),
-        onPressed: () => saveAttachment(context, item.id, attachment),
-      ),
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) =>
-              AttachmentViewerPage(itemId: item.id, attachment: attachment),
-        ),
       ),
     );
   }
