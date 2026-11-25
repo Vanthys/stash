@@ -15,13 +15,7 @@ import '../utils/describe_error.dart';
 const _buildUrl = String.fromEnvironment('STASH_UPDATE_URL');
 const _buildKey = String.fromEnvironment('STASH_UPDATE_KEY');
 
-enum UpdateChannel {
-  stable('Stable'),
-  dev('Dev');
-
-  final String label;
-  const UpdateChannel(this.label);
-}
+enum UpdateChannel { stable, dev }
 
 /// A newer build for this platform, from the channel's signed manifest.
 class UpdateInfo {

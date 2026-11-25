@@ -11,14 +11,15 @@ import 'whats_new.dart';
 /// One line for the settings list.
 String updatesSummary(UpdateChecker updates) {
   if (!updates.enabled) return "This build doesn't check for updates";
-  final channel = updates.channel.label;
-  if (updates.available != null) {
-    return '$channel · ${updates.available!.version} available';
-  }
-  if (updates.error != null) return '$channel · check failed';
-  return updates.lastChecked == null
-      ? '$channel · not checked yet'
-      : '$channel · up to date';
+  final available = updates.available;
+  final status = available != null
+      ? '${available.version} available'
+      : updates.error != null
+      ? 'Check failed'
+      : updates.lastChecked == null
+      ? 'Not checked yet'
+      : 'Up to date';
+  return updates.channel == UpdateChannel.dev ? 'Dev builds · $status' : status;
 }
 
 class UpdatesBody extends StatelessWidget {
@@ -27,7 +28,6 @@ class UpdatesBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final updates = context.watch<UpdateChecker>();
-    final text = Theme.of(context).textTheme;
     if (!updates.enabled) {
       return const ListTile(
         leading: Icon(Icons.update_disabled_outlined),
@@ -50,33 +50,6 @@ class UpdatesBody extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-          child: Text('Channel', style: text.labelLarge),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: SegmentedButton<UpdateChannel>(
-            segments: [
-              for (final channel in UpdateChannel.values)
-                ButtonSegment(value: channel, label: Text(channel.label)),
-            ],
-            selected: {updates.channel},
-            onSelectionChanged: (selection) =>
-                updates.setChannel(selection.first),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          child: Text(
-            updates.channel == UpdateChannel.dev
-                ? 'Builds from ongoing work. They can stop syncing with '
-                      'devices on stable until those update too.'
-                : 'Tested releases.',
-            style: text.bodySmall,
-          ),
-        ),
-        const SizedBox(height: 8),
         SwitchListTile(
           title: const Text('Check for updates automatically'),
           subtitle: const Text(
@@ -84,6 +57,16 @@ class UpdatesBody extends StatelessWidget {
           ),
           value: updates.autoCheck,
           onChanged: updates.setAutoCheck,
+        ),
+        SwitchListTile(
+          title: const Text('Get dev builds'),
+          subtitle: const Text(
+            'Builds from ongoing work. They can stop syncing with devices '
+            'on stable until those update too.',
+          ),
+          value: updates.channel == UpdateChannel.dev,
+          onChanged: (on) =>
+              updates.setChannel(on ? UpdateChannel.dev : UpdateChannel.stable),
         ),
         ListTile(
           leading: Icon(
