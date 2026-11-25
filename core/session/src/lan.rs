@@ -260,9 +260,10 @@ impl Session {
                 .iter()
                 .filter_map(|entry| engine.seal_for_control(now_ms(), device_id, entry).ok())
                 .map(direct::control_frame);
+            // Retimes first, so no version wins on its own time before them.
             let items = engine
-                .active_items()
-                .map(|item| ItemOp::Add(item.clone()))
+                .retime_ops()
+                .chain(engine.active_items().map(|item| ItemOp::Add(item.clone())))
                 .chain(engine.remove_ops())
                 .chain(engine.group_name_ops())
                 .filter_map(|op| {

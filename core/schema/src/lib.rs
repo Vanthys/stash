@@ -348,6 +348,15 @@ pub enum ItemOp {
         name: String,
         named_at: HlcTimestamp,
     },
+    /// The version of `item_id` stamped `of` counts as stamped `at`: a member
+    /// got it while `of` was too far ahead of its clock. Each version counts
+    /// as its earliest `at`, so a device with a far-future clock can't win
+    /// every edit (technical.md section 5).
+    Retime {
+        item_id: ItemId,
+        of: HlcTimestamp,
+        at: HlcTimestamp,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -931,6 +940,16 @@ mod golden_tests {
             named_at: 3,
         });
         golden(&entry, "000201010101010101010101010101010101047472697003");
+    }
+
+    #[test]
+    fn retime_entry() {
+        let entry = LogEntry::Item(ItemOp::Retime {
+            item_id: [1u8; 16],
+            of: 3,
+            at: 2,
+        });
+        golden(&entry, "0003010101010101010101010101010101010302");
     }
 
     #[test]

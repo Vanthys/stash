@@ -2,7 +2,11 @@
 //! tombstones. Every add mints a fresh `ItemId`, so there is no add/remove
 //! race on one id. A removed id never comes back, whatever a late edit's
 //! timestamp. Group names are a second LWW map, keyed by group id.
-//! See technical.md section 5.
+//!
+//! A version a member got while its `modified_at` was far ahead of the
+//! member's clock is retimed (`ItemOp::Retime`): it counts as the earliest
+//! time any member gave it, so a device with a far-future clock can't win
+//! every later edit. See technical.md section 5.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -21,6 +25,18 @@ pub struct ItemLog {
     pub(crate) tombstones: HashMap<ItemId, HlcTimestamp>,
     /// Latest name per group, with when it was set.
     pub(crate) group_names: HashMap<GroupId, (String, HlcTimestamp)>,
+    /// The earliest time a member gave each version, by item and the
+    /// version's own `modified_at`.
+    pub(crate) retimes: HashMap<(ItemId, HlcTimestamp), HlcTimestamp>,
+}
+
+/// What `apply` changed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Applied {
+    Done,
+    /// A retime made the current version of this item older: some version it
+    /// once beat may win now. Pass every version held to `reconsider`.
+    Reconsider(ItemId),
 }
 
 impl ItemLog {
@@ -28,8 +44,10 @@ impl ItemLog {
         Self::default()
     }
 
-    /// Idempotent.
-    pub fn apply(&mut self, op: ItemOp) {
+    /// Idempotent. Apply retimes before the versions they name where possible,
+    /// as replaying a stored log does, so a version doesn't win on its own
+    /// time first.
+    pub fn apply(&mut self, op: ItemOp) -> Applied {
         match op {
             ItemOp::Add(item) => self.apply_add(item),
             ItemOp::Remove { item_id, tombstone_at } => self.apply_remove(item_id, tombstone_at),
@@ -38,7 +56,68 @@ impl ItemLog {
                 name,
                 named_at,
             } => self.apply_name_group(group_id, name, named_at),
+            ItemOp::Retime { item_id, of, at } => return self.apply_retime(item_id, of, at),
         }
+        Applied::Done
+    }
+
+    fn apply_retime(&mut self, item_id: ItemId, of: HlcTimestamp, at: HlcTimestamp) -> Applied {
+        let key = (item_id, of);
+        if self.retimes.get(&key).is_some_and(|earliest| *earliest <= at) {
+            return Applied::Done;
+        }
+        self.retimes.insert(key, at);
+        match self.active.get(&item_id) {
+            Some(current) if current.modified_at == of && at < of => Applied::Reconsider(item_id),
+            _ => Applied::Done,
+        }
+    }
+
+    /// When the version of `item_id` stamped `modified_at` counts as made: its
+    /// own time, or the earliest retime of it.
+    pub fn effective_time(&self, item_id: &ItemId, modified_at: HlcTimestamp) -> HlcTimestamp {
+        self.retimes
+            .get(&(*item_id, modified_at))
+            .map_or(modified_at, |at| (*at).min(modified_at))
+    }
+
+    /// Picks `item_id`'s version again from `versions`, every one this device
+    /// holds, after `apply` returned `Applied::Reconsider`.
+    pub fn reconsider(&mut self, item_id: &ItemId, versions: impl IntoIterator<Item = StashItem>) {
+        let Some(current) = self.active.remove(item_id) else {
+            return;
+        };
+        self.apply_add(current);
+        for version in versions.into_iter().filter(|version| version.item_id == *item_id) {
+            self.apply_add(version);
+        }
+    }
+
+    /// The retimes to send along with `item_id`: of versions stamped later
+    /// than the current one counts as made, which without them would beat it.
+    /// Usually none, and one per far-future version.
+    pub fn retime_ops_for(&self, item_id: ItemId) -> impl Iterator<Item = ItemOp> + '_ {
+        let current = self
+            .active
+            .get(&item_id)
+            .map(|item| self.effective_time(&item_id, item.modified_at));
+        self.retimes
+            .iter()
+            .filter(move |((id, of), _)| *id == item_id && current.is_some_and(|current| *of > current))
+            .map(|((item_id, of), at)| ItemOp::Retime {
+                item_id: *item_id,
+                of: *of,
+                at: *at,
+            })
+    }
+
+    /// Every retime, for a device catching up.
+    pub fn retime_ops(&self) -> impl Iterator<Item = ItemOp> + '_ {
+        self.retimes.iter().map(|((item_id, of), at)| ItemOp::Retime {
+            item_id: *item_id,
+            of: *of,
+            at: *at,
+        })
     }
 
     /// LWW on `named_at`, tiebreak on the name so all replicas pick the same winner.
@@ -88,10 +167,13 @@ impl ItemLog {
             None => {
                 self.active.insert(item.item_id, item);
             }
-            // LWW on modified_at. Two edits can carry the same one, so the
-            // encoded item breaks the tie and all replicas pick the same winner.
+            // LWW on when each counts as made, see `effective_time`. Two edits
+            // can carry the same time, so the encoded item breaks the tie and
+            // all replicas pick the same winner.
             Some(current) => {
-                let newer = match item.modified_at.cmp(&current.modified_at) {
+                let ours = self.effective_time(&current.item_id, current.modified_at);
+                let theirs = self.effective_time(&item.item_id, item.modified_at);
+                let newer = match theirs.cmp(&ours) {
                     Ordering::Greater => true,
                     Ordering::Less => false,
                     Ordering::Equal => item != *current && wire::encode(&item).ok() > wire::encode(current).ok(),
@@ -156,6 +238,77 @@ mod tests {
             group_id: None,
             expires_at: None,
         }
+    }
+
+    /// Applies `ops` in order, reconsidering from every version seen so far
+    /// when a retime asks for it, as the engine does from its store.
+    fn apply_all(log: &mut ItemLog, ops: &[ItemOp]) {
+        let mut seen = Vec::new();
+        for op in ops {
+            if let ItemOp::Add(item) = op {
+                seen.push(item.clone());
+            }
+            if let Applied::Reconsider(item_id) = log.apply(op.clone()) {
+                log.reconsider(&item_id, seen.clone());
+            }
+        }
+    }
+
+    /// A version from a far-future clock, retimed by a member, loses to an
+    /// edit made after the retime, in whatever order the three arrive.
+    #[test]
+    fn a_retimed_version_loses_to_a_later_edit_in_any_order() {
+        let id = [7u8; 16];
+        let future = ItemOp::Add(item(id, 1, 1_000_000, "from the future"));
+        let retime = ItemOp::Retime {
+            item_id: id,
+            of: 1_000_000,
+            at: 100,
+        };
+        let later = ItemOp::Add(item(id, 1, 200, "later"));
+        let orders = [
+            [&future, &retime, &later],
+            [&future, &later, &retime],
+            [&retime, &future, &later],
+            [&retime, &later, &future],
+            [&later, &future, &retime],
+            [&later, &retime, &future],
+        ];
+        for order in orders {
+            let mut log = ItemLog::new();
+            apply_all(&mut log, &order.map(Clone::clone));
+            assert_eq!(log.get(&id).unwrap().text, "later", "{order:?}");
+        }
+    }
+
+    #[test]
+    fn a_version_counts_as_its_earliest_retime() {
+        let id = [8u8; 16];
+        let mut log = ItemLog::new();
+        for at in [150, 100, 120] {
+            log.apply(ItemOp::Retime {
+                item_id: id,
+                of: 1_000_000,
+                at,
+            });
+        }
+        assert_eq!(log.effective_time(&id, 1_000_000), 100);
+        assert_eq!(log.effective_time(&id, 999), 999, "only the version it names");
+    }
+
+    #[test]
+    fn a_retime_of_a_version_that_already_lost_changes_nothing() {
+        let id = [9u8; 16];
+        let mut log = ItemLog::new();
+        log.apply(ItemOp::Add(item(id, 1, 50, "old")));
+        log.apply(ItemOp::Add(item(id, 1, 200, "current")));
+        let applied = log.apply(ItemOp::Retime {
+            item_id: id,
+            of: 50,
+            at: 10,
+        });
+        assert_eq!(applied, Applied::Done);
+        assert_eq!(log.get(&id).unwrap().text, "current");
     }
 
     #[test]

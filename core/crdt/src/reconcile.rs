@@ -40,6 +40,10 @@ pub struct Comparison {
     pub wanted: Vec<IdEntry>,
     /// This log holds something in the list's range that the list lacks.
     pub has_more: bool,
+    /// Items the list holds at a version this log knows was retimed, while
+    /// this log holds another: send them `ops_for` these, which carries the
+    /// retimes, or they keep a version that should have lost.
+    pub outdated: Vec<ItemId>,
 }
 
 impl ItemLog {
@@ -150,7 +154,9 @@ impl ItemLog {
         }
         match (entry.modified_at, self.active.get(&entry.item_id)) {
             (None, _) | (Some(_), None) => true,
-            (Some(theirs), Some(ours)) => theirs > ours.modified_at,
+            (Some(theirs), Some(ours)) => {
+                self.effective_time(&entry.item_id, theirs) > self.effective_time(&ours.item_id, ours.modified_at)
+            }
         }
     }
 
@@ -167,36 +173,55 @@ impl ItemLog {
             .filter(|entry| bucket_of(&entry.item_id) == list.bucket && in_range(&entry.item_id, &list.after, &list.to))
             .map(|entry| (entry.item_id, entry.modified_at))
             .collect();
+        let effective = |item_id: &ItemId, modified_at: u64| self.effective_time(item_id, modified_at);
         let has_more = ours.iter().any(|entry| match theirs.get(&entry.item_id) {
             None => true,
             // They removed it: nothing of ours is news to them.
             Some(None) => false,
-            Some(Some(theirs)) => entry.modified_at.is_none_or(|ours| ours > *theirs),
+            Some(Some(theirs)) => entry
+                .modified_at
+                .is_none_or(|ours| effective(&entry.item_id, ours) > effective(&entry.item_id, *theirs)),
         });
+        let outdated = theirs
+            .iter()
+            .filter_map(|(item_id, modified_at)| {
+                let theirs = (*modified_at)?;
+                let ours = self.active.get(item_id)?.modified_at;
+                (ours != theirs && effective(item_id, theirs) < theirs).then_some(*item_id)
+            })
+            .collect();
         let wanted = theirs
             .into_iter()
             .map(|(item_id, modified_at)| IdEntry { item_id, modified_at })
             .filter(|entry| self.lacks(entry))
             .collect();
-        Comparison { wanted, has_more }
+        Comparison {
+            wanted,
+            has_more,
+            outdated,
+        }
     }
 
-    /// The op that brings another device up to date on each id: the item, or
-    /// its removal. Ids this log doesn't know, and expired items, are skipped.
+    /// The ops that bring another device up to date on each id: the item's
+    /// retimes and the item, or its removal. Ids this log doesn't know, and
+    /// expired items, are skipped.
     pub fn ops_for(&self, now_ms: u64, item_ids: &[ItemId]) -> Vec<ItemOp> {
         item_ids
             .iter()
-            .filter_map(|item_id| {
+            .flat_map(|item_id| {
                 if let Some(tombstone_at) = self.tombstones.get(item_id) {
-                    return Some(ItemOp::Remove {
+                    return vec![ItemOp::Remove {
                         item_id: *item_id,
                         tombstone_at: *tombstone_at,
-                    });
+                    }];
                 }
-                self.active
-                    .get(item_id)
-                    .filter(|item| !item.is_expired(now_ms))
-                    .map(|item| ItemOp::Add(item.clone()))
+                match self.active.get(item_id).filter(|item| !item.is_expired(now_ms)) {
+                    Some(item) => self
+                        .retime_ops_for(*item_id)
+                        .chain([ItemOp::Add(item.clone())])
+                        .collect(),
+                    None => Vec::new(),
+                }
             })
             .collect()
     }
@@ -238,6 +263,128 @@ mod tests {
             item_id,
             tombstone_at: 99,
         }
+    }
+
+    /// Applies `ops`, reconsidering from every version in `held` (which
+    /// they join) when a retime asks for it.
+    fn apply_held(log: &mut ItemLog, held: &mut Vec<ItemOp>, ops: Vec<ItemOp>) {
+        for op in ops {
+            held.push(op.clone());
+            if let crate::items::Applied::Reconsider(item_id) = log.apply(op) {
+                let versions = held.iter().filter_map(|op| match op {
+                    ItemOp::Add(item) => Some(item.clone()),
+                    _ => None,
+                });
+                log.reconsider(&item_id, versions);
+            }
+        }
+    }
+
+    /// `to` sends `from` its lists; `from` answers with what is outdated
+    /// there and what `to` asks for.
+    fn repair_from(from: &ItemLog, to: &mut ItemLog, to_held: &mut Vec<ItemOp>) {
+        let buckets: Vec<u32> = to.bucket_hashes(0).into_iter().map(|(bucket, _)| bucket).collect();
+        for bucket in buckets {
+            let list = to.id_lists(0, bucket, None, None, true, 100).remove(0);
+            let comparison = from.compare(0, &list);
+            let mut ops = from.ops_for(0, &comparison.outdated);
+            let ours = from.id_lists(0, bucket, None, None, true, 100).remove(0);
+            let wanted: Vec<ItemId> = to.compare(0, &ours).wanted.iter().map(|e| e.item_id).collect();
+            ops.extend(from.ops_for(0, &wanted));
+            apply_held(to, to_held, ops);
+        }
+    }
+
+    /// Two devices on the same version agree on their digests even when only
+    /// one knows its retime. Once a later version makes their picks differ,
+    /// the digests differ and repair brings them back together.
+    #[test]
+    fn a_missed_retime_is_repaired_once_it_changes_the_pick() {
+        let id = crate::items::new_item_id();
+        let retime = ItemOp::Retime {
+            item_id: id,
+            of: 1_000_000,
+            at: 100,
+        };
+        let (mut a, mut a_held) = (ItemLog::new(), Vec::new());
+        let (mut b, mut b_held) = (ItemLog::new(), Vec::new());
+        apply_held(&mut a, &mut a_held, vec![retime, add(id, 1_000_000)]);
+        apply_held(&mut b, &mut b_held, vec![add(id, 1_000_000)]);
+        assert_eq!(a.bucket_hashes(0), b.bucket_hashes(0));
+
+        apply_held(&mut a, &mut a_held, vec![add(id, 200)]);
+        apply_held(&mut b, &mut b_held, vec![add(id, 200)]);
+        assert_eq!(a.get(&id).unwrap().modified_at, 200);
+        assert_eq!(b.get(&id).unwrap().modified_at, 1_000_000);
+        assert_ne!(a.bucket_hashes(0), b.bucket_hashes(0));
+
+        repair_from(&a, &mut b, &mut b_held);
+        repair_from(&b, &mut a, &mut a_held);
+        assert_eq!(b.get(&id).unwrap().modified_at, 200);
+        assert_eq!(a.bucket_hashes(0), b.bucket_hashes(0));
+    }
+
+    /// Only retimes of versions that could beat the current one go along.
+    #[test]
+    fn ops_for_sends_only_the_retimes_that_matter() {
+        let id = crate::items::new_item_id();
+        let mut log = ItemLog::new();
+        for (of, at) in [(1_000_000, 100), (50, 10)] {
+            log.apply(ItemOp::Retime { item_id: id, of, at });
+        }
+        log.apply(add(id, 1_000_000));
+        log.apply(add(id, 200));
+        let retimed: Vec<u64> = log
+            .ops_for(0, &[id])
+            .iter()
+            .filter_map(|op| match op {
+                ItemOp::Retime { of, .. } => Some(*of),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(retimed, vec![1_000_000]);
+    }
+
+    /// A member still on a version this log retimed is told so: it gets the
+    /// retime along with this log's version.
+    #[test]
+    fn a_member_on_a_retimed_version_is_sent_the_retime() {
+        let id = crate::items::new_item_id();
+        let mut ours = ItemLog::new();
+        ours.apply(ItemOp::Retime {
+            item_id: id,
+            of: 1_000_000,
+            at: 100,
+        });
+        ours.apply(add(id, 1_000_000));
+        ours.apply(add(id, 200));
+        // They hold both versions, but no retime, so the far-future one wins.
+        let mut held = vec![add(id, 1_000_000), add(id, 200)];
+        let mut theirs = ItemLog::new();
+        for op in &held {
+            theirs.apply(op.clone());
+        }
+        assert_eq!(theirs.get(&id).unwrap().modified_at, 1_000_000);
+
+        let list = theirs.id_lists(0, bucket_of(&id), None, None, true, 100).remove(0);
+        let comparison = ours.compare(0, &list);
+        assert!(comparison.wanted.is_empty(), "their version counts as older");
+        assert_eq!(comparison.outdated, vec![id]);
+
+        let ops = ours.ops_for(0, &comparison.outdated);
+        assert!(matches!(ops[0], ItemOp::Retime { .. }), "the retime comes first");
+        for op in ops {
+            held.push(op.clone());
+            if let crate::items::Applied::Reconsider(item_id) = theirs.apply(op) {
+                let versions = held.iter().filter_map(|op| match op {
+                    ItemOp::Add(item) => Some(item.clone()),
+                    _ => None,
+                });
+                theirs.reconsider(&item_id, versions);
+            }
+        }
+        assert_eq!(theirs.get(&id).unwrap().modified_at, 200);
+        assert_eq!(theirs.bucket_hashes(0), ours.bucket_hashes(0));
     }
 
     fn log(ops: impl IntoIterator<Item = ItemOp>) -> ItemLog {

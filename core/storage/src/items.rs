@@ -84,7 +84,12 @@ impl ItemOpStore {
         for (seq, nonce, ciphertext) in rows {
             let plaintext = crate::open(&self.key, &nonce, &ciphertext)?;
             let op: ItemOp = wire::decode(&plaintext).map_err(|_| StorageError::Malformed)?;
-            if matches!(&op, ItemOp::Add(item) if item_ids.contains(&item.item_id)) {
+            let item_id = match &op {
+                ItemOp::Add(item) => Some(item.item_id),
+                ItemOp::Retime { item_id, .. } => Some(*item_id),
+                _ => None,
+            };
+            if item_id.is_some_and(|item_id| item_ids.contains(&item_id)) {
                 tx.execute("DELETE FROM item_ops WHERE seq = ?1", params![seq])?;
             }
         }

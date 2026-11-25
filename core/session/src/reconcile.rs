@@ -171,6 +171,14 @@ impl Session {
                         };
                         (comparison, answer)
                     };
+                    if !comparison.outdated.is_empty() {
+                        // Bounded like a request, so the answers don't push
+                        // each other out of the mailbox. Digests bring the rest.
+                        let mut outdated = comparison.outdated;
+                        outdated.truncate(self.want_batch().await);
+                        let ops = self.engine.lock().await.ops_for_items(now_ms(), &outdated);
+                        self.send_items_to(sender, ops).await;
+                    }
                     if !comparison.wanted.is_empty() {
                         let mut reconciling = self.reconciling.lock().unwrap();
                         let lacking = reconciling.lacking.entry(sender).or_default();

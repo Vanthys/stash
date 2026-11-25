@@ -338,7 +338,7 @@ impl Session {
                     let sealed = engine.seal_for_all_members(&LogEntry::Item(op));
                     sealed_ops.push((sealed, Change::Removed(item_id)));
                 }
-                ItemOp::NameGroup { .. } => {
+                ItemOp::NameGroup { .. } | ItemOp::Retime { .. } => {
                     let sealed = engine.seal_for_all_members(&LogEntry::Item(op));
                     sealed_ops.push((sealed, Change::None));
                 }
