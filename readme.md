@@ -67,6 +67,17 @@ just test    # Rust tests (just test-app for Flutter tests, just lint for both l
 
 The FFI bindings (`bridge/src/frb_generated.rs`, `app/lib/src/rust/`) are generated and gitignored; `build`/`test`/`run` regenerate them automatically when missing or when anything in `bridge/src/api/` changed. App code imports them through `app/lib/src/rust_api.dart`.
 
+Android release builds are signed with the key in `app/android/key.properties` (gitignored), and fall back to the debug key without it:
+
+```properties
+storeFile=C:/path/to/stash-release.jks
+storePassword=...
+keyAlias=stash
+keyPassword=...
+```
+
+Android only installs updates signed with the same key, so keep the keystore and its passwords backed up outside the repo.
+
 Releases: release-please keeps a release PR open on `dev`. Merging it tags the release and opens the `dev` → `main` PR; see [docs/technical.md](docs/technical.md) on versioning.
 
 The Rust workspace (`core/*`, `bridge/`, `server/`) backs the Flutter app in `app/`. See [docs/layout.md](docs/layout.md) for what lives where, and the `justfile` for all tasks.
