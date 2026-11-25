@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -11,6 +10,8 @@ import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../core/ui/platform.dart';
+import '../../core/ui/snack.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
@@ -20,7 +21,7 @@ import '../../core/utils/svg.dart';
 import 'audio_wave_view.dart';
 
 /// Mobile has no user-visible filesystem to save into; the share sheet is the save action there.
-bool get _useShareSheet => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+bool get _useShareSheet => isMobile;
 
 /// Matches what `saveAttachment` does: share on mobile, write a file elsewhere.
 IconData get saveIcon => _useShareSheet ? Icons.ios_share : Icons.save_alt;
@@ -33,9 +34,7 @@ Future<void> saveAttachment(
 ) async {
   final model = context.read<ItemsModel>();
   final messenger = ScaffoldMessenger.of(context);
-  void unavailable() => messenger.showSnackBar(
-    const SnackBar(content: Text('Attachment unavailable')),
-  );
+  void unavailable() => messenger.showMessage('Attachment unavailable');
   try {
     if (_useShareSheet) {
       final path = await model.attachmentTempFilePath(itemId, attachment);
@@ -76,9 +75,7 @@ Future<void> saveAttachment(
         } on FileSystemException {
           // Never created.
         }
-        messenger.showSnackBar(
-          SnackBar(content: Text("Couldn't save: ${e.message}")),
-        );
+        messenger.showMessage("Couldn't save: ${e.message}");
         return;
       }
       messenger.showSnackBar(
@@ -97,7 +94,7 @@ Future<void> saveAttachment(
       model.releaseAttachmentTempFile(temp);
     }
   } on ApiError catch (e) {
-    messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    messenger.showMessage(e.message);
   }
 }
 

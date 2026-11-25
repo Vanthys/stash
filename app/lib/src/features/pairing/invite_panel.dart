@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/ui/notice.dart';
 import '../../core/utils/describe_error.dart';
 import 'nearby_pairing.dart';
 import 'pair_envelope.dart';

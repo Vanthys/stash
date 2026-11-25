@@ -1,5 +1,6 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+
+import 'ui/platform.dart';
 
 /// `amoled` makes the dark background pure black, with containers slightly
 /// lifted so they stay distinguishable. `systemScheme` overrides `seedColor`
@@ -29,12 +30,7 @@ ThemeData stashTheme(
     );
   }
   // Mobile sizes look oversized with a mouse, so desktop app bars are denser.
-  final desktop = switch (defaultTargetPlatform) {
-    TargetPlatform.windows ||
-    TargetPlatform.linux ||
-    TargetPlatform.macOS => !kIsWeb,
-    _ => false,
-  };
+  final desktop = isDesktop;
   return ThemeData(
     brightness: brightness,
     colorScheme: scheme,

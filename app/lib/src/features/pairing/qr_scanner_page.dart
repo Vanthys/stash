@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_zxing/flutter_zxing.dart';
 
+import '../../core/ui/notice.dart';
 import 'pair_envelope.dart';
 
 class QrScannerPage extends StatefulWidget {
@@ -65,14 +66,9 @@ class _QrScannerPageState extends State<QrScannerPage> {
           if (_decodeError != null)
             Align(
               alignment: Alignment.bottomCenter,
-              child: Container(
-                margin: const EdgeInsets.all(16),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.errorContainer,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(_decodeError!, textAlign: TextAlign.center),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Notice(_decodeError!, isError: true),
               ),
             ),
         ],

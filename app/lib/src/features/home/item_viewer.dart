@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/ui/confirm.dart';
+import '../../core/ui/snack.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/format_bytes.dart';
@@ -75,37 +77,13 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => controller?.dispose());
   }
 
-  Future<bool> _confirm(
-    String title,
-    String content,
-    String confirmLabel,
-  ) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: Text(content),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(confirmLabel),
-          ),
-        ],
-      ),
-    );
-    return confirmed == true;
-  }
-
   Future<void> _cancelEditing() async {
     if (_dirty &&
-        !await _confirm(
-          'Discard changes?',
-          'Your edits will be lost.',
-          'Discard',
+        !await confirm(
+          context,
+          title: 'Discard changes?',
+          content: 'Your edits will be lost.',
+          confirmLabel: 'Discard',
         )) {
       return;
     }
@@ -121,10 +99,11 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     // Saving is last-write-wins on the whole text.
     if (!_removed &&
         _text != _editBase &&
-        !await _confirm(
-          'Changed elsewhere',
-          'This text was edited on another device while you were editing. Saving replaces that version with yours.',
-          'Overwrite',
+        !await confirm(
+          context,
+          title: 'Changed elsewhere',
+          content: 'This text was edited on another device while you were editing. Saving replaces that version with yours.',
+          confirmLabel: 'Overwrite',
         )) {
       return;
     }
@@ -139,19 +118,12 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
       if (saved) {
         _stopEditing();
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'This item was deleted, so your changes could not be saved',
-            ),
-          ),
+        context.showSnack(
+          'This item was deleted, so your changes could not be saved',
         );
       }
     } on ApiError catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.message)));
-      }
+      if (mounted) context.showSnack(e.message);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -159,20 +131,14 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
 
   Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: _text));
-    if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Copied')));
-    }
+    if (mounted) context.showSnack('Copied');
   }
 
   Future<void> _openLink() async {
     final uri = Uri.tryParse(_text.trim());
     if (uri == null ||
         !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Could not open link')));
-      }
+      if (mounted) context.showSnack('Could not open link');
     }
   }
 
@@ -191,10 +157,11 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
       canPop: !_dirty,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
-        if (await _confirm(
-              'Discard changes?',
-              'Your edits will be lost.',
-              'Discard',
+        if (await confirm(
+              context,
+              title: 'Discard changes?',
+              content: 'Your edits will be lost.',
+              confirmLabel: 'Discard',
             ) &&
             context.mounted) {
           _stopEditing();

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/ui/item_kind.dart';
 import '../../core/utils/format_bytes.dart';
 import 'attachment_thumbnail.dart';
 import 'attachment_viewer.dart';
@@ -34,7 +35,7 @@ class AttachmentTile extends StatelessWidget {
         dimension: 48,
         child: hasThumbnail(attachment)
             ? AttachmentThumbnail(itemId: item.id, attachment: attachment)
-            : Icon(kindIcon(attachment.kind)),
+            : Icon(attachment.kind.icon),
       ),
       title: Text(attachment.name, overflow: TextOverflow.ellipsis),
       subtitle: FutureBuilder(

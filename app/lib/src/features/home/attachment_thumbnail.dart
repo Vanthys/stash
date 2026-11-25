@@ -5,20 +5,11 @@ import 'package:provider/provider.dart';
 import '../../core/services/attachment_store.dart';
 import '../../core/services/previews.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/ui/item_kind.dart';
 import '../../core/utils/audio_wave.dart';
 import 'audio_wave_view.dart';
 
 export '../../core/services/attachment_store.dart' show hasThumbnail;
-
-IconData kindIcon(ItemKind kind) => switch (kind) {
-  ItemKind.link => Icons.link,
-  ItemKind.image => Icons.image_outlined,
-  ItemKind.video => Icons.videocam_outlined,
-  ItemKind.audio => Icons.audiotrack_outlined,
-  ItemKind.pdf => Icons.picture_as_pdf_outlined,
-  ItemKind.file => Icons.attach_file,
-  ItemKind.text => Icons.notes,
-};
 
 /// An attachment's thumbnail, filling its box. Shows the ThumbHash preview
 /// right away and fades to the real thumbnail once it's ready. Attachments
@@ -133,7 +124,7 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
               } else if (snapshot.connectionState == ConnectionState.done) {
                 child = Center(
                   key: const ValueKey('icon'),
-                  child: Icon(kindIcon(kind), size: 28),
+                  child: Icon(kind.icon, size: 28),
                 );
               } else {
                 child = const Center(
@@ -178,7 +169,7 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(kindIcon(_attachment.kind), size: 24),
+          Icon(_attachment.kind.icon, size: 24),
           const SizedBox(height: 4),
           Expanded(
             child: Text(

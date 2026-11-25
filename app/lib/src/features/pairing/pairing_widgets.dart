@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../../core/ui/snack.dart';
 import '../../core/utils/describe_error.dart';
 import 'pair_envelope.dart';
 import 'qr_scanner_page.dart';
@@ -33,11 +34,7 @@ class PairingCode extends StatelessWidget {
         TextButton.icon(
           onPressed: () async {
             await Clipboard.setData(ClipboardData(text: code));
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Copied to clipboard')),
-              );
-            }
+            if (context.mounted) context.showSnack('Copied to clipboard');
           },
           icon: const Icon(Icons.copy, size: 16),
           label: const Text('Copy code'),
@@ -67,35 +64,6 @@ class OrUseACode extends StatelessWidget {
           ),
           const Expanded(child: Divider()),
         ],
-      ),
-    );
-  }
-}
-
-class Notice extends StatelessWidget {
-  final String text;
-  final bool isError;
-
-  const Notice(this.text, {super.key, this.isError = false});
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: isError ? scheme.errorContainer : scheme.secondaryContainer,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(
-        text,
-        textAlign: TextAlign.center,
-        style: TextStyle(
-          color: isError
-              ? scheme.onErrorContainer
-              : scheme.onSecondaryContainer,
-        ),
       ),
     );
   }

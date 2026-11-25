@@ -3,6 +3,8 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/ui/confirm.dart';
+import '../../core/ui/snack.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
 import 'relay_page.dart';
@@ -122,10 +124,7 @@ class _SyncSection extends StatelessWidget {
             try {
               await service.setLanSync(on);
             } catch (e) {
-              if (context.mounted) {
-                ScaffoldMessenger.of(context)
-                    .showSnackBar(SnackBar(content: Text('$e')));
-              }
+              if (context.mounted) context.showSnack('$e');
             }
           },
         ),
@@ -150,9 +149,7 @@ class _SyncSection extends StatelessWidget {
                     await service.syncNow();
                   } on ApiError catch (e) {
                     if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Sync failed: ${e.message}')),
-                      );
+                      context.showSnack('Sync failed: ${e.message}');
                     }
                   }
                 },
@@ -210,36 +207,21 @@ class _SyncSection extends StatelessWidget {
     bool on,
   ) async {
     if (!on) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Turn off background sync?'),
-          content: const Text(
+      final confirmed = await confirm(
+        context,
+        title: 'Turn off background sync?',
+        content:
             "Your other devices won't count on this one reading the relay. "
             'It gets their changes when you tap Sync now or when both are on '
             'the same network, so it can fall behind.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Turn off'),
-            ),
-          ],
-        ),
+        confirmLabel: 'Turn off',
       );
-      if (confirmed != true) return;
+      if (!confirmed) return;
     }
     try {
       await service.setBackgroundSync(on);
     } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$e')));
-      }
+      if (context.mounted) context.showSnack('$e');
     }
   }
 }

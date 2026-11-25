@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
+import '../ui/platform.dart';
 import '../utils/describe_error.dart';
 import 'stash_service.dart';
 
@@ -16,7 +17,7 @@ class ShareIntentService {
   ShareIntentService(this._stash);
 
   /// The plugin throws `MissingPluginException` elsewhere.
-  bool get _isSupported => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+  bool get _isSupported => isMobile;
 
   /// Reads the share that cold-started the app without consuming it. Safe
   /// before the stash is ready.

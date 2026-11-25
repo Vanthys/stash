@@ -7,6 +7,9 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/ui/confirm.dart';
+import '../../core/ui/item_kind.dart';
+import '../../core/ui/snack.dart';
 import '../../core/utils/relative_time.dart';
 import 'attachment_thumbnail.dart';
 import 'attachment_viewer.dart';
@@ -38,20 +41,14 @@ class ItemCard extends StatelessWidget {
 
   Future<void> _copy(BuildContext context) async {
     await Clipboard.setData(ClipboardData(text: item.text));
-    if (context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Copied')));
-    }
+    if (context.mounted) context.showSnack('Copied');
   }
 
   Future<void> _openLink(BuildContext context) async {
     final uri = Uri.tryParse(item.text.trim());
     if (uri == null ||
         !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Could not open link')));
-      }
+      if (context.mounted) context.showSnack('Could not open link');
     }
   }
 
@@ -264,7 +261,7 @@ class ItemCard extends StatelessWidget {
           children: [
             // Links draw their own icon, attachments their thumbnails.
             if (_kind == ItemKind.text && item.attachments.isEmpty) ...[
-              const Icon(Icons.notes, size: 28),
+              Icon(ItemKind.text.icon, size: 28),
               const SizedBox(height: 8),
             ],
             Expanded(child: _content(context)),
@@ -318,23 +315,12 @@ class ItemCard extends StatelessWidget {
 
 Future<void> confirmRemoveItem(BuildContext context, String id) async {
   final service = context.read<ItemsModel>();
-  final confirmed = await showDialog<bool>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('Remove item?'),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: const Text('Cancel'),
-        ),
-        TextButton(
-          onPressed: () => Navigator.pop(context, true),
-          child: const Text('Remove'),
-        ),
-      ],
-    ),
+  final confirmed = await confirm(
+    context,
+    title: 'Remove item?',
+    confirmLabel: 'Remove',
   );
-  if (confirmed == true) await service.removeItem(id);
+  if (confirmed) await service.removeItem(id);
 }
 
 /// Up to four attachments in a grid, the last one marked with how many more there are.

@@ -6,6 +6,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/ui/snack.dart';
 import '../../core/utils/describe_error.dart';
 
 /// Never shows the relay passphrase or key material.
@@ -64,11 +65,9 @@ class _DebugBodyState extends State<DebugBody> {
   Future<void> _run(String what, Future<String> Function() action) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      messenger.showSnackBar(SnackBar(content: Text(await action())));
+      messenger.showMessage(await action());
     } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(content: Text('$what failed: ${describeError(e)}')),
-      );
+      messenger.showMessage('$what failed: ${describeError(e)}');
     }
   }
 
@@ -110,11 +109,7 @@ class _DebugBodyState extends State<DebugBody> {
                 onPressed: () async {
                   final text = rows.map((r) => '${r.$1}: ${r.$2}').join('\n');
                   await Clipboard.setData(ClipboardData(text: text));
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Diagnostics copied')),
-                    );
-                  }
+                  if (context.mounted) context.showSnack('Diagnostics copied');
                 },
                 icon: const Icon(Icons.copy),
                 label: const Text('Copy diagnostics'),

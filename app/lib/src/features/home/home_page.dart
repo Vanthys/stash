@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/ui/confirm.dart';
+import '../../core/ui/snack.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/services/tray_service.dart';
@@ -39,8 +41,7 @@ class _HomePageState extends State<HomePage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final notice = context.read<StashService>().takeNotice();
       if (notice != null && mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(notice)));
+        context.showSnack(notice);
       }
     });
   }
@@ -274,26 +275,13 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _confirmReset(BuildContext context) async {
     final stash = context.read<StashService>();
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Reset this device?'),
-        content: const Text(
-          'Deletes all local data. Items stay on the devices still in the stash.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Reset'),
-          ),
-        ],
-      ),
+    final confirmed = await confirm(
+      context,
+      title: 'Reset this device?',
+      content: 'Deletes all local data. Items stay on the devices still in the stash.',
+      confirmLabel: 'Reset',
     );
-    if (confirmed == true) await stash.resetLocalData();
+    if (confirmed) await stash.resetLocalData();
   }
 
   Future<void> _syncNow(BuildContext context) async {
@@ -301,10 +289,7 @@ class _HomePageState extends State<HomePage> {
     try {
       await service.syncNow();
     } on ApiError catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Sync failed: ${e.message}')));
-      }
+      if (context.mounted) context.showSnack('Sync failed: ${e.message}');
     }
   }
 }

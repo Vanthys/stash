@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/ui/snack.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
@@ -263,11 +264,7 @@ class _RelayEditPageState extends State<RelayEditPage> {
     final service = context.read<StashService>();
     final url = normalizeRelayUrl(_urlController.text);
     if (url != null && !looksLikeUrl(url)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Enter a full http(s):// relay URL, or leave it blank'),
-        ),
-      );
+      context.showSnack('Enter a full http(s):// relay URL, or leave it blank');
       return;
     }
     setState(() => _saving = true);
@@ -278,15 +275,11 @@ class _RelayEditPageState extends State<RelayEditPage> {
         url: url,
         passphrase: normalizeRelayPassphrase(_passphraseController.text),
       );
-      messenger.showSnackBar(
-        const SnackBar(content: Text('Relay settings saved and applied')),
-      );
+      messenger.showMessage('Relay settings saved and applied');
       navigator.pop();
     } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text('Could not apply relay settings: ${describeError(e)}'),
-        ),
+      messenger.showMessage(
+        'Could not apply relay settings: ${describeError(e)}',
       );
     } finally {
       if (mounted) setState(() => _saving = false);

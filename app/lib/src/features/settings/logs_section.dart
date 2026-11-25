@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/services/app_log.dart';
+import '../../core/ui/snack.dart';
 
 class LogsBody extends StatelessWidget {
   const LogsBody({super.key});
@@ -35,9 +36,7 @@ class LogsBody extends StatelessWidget {
                               ClipboardData(text: log.text),
                             );
                             if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('Logs copied')),
-                              );
+                              context.showSnack('Logs copied');
                             }
                           },
                     icon: const Icon(Icons.copy, size: 18),

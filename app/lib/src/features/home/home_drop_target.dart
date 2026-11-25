@@ -1,13 +1,13 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:mime/mime.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/ui/platform.dart';
+import '../../core/ui/snack.dart';
 
 class HomeDropTarget extends StatefulWidget {
   final Widget child;
@@ -21,8 +21,7 @@ class HomeDropTarget extends StatefulWidget {
 class _HomeDropTargetState extends State<HomeDropTarget> {
   bool _dragging = false;
 
-  bool get _supportsDrop =>
-      !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+  bool get _supportsDrop => isDesktop;
 
   /// Everything dropped at once becomes one item.
   Future<void> _handleDrop(DropDoneDetails details) async {
@@ -41,11 +40,7 @@ class _HomeDropTargetState extends State<HomeDropTarget> {
         ],
       );
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to add the dropped files: $e')),
-        );
-      }
+      if (mounted) context.showSnack('Failed to add the dropped files: $e');
     }
   }
 
