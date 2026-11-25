@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/ui/actions.dart';
 import '../../core/ui/confirm.dart';
 import '../../core/ui/snack.dart';
 import '../../core/widgets/title_bar.dart';
@@ -184,7 +185,7 @@ class _HomePageState extends State<HomePage> {
                       ),
                     Expanded(
                       child: RefreshIndicator(
-                        onRefresh: () => _syncNow(context),
+                        onRefresh: () => syncNowAndReport(context),
                         child: HomeDropTarget(
                           child: ItemGrid(
                             groups: items.results,
@@ -235,7 +236,7 @@ class _HomePageState extends State<HomePage> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.sync),
-          onPressed: syncing ? null : () => _syncNow(context),
+          onPressed: syncing ? null : () => syncNowAndReport(context),
         ),
         IconButton(
           tooltip: 'Settings',
@@ -282,15 +283,6 @@ class _HomePageState extends State<HomePage> {
       confirmLabel: 'Reset',
     );
     if (confirmed) await stash.resetLocalData();
-  }
-
-  Future<void> _syncNow(BuildContext context) async {
-    final service = context.read<SyncModel>();
-    try {
-      await service.syncNow();
-    } on ApiError catch (e) {
-      if (context.mounted) context.showSnack('Sync failed: ${e.message}');
-    }
   }
 }
 

@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/ui/actions.dart';
 import '../../core/ui/confirm.dart';
 import '../../core/ui/snack.dart';
 import '../../core/widgets/title_bar.dart';
@@ -129,19 +129,6 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     }
   }
 
-  Future<void> _copy() async {
-    await Clipboard.setData(ClipboardData(text: _text));
-    if (mounted) context.showSnack('Copied');
-  }
-
-  Future<void> _openLink() async {
-    final uri = Uri.tryParse(_text.trim());
-    if (uri == null ||
-        !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      if (mounted) context.showSnack('Could not open link');
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final service = context.watch<ItemsModel>();
@@ -260,13 +247,13 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
             IconButton(
               tooltip: 'Copy',
               icon: const Icon(Icons.copy),
-              onPressed: _copy,
+              onPressed: () => copyText(context, _text),
             ),
           if (item.kind == ItemKind.link)
             IconButton(
               tooltip: 'Open',
               icon: const Icon(Icons.open_in_new),
-              onPressed: _openLink,
+              onPressed: () => openLink(context, _text),
             ),
         ],
       ),
@@ -360,7 +347,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
           if (uri != null)
             LinkPreviewCard(uri: uri, fallback: const SizedBox.shrink()),
           InkWell(
-            onTap: _openLink,
+            onTap: () => openLink(context, _text),
             child: Text(
               item.text,
               style: TextStyle(

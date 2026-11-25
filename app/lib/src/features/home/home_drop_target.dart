@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
-import 'package:mime/mime.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
@@ -21,7 +20,7 @@ class HomeDropTarget extends StatefulWidget {
 class _HomeDropTargetState extends State<HomeDropTarget> {
   bool _dragging = false;
 
-  bool get _supportsDrop => isDesktop;
+  bool get _supportsDrop => hostIsDesktop;
 
   /// Everything dropped at once becomes one item.
   Future<void> _handleDrop(DropDoneDetails details) async {
@@ -31,9 +30,8 @@ class _HomeDropTargetState extends State<HomeDropTarget> {
       await service.addItem(
         files: [
           for (final file in details.files)
-            NewAttachment(
+            NewAttachment.fromFile(
               name: file.name,
-              mimeType: lookupMimeType(file.name) ?? 'application/octet-stream',
               readBytes: file.readAsBytes,
               path: file.path,
             ),

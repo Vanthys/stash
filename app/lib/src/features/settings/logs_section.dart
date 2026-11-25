@@ -1,8 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../core/services/app_log.dart';
-import '../../core/ui/snack.dart';
+import '../../core/ui/actions.dart';
 
 class LogsBody extends StatelessWidget {
   const LogsBody({super.key});
@@ -32,12 +31,11 @@ class LogsBody extends StatelessWidget {
                     onPressed: count == 0
                         ? null
                         : () async {
-                            await Clipboard.setData(
-                              ClipboardData(text: log.text),
+                            await copyText(
+                              context,
+                              log.text,
+                              message: 'Logs copied',
                             );
-                            if (context.mounted) {
-                              context.showSnack('Logs copied');
-                            }
                           },
                     icon: const Icon(Icons.copy, size: 18),
                     label: const Text('Copy'),

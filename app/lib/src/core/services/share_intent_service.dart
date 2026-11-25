@@ -17,7 +17,7 @@ class ShareIntentService {
   ShareIntentService(this._stash);
 
   /// The plugin throws `MissingPluginException` elsewhere.
-  bool get _isSupported => isMobile;
+  bool get _isSupported => hostIsMobile;
 
   /// Reads the share that cold-started the app without consuming it. Safe
   /// before the stash is ready.
@@ -58,9 +58,9 @@ class ShareIntentService {
       for (final file in shared)
         if (file.type != SharedMediaType.text &&
             file.type != SharedMediaType.url)
-          NewAttachment(
+          NewAttachment.fromFile(
             name: file.path.split(Platform.pathSeparator).last,
-            mimeType: file.mimeType ?? 'application/octet-stream',
+            mimeType: file.mimeType,
             readBytes: File(file.path).readAsBytes,
             path: file.path,
           ),

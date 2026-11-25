@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' show File;
 
 import 'package:flutter/foundation.dart';
+import 'package:mime/mime.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../rust_api.dart';
@@ -438,6 +439,15 @@ class NewAttachment {
     required this.readBytes,
     this.path,
   });
+
+  /// A file to attach. Without [mimeType], the type is guessed from [name].
+  NewAttachment.fromFile({
+    required this.name,
+    required this.readBytes,
+    this.path,
+    String? mimeType,
+  }) : mimeType =
+           mimeType ?? lookupMimeType(name) ?? 'application/octet-stream';
 
   final String name;
   final String mimeType;

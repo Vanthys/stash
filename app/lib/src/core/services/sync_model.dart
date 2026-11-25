@@ -206,7 +206,7 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (!isMobile) return;
+    if (!hostIsMobile) return;
     switch (state) {
       case AppLifecycleState.paused:
         _inBackground = true;

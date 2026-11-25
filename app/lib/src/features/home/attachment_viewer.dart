@@ -21,7 +21,7 @@ import '../../core/utils/svg.dart';
 import 'audio_wave_view.dart';
 
 /// Mobile has no user-visible filesystem to save into; the share sheet is the save action there.
-bool get _useShareSheet => isMobile;
+bool get _useShareSheet => hostIsMobile;
 
 /// Matches what `saveAttachment` does: share on mobile, write a file elsewhere.
 IconData get saveIcon => _useShareSheet ? Icons.ios_share : Icons.save_alt;

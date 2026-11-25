@@ -1,11 +1,11 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/ui/actions.dart';
 import '../../core/ui/snack.dart';
 import '../../core/utils/describe_error.dart';
 
@@ -108,8 +108,7 @@ class _DebugBodyState extends State<DebugBody> {
               FilledButton.tonalIcon(
                 onPressed: () async {
                   final text = rows.map((r) => '${r.$1}: ${r.$2}').join('\n');
-                  await Clipboard.setData(ClipboardData(text: text));
-                  if (context.mounted) context.showSnack('Diagnostics copied');
+                  await copyText(context, text, message: 'Diagnostics copied');
                 },
                 icon: const Icon(Icons.copy),
                 label: const Text('Copy diagnostics'),
@@ -123,14 +122,6 @@ class _DebugBodyState extends State<DebugBody> {
                       }),
                 icon: const Icon(Icons.sync),
                 label: const Text('Sync now'),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => _run('Resend', () async {
-                  final n = await service.sync.resyncAll();
-                  return 'Resent $n item${n == 1 ? '' : 's'}';
-                }),
-                icon: const Icon(Icons.upload),
-                label: const Text('Resend all items'),
               ),
             ],
           ),

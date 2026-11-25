@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/ui/actions.dart';
 import '../../core/ui/confirm.dart';
 import '../../core/ui/snack.dart';
 import '../../core/utils/format_bytes.dart';
@@ -142,17 +143,7 @@ class _SyncSection extends StatelessWidget {
           trailing: service.syncing
               ? const CircularProgressIndicator()
               : const Icon(Icons.chevron_right),
-          onTap: service.syncing
-              ? null
-              : () async {
-                  try {
-                    await service.syncNow();
-                  } on ApiError catch (e) {
-                    if (context.mounted) {
-                      context.showSnack('Sync failed: ${e.message}');
-                    }
-                  }
-                },
+          onTap: service.syncing ? null : () => syncNowAndReport(context),
         ),
         if (context.watch<StashService>().hasRelay)
           ExpansionTile(

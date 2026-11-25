@@ -3,10 +3,9 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
-import '../../core/ui/snack.dart';
+import '../../core/ui/actions.dart';
 import '../../core/utils/describe_error.dart';
 import 'pair_envelope.dart';
 import 'qr_scanner_page.dart';
@@ -32,10 +31,8 @@ class PairingCode extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         TextButton.icon(
-          onPressed: () async {
-            await Clipboard.setData(ClipboardData(text: code));
-            if (context.mounted) context.showSnack('Copied to clipboard');
-          },
+          onPressed: () =>
+              copyText(context, code, message: 'Copied to clipboard'),
           icon: const Icon(Icons.copy, size: 16),
           label: const Text('Copy code'),
         ),

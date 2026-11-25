@@ -2,14 +2,12 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/ui/actions.dart';
 import '../../core/ui/confirm.dart';
 import '../../core/ui/item_kind.dart';
-import '../../core/ui/snack.dart';
 import '../../core/utils/relative_time.dart';
 import 'attachment_thumbnail.dart';
 import 'attachment_viewer.dart';
@@ -38,19 +36,6 @@ class ItemCard extends StatelessWidget {
   const ItemCard({super.key, required this.item});
 
   ItemKind get _kind => item.kind;
-
-  Future<void> _copy(BuildContext context) async {
-    await Clipboard.setData(ClipboardData(text: item.text));
-    if (context.mounted) context.showSnack('Copied');
-  }
-
-  Future<void> _openLink(BuildContext context) async {
-    final uri = Uri.tryParse(item.text.trim());
-    if (uri == null ||
-        !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      if (context.mounted) context.showSnack('Could not open link');
-    }
-  }
 
   Widget _content(BuildContext context) {
     final attachments = item.attachments;
@@ -184,7 +169,7 @@ class ItemCard extends StatelessWidget {
         ),
         if (item.text.isNotEmpty)
           PopupMenuItem(
-            value: () => _copy(context),
+            value: () => copyText(context, item.text),
             child: const ListTile(
               leading: Icon(Icons.copy),
               title: Text('Copy'),
@@ -193,7 +178,7 @@ class ItemCard extends StatelessWidget {
           ),
         if (_kind == ItemKind.link)
           PopupMenuItem(
-            value: () => _openLink(context),
+            value: () => openLink(context, item.text),
             child: const ListTile(
               leading: Icon(Icons.open_in_new),
               title: Text('Open link'),

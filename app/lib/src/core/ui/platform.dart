@@ -1,4 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
+
+// isDesktop follows defaultTargetPlatform, which tests and debug overrides
+// can change: use it for how the UI looks. hostIsDesktop and
+// hostIsMobile ask the real OS: use them for native plugins and OS behaviour.
 
 /// Windows, Linux or macOS, not the web.
 bool get isDesktop =>
@@ -10,10 +16,9 @@ bool get isDesktop =>
       _ => false,
     };
 
-/// Android or iOS, not the web.
-bool get isMobile =>
-    !kIsWeb &&
-    switch (defaultTargetPlatform) {
-      TargetPlatform.android || TargetPlatform.iOS => true,
-      _ => false,
-    };
+/// Running on Windows, Linux or macOS, whatever the UI pretends to be.
+bool get hostIsDesktop =>
+    !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+
+/// Running on Android or iOS, whatever the UI pretends to be.
+bool get hostIsMobile => !kIsWeb && (Platform.isAndroid || Platform.isIOS);

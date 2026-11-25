@@ -6,6 +6,7 @@ import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/looks_like_url.dart';
+import '../../core/widgets/relay_fields.dart';
 
 /// How a new stash's devices reach each other: the same network, a relay,
 /// or both.
@@ -34,7 +35,6 @@ class NetworkStep extends StatefulWidget {
 }
 
 class _NetworkStepState extends State<NetworkStep> {
-  bool _obscurePassphrase = true;
   bool _testing = false;
   String? _testResult;
   bool _testFailed = false;
@@ -120,31 +120,11 @@ class _NetworkStepState extends State<NetworkStep> {
         ),
         if (widget.useRelay) ...[
           const SizedBox(height: 8),
-          TextField(
-            controller: widget.relayUrlController,
-            onChanged: (_) => setState(() => _testResult = null),
-            decoration: const InputDecoration(
-              labelText: 'Relay URL',
-              hintText: 'https://relay.example.com',
-              border: OutlineInputBorder(),
-            ),
-            keyboardType: TextInputType.url,
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: widget.relayPassphraseController,
-            obscureText: _obscurePassphrase,
-            decoration: InputDecoration(
-              labelText: 'Passphrase (leave blank for a public relay)',
-              border: const OutlineInputBorder(),
-              suffixIcon: IconButton(
-                icon: Icon(
-                  _obscurePassphrase ? Icons.visibility_off : Icons.visibility,
-                ),
-                onPressed: () =>
-                    setState(() => _obscurePassphrase = !_obscurePassphrase),
-              ),
-            ),
+          RelayFields(
+            urlController: widget.relayUrlController,
+            passphraseController: widget.relayPassphraseController,
+            urlHint: 'https://relay.example.com',
+            onUrlChanged: (_) => setState(() => _testResult = null),
           ),
           const SizedBox(height: 8),
           Row(

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/ui/snack.dart';
+import '../../core/widgets/relay_fields.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
@@ -234,7 +235,6 @@ class RelayEditPage extends StatefulWidget {
 class _RelayEditPageState extends State<RelayEditPage> {
   final _urlController = TextEditingController();
   final _passphraseController = TextEditingController();
-  bool _obscurePassphrase = true;
   bool _loaded = false;
   bool _saving = false;
 
@@ -307,30 +307,11 @@ class _RelayEditPageState extends State<RelayEditPage> {
             style: TextStyle(fontSize: 12),
           ),
           const SizedBox(height: 16),
-          TextField(
-            controller: _urlController,
+          RelayFields(
+            urlController: _urlController,
+            passphraseController: _passphraseController,
+            urlLabel: 'Relay URL (leave blank for purely local use)',
             enabled: _loaded,
-            decoration: const InputDecoration(
-              labelText: 'Relay URL (leave blank for purely local use)',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _passphraseController,
-            enabled: _loaded,
-            obscureText: _obscurePassphrase,
-            decoration: InputDecoration(
-              labelText: 'Passphrase (leave blank for a public relay)',
-              border: const OutlineInputBorder(),
-              suffixIcon: IconButton(
-                icon: Icon(
-                  _obscurePassphrase ? Icons.visibility_off : Icons.visibility,
-                ),
-                onPressed: () =>
-                    setState(() => _obscurePassphrase = !_obscurePassphrase),
-              ),
-            ),
           ),
         ],
       ),
