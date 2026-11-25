@@ -12,6 +12,7 @@ import '../../core/services/stash_service.dart';
 import '../../core/services/tray_service.dart';
 import '../compose/compose.dart';
 import '../settings/settings_page.dart';
+import '../settings/whats_new.dart';
 import 'home_drop_target.dart';
 import 'item_grid.dart';
 import 'item_search_bar.dart';
@@ -44,6 +45,7 @@ class _HomePageState extends State<HomePage> {
       if (notice != null && mounted) {
         context.showSnack(notice);
       }
+      if (mounted) unawaited(showWhatsNewIfUpdated(context));
     });
   }
 

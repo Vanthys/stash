@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -9,6 +11,7 @@ import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/title_bar.dart';
 import '../pairing/invite_panel.dart';
 import '../pairing/join_panel.dart';
+import '../settings/whats_new.dart';
 import 'network_step.dart';
 
 /// The steps before the lifecycle takes over: joining and adding a first
@@ -37,6 +40,13 @@ class _OnboardingPageState extends State<OnboardingPage> {
   bool _useRelay = false;
   final _relayUrlController = TextEditingController();
   final _relayPassphraseController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    // A new device has nothing to compare against, so no "What's new".
+    unawaited(markCurrentReleaseSeen());
+  }
 
   @override
   void dispose() {

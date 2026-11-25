@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/services/stash_service.dart';
 import '../../core/widgets/app_logo.dart';
+import 'whats_new.dart';
 
 const _sourceUrl = 'https://github.com/vanthys/stash';
 
@@ -68,6 +69,14 @@ class _AboutBodyState extends State<AboutBody> {
           ),
         ),
         const SizedBox(height: 8),
+        ListTile(
+          leading: const Icon(Icons.new_releases_outlined),
+          title: const Text("What's new"),
+          subtitle: const Text('Changes in each release'),
+          onTap: () => Navigator.of(
+            context,
+          ).push(MaterialPageRoute(builder: (_) => const ReleaseNotesPage())),
+        ),
         ListTile(
           leading: const Icon(Icons.code),
           title: const Text('Source code'),
