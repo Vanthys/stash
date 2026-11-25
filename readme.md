@@ -1,7 +1,7 @@
 # Stash
 
 [![CI](https://github.com/Vanthys/stash/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/Vanthys/stash/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)
 ![Flutter](https://img.shields.io/badge/Flutter-stable-02569B?logo=flutter)
 
@@ -73,4 +73,4 @@ The Rust workspace (`core/*`, `bridge/`, `server/`) backs the Flutter app in `ap
 
 ## License
 
-[MIT](LICENSE)
+[AGPL-3.0-or-later](LICENSE). As AGPL section 7(e) allows, it grants no trademark rights to the name Stash or its logo: forks use their own.
