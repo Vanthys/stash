@@ -8,7 +8,8 @@ import '../../core/utils/describe_error.dart';
 import '../../core/utils/looks_like_url.dart';
 import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/title_bar.dart';
-import '../pairing/pairing_page.dart';
+import '../pairing/invite_panel.dart';
+import '../pairing/join_panel.dart';
 
 /// The steps before the lifecycle takes over: joining and adding a first
 /// device show while the lifecycle is `joining`, or `ready` with

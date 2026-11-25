@@ -4,7 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:stash/src/core/services/stash_providers.dart';
 import 'package:stash/src/core/services/stash_service.dart';
-import 'package:stash/src/features/pairing/pairing_page.dart';
+import 'package:stash/src/features/pairing/invite_panel.dart';
 import 'package:stash/src/rust_api.dart';
 
 const _fallback = 'Show a code for the new device to scan instead';
