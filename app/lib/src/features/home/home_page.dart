@@ -7,11 +7,14 @@ import 'package:provider/provider.dart';
 import '../../core/ui/actions.dart';
 import '../../core/ui/confirm.dart';
 import '../../core/ui/snack.dart';
+import '../../core/ui/status_banner.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/services/update_checker.dart';
 import '../../core/services/tray_service.dart';
 import '../compose/compose.dart';
 import '../settings/settings_page.dart';
+import '../settings/updates_section.dart';
 import '../settings/whats_new.dart';
 import 'home_drop_target.dart';
 import 'item_grid.dart';
@@ -114,6 +117,9 @@ class _HomePageState extends State<HomePage> {
     );
     final syncError = context.select<SyncModel, String?>((s) => s.syncError);
     final lanSyncOn = context.select<SyncModel, bool>((s) => s.lanSyncOn);
+    final update = context.select<UpdateChecker, UpdateInfo?>(
+      (u) => u.showBanner ? u.available : null,
+    );
     final syncing = context.select<SyncModel, bool>((s) => s.syncing);
     final hasItems = items.items.isNotEmpty;
     return PopScope(
@@ -150,7 +156,7 @@ class _HomePageState extends State<HomePage> {
                 body: Column(
                   children: [
                     if (removed)
-                      _StatusBanner(
+                      StatusBanner(
                         icon: Icons.person_off_outlined,
                         text:
                             'This device was removed from the stash and no longer syncs. '
@@ -161,7 +167,7 @@ class _HomePageState extends State<HomePage> {
                       )
                     // Without a relay, syncing on the network is a full setup.
                     else if (!hasRelay && !lanSyncOn)
-                      _StatusBanner(
+                      StatusBanner(
                         icon: Icons.cloud_off_outlined,
                         text: 'No relay and network sync is off — items stay on this device.',
                         actionLabel: 'Set up relay',
@@ -173,7 +179,7 @@ class _HomePageState extends State<HomePage> {
                         ),
                       )
                     else if (syncError != null)
-                      _StatusBanner(
+                      StatusBanner(
                         icon: Icons.sync_problem_outlined,
                         text: 'Background sync is failing: $syncError',
                         actionLabel: 'Relay settings',
@@ -184,6 +190,14 @@ class _HomePageState extends State<HomePage> {
                                 const SettingsPage(focusRelay: true),
                           ),
                         ),
+                      ),
+                    if (update != null)
+                      StatusBanner(
+                        icon: Icons.system_update_outlined,
+                        text: 'Stash ${update.version} is available',
+                        actionLabel: 'Details',
+                        onAction: () => showUpdateDialog(context, update),
+                        onClose: context.read<UpdateChecker>().dismiss,
                       ),
                     Expanded(
                       child: RefreshIndicator(
@@ -285,53 +299,6 @@ class _HomePageState extends State<HomePage> {
       confirmLabel: 'Reset',
     );
     if (confirmed) await stash.resetLocalData();
-  }
-}
-
-class _StatusBanner extends StatelessWidget {
-  final IconData icon;
-  final String text;
-  final String actionLabel;
-  final VoidCallback onAction;
-  final bool isError;
-
-  const _StatusBanner({
-    required this.icon,
-    required this.text,
-    required this.actionLabel,
-    required this.onAction,
-    this.isError = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final background = isError
-        ? scheme.errorContainer
-        : scheme.secondaryContainer;
-    final foreground = isError
-        ? scheme.onErrorContainer
-        : scheme.onSecondaryContainer;
-    return Material(
-      color: background,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-        child: Row(
-          children: [
-            Icon(icon, color: foreground, size: 20),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(text, style: TextStyle(color: foreground)),
-            ),
-            TextButton(
-              onPressed: onAction,
-              style: TextButton.styleFrom(foregroundColor: foreground),
-              child: Text(actionLabel),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 }
 

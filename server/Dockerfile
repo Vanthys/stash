@@ -16,6 +16,7 @@ COPY core core
 COPY server server
 COPY bridge bridge
 COPY desktop/tray desktop/tray
+COPY tools tools
 RUN cargo chef prepare --recipe-path recipe.json
 
 # Dependencies get their own layer, rebuilt only when Cargo.toml/.lock change.
@@ -27,6 +28,7 @@ COPY core core
 COPY server server
 COPY bridge bridge
 COPY desktop/tray desktop/tray
+COPY tools tools
 RUN cargo build --release -p stash-server
 # Scratch has no mkdir. The fixed uid lets a host bind mount be chowned to a
 # known id (`chown 10001:10001 server/data`), see compose.yml.

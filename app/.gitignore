@@ -60,3 +60,6 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Update server URL and public key for official builds, see the readme.
+/update.json

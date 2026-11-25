@@ -10,6 +10,7 @@ crate-type = ["cdylib", "staticlib", "lib"]
 
 [dependencies]
 stash-session = { path = "../core/session" }
+stash-crypto = { path = "../core/crypto" }
 stash-tray = { path = "../desktop/tray" }
 flutter_rust_bridge = "=2.13.0"
 base64 = "0.22.1"

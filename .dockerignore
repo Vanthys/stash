@@ -1,5 +1,5 @@
 # Build context for server/Dockerfile (`docker build -f server/Dockerfile .`)
-# only needs Cargo.toml/.lock, core/, server/, bridge/ and desktop/tray/
+# only needs Cargo.toml/.lock, core/, server/, bridge/, desktop/tray/ and tools/
 # (every workspace member must be present for cargo to load the workspace).
 target/
 .git/

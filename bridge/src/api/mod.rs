@@ -12,6 +12,7 @@ pub mod syncing;
 pub mod thumbnails;
 pub mod tray;
 pub mod types;
+pub mod updates;
 
 pub use types::*;
 

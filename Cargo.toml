@@ -12,6 +12,7 @@ members = [
     "desktop/tray",
     "bridge",
     "server",
+    "tools/release",
 ]
 
 [workspace.package]

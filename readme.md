@@ -78,9 +78,17 @@ keyPassword=...
 
 Android only installs updates signed with the same key, so keep the keystore and its passwords backed up outside the repo.
 
+Official builds check an update server for newer builds. `just build-app` and `just run` read its address and public key from `app/update.json` (gitignored); builds without the file never check:
+
+```json
+{ "STASH_UPDATE_URL": "https://updates.example.com", "STASH_UPDATE_KEY": "<public key>" }
+```
+
+The server holds `stable/latest.json` and `dev/latest.json`, which `stash-release` (`tools/release`) writes and signs: `cargo run -p stash-release -- keygen` makes the key pair once, and `add` puts a build into a channel's manifest, signed with the secret seed in `STASH_RELEASE_KEY`. Keep the seed secret and backed up: installed apps only accept manifests signed with it.
+
 Releases: release-please keeps a release PR open on `dev`. Merging it tags the release and opens the `dev` → `main` PR; see [docs/technical.md](docs/technical.md) on versioning.
 
-The Rust workspace (`core/*`, `bridge/`, `server/`) backs the Flutter app in `app/`. See [docs/layout.md](docs/layout.md) for what lives where, and the `justfile` for all tasks.
+The Rust workspace (`core/*`, `bridge/`, `server/`, `tools/`) backs the Flutter app in `app/`. See [docs/layout.md](docs/layout.md) for what lives where, and the `justfile` for all tasks.
 
 ## License
 

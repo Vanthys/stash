@@ -14,6 +14,7 @@ import 'src/core/services/stash_providers.dart';
 import 'src/core/services/stash_service.dart';
 import 'src/core/services/theme_settings.dart';
 import 'src/core/services/tray_service.dart';
+import 'src/core/services/update_checker.dart';
 import 'src/core/services/window_chrome.dart';
 import 'src/core/theme.dart';
 import 'src/core/utils/looks_like_url.dart';
@@ -61,6 +62,7 @@ class StashApp extends StatelessWidget {
         ...stashProviders(() => StashService()..bootstrap()),
         ChangeNotifierProvider.value(value: themeSettings),
         ChangeNotifierProvider(create: (_) => LinkPreviewService()..load()),
+        ChangeNotifierProvider(create: (_) => UpdateChecker()..load()),
         ChangeNotifierProvider.value(value: windowChrome),
         ChangeNotifierProvider.value(value: tray),
       ],
