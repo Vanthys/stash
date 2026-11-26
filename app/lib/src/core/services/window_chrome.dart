@@ -52,6 +52,7 @@ class WindowButtonLayout {
 class WindowChrome extends ChangeNotifier {
   static const _channel = MethodChannel('stash/window');
   static const _enabledKey = 'stash.custom_title_bar';
+  static const _startMenuKey = 'stash.start_menu_shortcut';
 
   /// Platforms whose runner implements the channel.
   static bool get platformHasChrome => isDesktop;
@@ -79,6 +80,10 @@ class WindowChrome extends ChangeNotifier {
   /// Windows: the taskbar uses the light theme, so tray icons should be dark.
   bool taskbarLight = false;
 
+  /// The portable Windows build's Start menu entry, on by default; null
+  /// where there is none to offer, like a build from `flutter run`.
+  bool? startMenuShortcut;
+
   bool get isActive => supported && enabled && !fullscreen;
 
   /// Awaited before `runApp`, so the frame is set before the window first shows.
@@ -93,6 +98,15 @@ class WindowChrome extends ChangeNotifier {
       if (supported) {
         await _channel.invokeMethod<void>('setCustomFrame', enabled);
       }
+      if (supported && defaultTargetPlatform == TargetPlatform.windows) {
+        // Also moves the entry along with a moved folder.
+        final on = prefs.getBool(_startMenuKey) ?? true;
+        final available = await _channel.invokeMethod<bool>(
+          'setStartMenuShortcut',
+          on,
+        );
+        startMenuShortcut = available == true ? on : null;
+      }
     } on MissingPluginException {
       supported = false;
     }
@@ -106,6 +120,15 @@ class WindowChrome extends ChangeNotifier {
     if (supported) await _channel.invokeMethod<void>('setCustomFrame', on);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_enabledKey, on);
+  }
+
+  Future<void> setStartMenuShortcut(bool on) async {
+    if (startMenuShortcut == null || on == startMenuShortcut) return;
+    startMenuShortcut = on;
+    notifyListeners();
+    await _channel.invokeMethod<bool>('setStartMenuShortcut', on);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_startMenuKey, on);
   }
 
   Future<void> startDrag() => _channel.invokeMethod<void>('startDrag');

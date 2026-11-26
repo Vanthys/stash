@@ -1,52 +1,11 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
-#include <propkey.h>
-#include <propvarutil.h>
-#include <shobjidl.h>
-
-#include <filesystem>
-#include <string>
 
 #include "flutter_window.h"
+#include "shell_integration.h"
 #include "utils.h"
 #include "window_chrome.h"
-
-// In the portable build's layout (see desktop/update), this exe sits in a
-// version folder that a later update removes. Points the taskbar's pin and
-// relaunch at the launcher one folder up instead.
-static void RelaunchThroughLauncher(HWND window) {
-  wchar_t exe[MAX_PATH];
-  DWORD length = ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  if (length == 0 || length == MAX_PATH) return;
-  std::error_code error;
-  const auto version = std::filesystem::path(exe).parent_path();
-  if (version.filename().wstring().rfind(L"app-", 0) != 0) return;
-  const auto root = version.parent_path();
-  const auto launcher = root / L"stash.exe";
-  if (!std::filesystem::is_regular_file(launcher, error) ||
-      !std::filesystem::is_regular_file(root / L"current", error)) {
-    return;
-  }
-  IPropertyStore *store = nullptr;
-  if (FAILED(::SHGetPropertyStoreForWindow(window, IID_PPV_ARGS(&store)))) {
-    return;
-  }
-  auto set = [store](const PROPERTYKEY &key, const std::wstring &text) {
-    PROPVARIANT value;
-    if (SUCCEEDED(::InitPropVariantFromString(text.c_str(), &value))) {
-      store->SetValue(key, value);
-      ::PropVariantClear(&value);
-    }
-  };
-  // The relaunch properties only apply to a window with its own id.
-  set(PKEY_AppUserModel_ID, L"Vanthys.Stash");
-  set(PKEY_AppUserModel_RelaunchCommand, L"\"" + launcher.wstring() + L"\"");
-  set(PKEY_AppUserModel_RelaunchDisplayNameResource, L"Stash");
-  set(PKEY_AppUserModel_RelaunchIconResource, launcher.wstring() + L",0");
-  store->Commit();
-  store->Release();
-}
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
@@ -103,7 +62,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (!window.Create(L"stash", origin, size)) {
     return EXIT_FAILURE;
   }
-  RelaunchThroughLauncher(window.GetHandle());
+  shell_integration::RelaunchThroughLauncher(window.GetHandle());
   window.SetQuitOnClose(true);
 
   ::MSG msg;

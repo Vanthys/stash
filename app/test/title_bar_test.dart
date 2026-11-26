@@ -16,6 +16,7 @@ const _channel = MethodChannel('stash/window');
 List<MethodCall> _mockRunner({
   String? buttonLayout,
   double? systemButtonsWidth,
+  bool portable = false,
 }) {
   final calls = <MethodCall>[];
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -29,6 +30,7 @@ List<MethodCall> _mockRunner({
             'systemButtonsWidth': ?systemButtonsWidth,
           };
         }
+        if (call.method == 'setStartMenuShortcut') return portable;
         return null;
       });
   addTearDown(
@@ -154,6 +156,42 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     },
   );
+
+  testWidgets('the portable build adds a Start menu entry, which can go', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final calls = _mockRunner(portable: true);
+    final chrome = WindowChrome();
+    await chrome.load();
+    expect(chrome.startMenuShortcut, isTrue);
+    expect(
+      calls.where((c) => c.method == 'setStartMenuShortcut').single.arguments,
+      isTrue,
+    );
+
+    await chrome.setStartMenuShortcut(false);
+    expect(calls.last.method, 'setStartMenuShortcut');
+    expect(calls.last.arguments, isFalse);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool('stash.start_menu_shortcut'), isFalse);
+
+    // The next start keeps it off.
+    final again = WindowChrome();
+    await again.load();
+    expect(again.startMenuShortcut, isFalse);
+    expect(calls.last.arguments, isFalse);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('other builds have no Start menu entry to offer', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    _mockRunner();
+    final chrome = WindowChrome();
+    await chrome.load();
+    expect(chrome.startMenuShortcut, isNull);
+    debugDefaultTargetPlatformOverride = null;
+  });
 
   testWidgets('pages without an app bar get one to drag by', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;

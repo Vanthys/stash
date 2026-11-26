@@ -6,6 +6,8 @@
 #include <map>
 #include <string>
 
+#include "shell_integration.h"
+
 using flutter::EncodableList;
 using flutter::EncodableMap;
 using flutter::EncodableValue;
@@ -150,6 +152,11 @@ WindowChrome::WindowChrome(HWND window, flutter::BinaryMessenger* messenger,
       hide_on_close_ = false;
       PostMessage(window_, WM_CLOSE, 0, 0);
       result->Success();
+    } else if (method == "setStartMenuShortcut") {
+      // False outside the portable build, which has no Start menu entry.
+      const auto* on = std::get_if<bool>(call.arguments());
+      result->Success(EncodableValue(
+          on != nullptr && shell_integration::SetStartMenuShortcut(*on)));
     } else if (method == "showWindowMenu") {
       ShowWindowMenu();
       result->Success();
