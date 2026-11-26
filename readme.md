@@ -78,13 +78,9 @@ keyPassword=...
 
 Android only installs updates signed with the same key, so keep the keystore and its passwords backed up outside the repo.
 
-Official builds check an update server for newer builds. `just build-app` and `just run` read its address and public key from `app/update.json` (gitignored); builds without the file never check:
+Official builds check an update server for newer builds. `just` loads `.env` (gitignored, see `.env.example`), and `just build-app` and `just run` build the server's address and public key from it into the app. Builds without them never check.
 
-```json
-{ "STASH_UPDATE_URL": "https://updates.example.com", "STASH_UPDATE_KEY": "<public key>" }
-```
-
-The server holds `stable/latest.json` and `dev/latest.json`, which `stash-release` (`tools/release`) writes and signs: `cargo run -p stash-release -- keygen` makes the key pair once, and `add` puts a build into a channel's manifest, signed with the secret seed in `STASH_RELEASE_KEY`. Keep the seed secret and backed up: installed apps only accept manifests signed with it.
+`just publish <windows|linux|android> [dev|stable]` builds on this machine and puts the build on the update server: it uploads the package over SSH and adds it to that channel's `latest.json`, signed with the secret seed. Both channels need a clean working tree; stable also needs the release tag on `HEAD`. `cargo run -p stash-release -- keygen` makes the key pair once. Keep the seed secret and backed up: installed apps only accept updates signed with it. Two machines publishing to one channel at the same moment can overwrite each other's entry.
 
 Releases: release-please keeps a release PR open on `dev`. Merging it tags the release and opens the `dev` → `main` PR; see [docs/technical.md](docs/technical.md) on versioning.
 
