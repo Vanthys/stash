@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/services/update_checker.dart';
 import '../../core/ui/actions.dart';
 import '../../core/ui/confirm.dart';
 import '../../core/ui/snack.dart';
@@ -111,6 +112,9 @@ class _SyncSection extends StatelessWidget {
     final lastSync = service.lastSyncAt;
     final summary = service.lastSyncSummary;
     final path = service.lastSyncPath;
+    final updateAvailable = context.select<UpdateChecker, bool>(
+      (u) => u.available != null,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -138,7 +142,7 @@ class _SyncSection extends StatelessWidget {
                   'Last: ${path == SyncPathView.direct ? 'direct' : 'relay'} · '
                   '${summary?.applied ?? 0} applied, ${summary?.rejected ?? 0} rejected · '
                   '${formatRelative(lastSync)}'
-                  '${(summary?.incompatible ?? 0) > 0 ? '\n${summary!.incompatible} from a device on another version, update the apps to match' : ''}',
+                  '${(summary?.incompatible ?? 0) > 0 ? '\n${summary!.incompatible} from a device on another version, update the apps to match${updateAvailable ? '. An update is available.' : ''}' : ''}',
                 ),
           trailing: service.syncing
               ? const CircularProgressIndicator()

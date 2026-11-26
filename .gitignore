@@ -3,3 +3,6 @@
 # flutter_rust_bridge_codegen generated rust glue
 /bridge/src/frb_generated.rs
 app/macos/Runner/Configs/Local.xcconfig
+
+# Publishing settings and keys, see .env.example
+/.env

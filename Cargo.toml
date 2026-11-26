@@ -10,8 +10,11 @@ members = [
     "core/engine",
     "core/session",
     "desktop/tray",
+    "desktop/launcher",
+    "desktop/update",
     "bridge",
     "server",
+    "tools/release",
 ]
 
 [workspace.package]

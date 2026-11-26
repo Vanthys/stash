@@ -4,6 +4,13 @@ set windows-shell := ["pwsh", "-NoLogo", "-Command"]
 
 frb_version := "2.13.0"
 
+# Publishing settings and the update server's URL and key, see .env.example.
+set dotenv-load
+
+# Official builds get the update server's URL and public key from .env.
+# Builds without them never check for updates.
+update_defines := "--dart-define=STASH_UPDATE_URL=" + env("STASH_UPDATE_URL", "") + " --dart-define=STASH_UPDATE_KEY=" + env("STASH_UPDATE_KEY", "")
+
 # Check prerequisites, fetch Dart packages, and generate the FFI bindings
 setup: _check-tools
     cd app && flutter pub get
@@ -105,12 +112,17 @@ clean:
 
 # Run the Flutter app: `just run [device] [debug|profile|release]`, e.g. `just run windows release`
 run device="" mode="debug": _ensure-codegen
-    cd app && flutter run {{ if device == "" { "" } else { "-d " + device } }} --{{mode}}
+    cd app && flutter run {{ if device == "" { "" } else { "-d " + device } }} --{{mode}} {{update_defines}}
 
 # Release build numbered by commit count: `just build-app apk`, `just build-app windows`.
 # Needs the full history; in CI, check out with fetch-depth: 0.
 build-app target: _ensure-codegen
-    cd app && flutter build {{target}} --release --build-number $(git rev-list --count HEAD)
+    cd app && flutter build {{target}} --release --build-number $(git rev-list --count HEAD) {{update_defines}}
+
+# Build and publish to the update server (settings in .env): `just publish windows`, `just publish android stable`,
+# `just publish linux dev --rollback` to publish older code than before
+publish platform channel="dev" *flags: _ensure-codegen
+    cargo run -q --release -p stash-release -- publish {{platform}} --channel {{channel}} {{flags}}
 
 # Run the standalone relay server
 run-server:

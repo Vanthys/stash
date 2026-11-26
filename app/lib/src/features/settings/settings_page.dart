@@ -8,6 +8,7 @@ import '../../core/services/link_preview.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/services/theme_settings.dart';
 import '../../core/services/tray_service.dart';
+import '../../core/services/update_checker.dart';
 import '../devices/nodes.dart';
 import 'about_section.dart';
 import 'appearance_section.dart';
@@ -16,6 +17,7 @@ import 'logs_section.dart';
 import 'desktop_section.dart';
 import 'leave_section.dart';
 import 'sync_section.dart';
+import 'updates_section.dart';
 
 enum _Group {
   appearance('Appearance', Icons.palette_outlined),
@@ -25,6 +27,7 @@ enum _Group {
   desktop('Desktop', Icons.desktop_windows_outlined),
   logs('Logs', Icons.receipt_long_outlined),
   debug('Debug', Icons.bug_report_outlined),
+  updates('Updates', Icons.system_update_outlined),
   about('About', Icons.info_outline),
   leave('Leave stash', Icons.logout);
 
@@ -32,7 +35,7 @@ enum _Group {
   final IconData icon;
   const _Group(this.title, this.icon);
 
-  bool get startsSection => this == logs || this == about || this == leave;
+  bool get startsSection => this == logs || this == updates || this == leave;
 
   /// Groups this platform has.
   static List<_Group> get shown => [
@@ -66,6 +69,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _Group.desktop => const DesktopBody(),
     _Group.logs => const LogsBody(),
     _Group.debug => const DebugBody(),
+    _Group.updates => const UpdatesBody(),
     _Group.about => const AboutBody(),
     _Group.leave => const LeaveSection(),
   };
@@ -125,6 +129,8 @@ class _SettingsPageState extends State<SettingsPage> {
         return n == 0 ? 'Nothing logged yet' : '$n entries';
       case _Group.debug:
         return 'Diagnostics and maintenance';
+      case _Group.updates:
+        return updatesSummary(context.read<UpdateChecker>());
       case _Group.about:
         return 'Version, source and licenses';
       case _Group.leave:
@@ -206,6 +212,8 @@ class _SettingsPageState extends State<SettingsPage> {
     context.watch<DevicesModel>();
     final theme = context.watch<ThemeSettings>();
     final links = context.watch<LinkPreviewService>();
+    // For the updates summary.
+    context.watch<UpdateChecker>();
     // For the tray summary.
     if (TrayService.platformHasTray) context.watch<TrayService>();
     return LayoutBuilder(

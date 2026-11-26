@@ -106,6 +106,11 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // Package only the ABIs built above: jniLibs keeps the Rust bridge
+        // from earlier builds for other ABIs, and plugins build for all.
+        ndk {
+            abiFilters.addAll(stashAbis)
+        }
     }
 
     signingConfigs {

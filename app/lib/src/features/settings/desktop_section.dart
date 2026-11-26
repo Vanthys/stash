@@ -21,6 +21,7 @@ class DesktopBody extends StatelessWidget {
             child: Text('Window', style: label),
           ),
           const TitleBarSwitch(),
+          const _StartMenuSwitch(),
         ],
         if (TrayService.platformHasTray) ...[
           Padding(
@@ -39,6 +40,26 @@ class DesktopBody extends StatelessWidget {
 bool get _menuBar => defaultTargetPlatform == TargetPlatform.macOS;
 String get _trayTitle => _menuBar ? 'Menu bar' : 'Tray';
 String get _trayName => _menuBar ? 'menu bar' : 'tray';
+
+/// Only for the portable Windows build, which has no installer to add one.
+class _StartMenuSwitch extends StatelessWidget {
+  const _StartMenuSwitch();
+
+  @override
+  Widget build(BuildContext context) {
+    final chrome = context.watch<WindowChrome>();
+    final on = chrome.startMenuShortcut;
+    if (on == null) return const SizedBox.shrink();
+    return SwitchListTile(
+      title: const Text('Show in Start menu'),
+      subtitle: const Text(
+        'To remove Stash, turn this off, then delete its folder.',
+      ),
+      value: on,
+      onChanged: chrome.setStartMenuShortcut,
+    );
+  }
+}
 
 class TitleBarSwitch extends StatelessWidget {
   const TitleBarSwitch({super.key});
