@@ -15,7 +15,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY core core
 COPY server server
 COPY bridge bridge
-COPY desktop/tray desktop/tray
+COPY desktop desktop
 COPY tools tools
 RUN cargo chef prepare --recipe-path recipe.json
 
@@ -27,7 +27,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY core core
 COPY server server
 COPY bridge bridge
-COPY desktop/tray desktop/tray
+COPY desktop desktop
 COPY tools tools
 RUN cargo build --release -p stash-server
 # Scratch has no mkdir. The fixed uid lets a host bind mount be chowned to a
