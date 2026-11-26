@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/services/release_notes.dart';
 import '../../core/services/update_checker.dart';
+import '../../core/services/window_chrome.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
 import 'whats_new.dart';
@@ -94,36 +97,89 @@ class UpdatesBody extends StatelessWidget {
   }
 }
 
-/// The update's notes, with a button that downloads it in the browser.
+/// The update's notes, with a button that installs it where the app can
+/// update itself, and downloads it in the browser elsewhere.
 Future<void> showUpdateDialog(BuildContext context, UpdateInfo update) {
   final release = _release(update);
   return showDialog<void>(
     context: context,
-    builder: (context) => AlertDialog(
-      title: Text('Stash ${update.version}'),
-      content: SizedBox(
-        width: 480,
-        child: SingleChildScrollView(
-          child: release == null
-              ? const Text('No release notes.')
-              : ReleaseNotes([release]),
+    builder: (context) {
+      final updates = context.watch<UpdateChecker>();
+      final installing = updates.installing;
+      final error = updates.installError;
+      return AlertDialog(
+        title: Text('Stash ${update.version}'),
+        content: SizedBox(
+          width: 480,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                release == null
+                    ? const Text('No release notes.')
+                    : ReleaseNotes([release]),
+                if (installing) ...[
+                  const SizedBox(height: 16),
+                  LinearProgressIndicator(value: updates.installProgress),
+                  const SizedBox(height: 8),
+                  Text(
+                    updates.installProgress != null
+                        ? 'Downloading…'
+                        : 'Installing…',
+                  ),
+                ] else if (error != null) ...[
+                  const SizedBox(height: 16),
+                  Text(
+                    "Couldn't install: $error",
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
         ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Later'),
-        ),
-        FilledButton(
-          onPressed: () {
-            Navigator.of(context).pop();
-            launchUrl(update.url, mode: LaunchMode.externalApplication);
-          },
-          child: Text('Download (${formatBytes(update.size)})'),
-        ),
-      ],
-    ),
+        actions: [
+          TextButton(
+            onPressed: installing ? null : () => Navigator.of(context).pop(),
+            child: const Text('Later'),
+          ),
+          if (updates.canInstall)
+            FilledButton(
+              onPressed: installing
+                  ? null
+                  : () => _installAndRestart(context, updates),
+              child: Text('Install and restart (${formatBytes(update.size)})'),
+            )
+          else
+            FilledButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                launchUrl(update.url, mode: LaunchMode.externalApplication);
+              },
+              child: Text('Download (${formatBytes(update.size)})'),
+            ),
+        ],
+      );
+    },
   );
+}
+
+/// Starts the new build through the launcher, which counts the start, and
+/// quits this one. The launcher passes `--after-update` on, which makes the
+/// new process wait for this one to exit instead of handing over to it as a
+/// second instance.
+Future<void> _installAndRestart(
+  BuildContext context,
+  UpdateChecker updates,
+) async {
+  final window = context.read<WindowChrome>();
+  final exe = await updates.install();
+  if (exe == null) return;
+  await Process.start(exe, ['--after-update'], mode: ProcessStartMode.detached);
+  await window.quit();
 }
 
 /// The manifest carries release-please's section for the version, with or

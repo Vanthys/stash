@@ -1,5 +1,5 @@
 stash/
-├── Cargo.toml                       # Single workspace manifest: members = ["core/*", "desktop/tray", "bridge", "server"]
+├── Cargo.toml                       # Single workspace manifest: members = ["core/*", "desktop/*", "bridge", "server"]
 ├── Cargo.lock
 ├── flutter_rust_bridge.yaml         # Config for codegen between engine & app
 ├── justfile                         # Task runner (build, test, codegen, run)
@@ -45,10 +45,12 @@ stash/
 │           └── tests.rs             # Protocol tests over a real relay
 │
 ├── desktop/
-│   └── tray/                        # stash-tray: desktop tray icon via tray-icon; knows nothing about stash
+│   ├── tray/                        # stash-tray: desktop tray icon via tray-icon; knows nothing about stash
+│   ├── launcher/                    # stash-launcher: the portable Windows build's stash.exe; starts the current version
+│   └── update/                      # stash-update: installs a portable build's update next to the running version
 │
 ├── bridge/                          # Rust <-> Dart FFI boundary: type conversion over Session, nothing else
-│   ├── Cargo.toml                   # Depends on stash-session, stash-tray & flutter_rust_bridge
+│   ├── Cargo.toml                   # Depends on stash-session, stash-tray, stash-update & flutter_rust_bridge
 │   └── src/
 │       ├── api/                     # Everything flutter_rust_bridge exposes to Dart
 │       │   ├── mod.rs               # StashHandle, ApiError, identity & lifecycle

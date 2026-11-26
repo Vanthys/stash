@@ -22,6 +22,7 @@ import 'src/core/widgets/title_bar.dart';
 import 'src/features/home/home_page.dart';
 import 'src/features/onboarding/onboarding_page.dart';
 import 'src/rust/frb_generated.dart';
+import 'src/rust_api.dart' as rust;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -34,6 +35,7 @@ Future<void> main() async {
   final themeSettings = ThemeSettings()..load();
   final tray = TrayService(windowChrome, themeSettings);
   unawaited(tray.load());
+  if (Platform.isWindows) _confirmStartedAfterUpdate();
   runApp(
     StashApp(
       windowChrome: windowChrome,
@@ -242,4 +244,13 @@ class _PendingShareScreen extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Tells the updater this version works once it has been up for a while, so
+/// it may remove the version it replaced. Before that, the launcher can still
+/// go back to the previous version.
+void _confirmStartedAfterUpdate() {
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    Timer(const Duration(seconds: 10), () => rust.confirmUpdateStarted());
+  });
 }

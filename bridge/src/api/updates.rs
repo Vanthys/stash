@@ -1,5 +1,6 @@
 //! Update manifests: `latest.json` on the update server is
 //! `{"manifest": base64, "signature": base64}`, signed by `stash-release`.
+//! On Windows the app also installs the update itself, see `stash_update`.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -26,6 +27,38 @@ pub fn open_update_manifest(manifest: String, signature: String, public_key: Str
     stash_crypto::verify_signature(&key, &manifest, &signature)
         .map_err(|_| err("the update manifest's signature doesn't match this app's release key"))?;
     String::from_utf8(manifest).map_err(|_| err("manifest is not UTF-8"))
+}
+
+/// Whether this build can install updates itself: the portable Windows
+/// build, laid out as `stash_update` describes, in a folder it can write to.
+#[frb(sync)]
+pub fn can_install_update() -> bool {
+    cfg!(windows) && layout().is_some_and(|l| l.is_writable())
+}
+
+/// Checks the downloaded zip against the manifest's `sha256` and `size`,
+/// installs it next to the running version and makes it current. Returns
+/// the launcher, which the caller starts before quitting: it counts the new
+/// version's first start, so a version that never starts gets rolled back.
+pub fn install_update(package: String, sha256: String, size: u64) -> Result<String, ApiError> {
+    let layout = layout().ok_or_else(|| err("this build isn't laid out for updates"))?;
+    stash_update::install(std::path::Path::new(&package), &sha256, size, &layout).map_err(err)?;
+    Ok(layout.root.join(stash_update::EXE).to_string_lossy().into_owned())
+}
+
+/// Records that this version started properly, which lets it remove the
+/// version it replaced. Call once the app is up and running, not before:
+/// until then, the launcher can still go back to the previous version.
+pub fn confirm_update_started() {
+    if cfg!(windows)
+        && let Some(layout) = layout()
+    {
+        stash_update::confirm_started(&layout);
+    }
+}
+
+fn layout() -> Option<stash_update::Layout> {
+    stash_update::Layout::of(&std::env::current_exe().ok()?)
 }
 
 #[cfg(test)]

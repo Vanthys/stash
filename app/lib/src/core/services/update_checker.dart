@@ -27,6 +27,10 @@ class UpdateInfo {
   final String sha256;
   final int size;
 
+  /// Published builds with newer code than this one, say dev builds after
+  /// the release tag of a stable one. Apps on them don't take this.
+  final List<int> olderThan;
+
   const UpdateInfo({
     required this.version,
     required this.build,
@@ -35,6 +39,7 @@ class UpdateInfo {
     required this.url,
     required this.sha256,
     required this.size,
+    this.olderThan = const [],
   });
 
   /// `url` is relative to the update server's root.
@@ -47,6 +52,10 @@ class UpdateInfo {
         url: root.resolve(json['url'] as String),
         sha256: json['sha256'] as String,
         size: json['size'] as int,
+        olderThan: [
+          for (final build in json['older_than'] as List? ?? const [])
+            build as int,
+        ],
       );
 }
 
@@ -58,13 +67,20 @@ typedef OpenManifest = String Function(
   String publicKey,
 );
 
+/// Checks a downloaded package against the manifest and installs it next to
+/// the running build. Returns the exe to start, the launcher.
+typedef InstallPackage = Future<String> Function(
+  String package,
+  String sha256,
+  int size,
+);
+
 class UpdateChecker extends ChangeNotifier {
   static const _channelKey = 'stash.update_channel';
   static const _autoKey = 'stash.update_auto';
   static const _lastCheckKey = 'stash.update_last_check';
   static const _dismissedKey = 'stash.update_dismissed_build';
   static const _interval = Duration(hours: 24);
-  static const _timeout = Duration(seconds: 10);
 
   UpdateChecker({
     String? baseUrl,
@@ -73,19 +89,30 @@ class UpdateChecker extends ChangeNotifier {
     this.client,
     OpenManifest? openManifest,
     Future<int> Function()? installedBuild,
+    bool Function()? canInstallHere,
+    InstallPackage? installPackage,
+    this.timeout = const Duration(seconds: 10),
   }) : _baseUrl = baseUrl ?? (kDebugMode ? '' : _buildUrl),
        _publicKey = publicKey ?? _buildKey,
        platform = platform ?? _hostPlatform(),
        _openManifest = openManifest ?? _openWithRust,
-       _installedBuild = installedBuild ?? _packageBuild;
+       _installedBuild = installedBuild ?? _packageBuild,
+       _canInstallHere = canInstallHere ?? _canInstallWithRust,
+       _installPackage = installPackage ?? _installWithRust;
 
   final String _baseUrl;
   final String _publicKey;
+
+  /// For a response to start, and between parts of a download.
+  final Duration timeout;
 
   /// For tests. Each check opens and closes its own client without one.
   final http.Client? client;
   final OpenManifest _openManifest;
   final Future<int> Function() _installedBuild;
+  final bool Function() _canInstallHere;
+  final InstallPackage _installPackage;
+  bool? _canInstall;
 
   /// This platform's key in the manifest, or null where there are no builds.
   final String? platform;
@@ -96,14 +123,28 @@ class UpdateChecker extends ChangeNotifier {
   UpdateInfo? available;
   String? error;
   bool checking = false;
+
+  /// While [install] runs. [installProgress] is the share downloaded, null
+  /// once the download is done and the files are being swapped.
+  bool installing = false;
+  double? installProgress;
+  String? installError;
   int _dismissedBuild = 0;
   Timer? _timer;
   Future<void>? _running;
+  UpdateChannel? _runningChannel;
 
   /// False for builds without an update server, debug builds, and
   /// platforms without builds.
   bool get enabled =>
       _baseUrl.isNotEmpty && _publicKey.isNotEmpty && platform != null;
+
+  /// Whether [install] works here: the portable Windows build, in a folder
+  /// it can write to. Elsewhere the update downloads in the browser.
+  bool get canInstall =>
+      enabled &&
+      platform == 'windows-x64' &&
+      (_canInstall ??= _canInstallHere());
 
   /// [available], unless the banner for that build was closed.
   bool get showBanner =>
@@ -155,20 +196,33 @@ class UpdateChecker extends ChangeNotifier {
   }
 
   /// A check while one runs waits for that one.
+  /// A check while one for the same channel runs waits for that one. After
+  /// a channel switch, a check of the new channel follows the running one.
   Future<void> check() {
     if (!enabled) return Future.value();
-    return _running ??= _check().whenComplete(() => _running = null);
+    final running = _running;
+    if (running != null) {
+      return _runningChannel == channel
+          ? running
+          : running.then((_) => check());
+    }
+    _runningChannel = channel;
+    return _running = _check(channel).whenComplete(() {
+      _running = null;
+      _runningChannel = null;
+    });
   }
 
-  Future<void> _check() async {
+  /// Results land only while [channel] is still [requested].
+  Future<void> _check(UpdateChannel requested) async {
     checking = true;
     notifyListeners();
     final httpClient = client ?? http.Client();
     try {
       final root = Uri.parse(_baseUrl.endsWith('/') ? _baseUrl : '$_baseUrl/');
       final resp = await httpClient
-          .get(root.resolve('${channel.name}/latest.json'))
-          .timeout(_timeout);
+          .get(root.resolve('${requested.name}/latest.json'))
+          .timeout(timeout);
       if (resp.statusCode != 200) {
         throw UpdateCheckException(
           'the update server answered ${resp.statusCode}',
@@ -193,9 +247,9 @@ class UpdateChecker extends ChangeNotifier {
           'the update server sent something that is not a manifest',
         );
       }
-      if (manifest['channel'] != channel.name) {
+      if (manifest['channel'] != requested.name) {
         throw UpdateCheckException(
-          'the ${channel.name} manifest is for ${manifest['channel']}',
+          'the ${requested.name} manifest is for ${manifest['channel']}',
         );
       }
       final entry = (manifest['platforms'] as Map<String, dynamic>?)?[platform];
@@ -203,16 +257,89 @@ class UpdateChecker extends ChangeNotifier {
           ? null
           : UpdateInfo.fromJson(entry as Map<String, dynamic>, root);
       final installed = await _installedBuild();
-      available = info != null && info.build > installed ? info : null;
+      if (channel != requested) return;
+      // A higher build number, but not older code than the installed build,
+      // as a stable build can be for someone coming from dev.
+      available =
+          info != null &&
+              info.build > installed &&
+              !info.olderThan.contains(installed)
+          ? info
+          : null;
       error = null;
       lastChecked = DateTime.now();
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt(_lastCheckKey, lastChecked!.millisecondsSinceEpoch);
     } catch (e) {
-      error = describeError(e);
+      if (channel == requested) error = describeError(e);
     } finally {
       if (client == null) httpClient.close();
       checking = false;
+      notifyListeners();
+    }
+  }
+
+  /// Downloads [available] and installs it over this build. Returns the exe
+  /// to start in place of this process, or null when it failed, with the
+  /// reason in [installError].
+  Future<String?> install() async {
+    final update = available;
+    if (update == null || installing || !canInstall) return null;
+    installing = true;
+    installProgress = 0;
+    installError = null;
+    notifyListeners();
+    final httpClient = client ?? http.Client();
+    Directory? temp;
+    try {
+      temp = await Directory.systemTemp.createTemp('stash-update-');
+      final package = File('${temp.path}${Platform.pathSeparator}update.zip');
+      final resp = await httpClient
+          .send(http.Request('GET', update.url))
+          .timeout(timeout);
+      if (resp.statusCode != 200) {
+        throw UpdateCheckException(
+          'the update server answered ${resp.statusCode}',
+        );
+      }
+      final sink = package.openWrite();
+      var received = 0;
+      var shownPercent = 0;
+      try {
+        // Fails a download that stalls, not only one that never starts.
+        await for (final chunk in resp.stream.timeout(timeout)) {
+          received += chunk.length;
+          if (received > update.size) {
+            throw const UpdateCheckException(
+              'the download is larger than the update server said',
+            );
+          }
+          sink.add(chunk);
+          final percent = received * 100 ~/ update.size;
+          if (percent != shownPercent) {
+            shownPercent = percent;
+            installProgress = received / update.size;
+            notifyListeners();
+          }
+        }
+      } finally {
+        await sink.close();
+      }
+      installProgress = null;
+      notifyListeners();
+      return await _installPackage(package.path, update.sha256, update.size);
+    } catch (e) {
+      installError = describeError(e);
+      return null;
+    } finally {
+      if (client == null) httpClient.close();
+      try {
+        await temp?.delete(recursive: true);
+      } on FileSystemException {
+        // Left in the temp folder for the system to clear.
+      }
+      installing = false;
+      installProgress = null;
       notifyListeners();
     }
   }
@@ -248,6 +375,18 @@ class UpdateChecker extends ChangeNotifier {
     manifest: manifest,
     signature: signature,
     publicKey: publicKey,
+  );
+
+  static bool _canInstallWithRust() => rust.canInstallUpdate();
+
+  static Future<String> _installWithRust(
+    String package,
+    String sha256,
+    int size,
+  ) => rust.installUpdate(
+    package: package,
+    sha256: sha256,
+    size: BigInt.from(size),
   );
 
   static Future<int> _packageBuild() async =>

@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -93,6 +95,25 @@ void main() {
     expect(older.available, isNull);
   });
 
+  test(
+    'a higher build with older code than the installed one is not',
+    () async {
+      final manifest = _manifest(build: 20);
+      final platforms = manifest['platforms'] as Map<String, Object?>;
+      (platforms['windows-x64'] as Map<String, Object?>)['older_than'] = [
+        10,
+        12,
+      ];
+      final behind = _checker(_latest(manifest), installed: 12);
+      await behind.check();
+      expect(behind.available, isNull);
+      expect(behind.error, isNull);
+      final notListed = _checker(_latest(manifest), installed: 11);
+      await notListed.check();
+      expect(notListed.available?.build, 20);
+    },
+  );
+
   test('no entry for this platform means no update', () async {
     final checker = _checker(_latest(_manifest(platform: 'android')));
     await checker.check();
@@ -149,6 +170,37 @@ void main() {
     expect(newer.showBanner, isTrue);
   });
 
+  test('switching channel mid-check checks the new channel', () async {
+    final requests = <String>[];
+    final firstAnswer = Completer<void>();
+    final checker = UpdateChecker(
+      baseUrl: 'https://updates.example.com',
+      publicKey: _key,
+      platform: 'windows-x64',
+      openManifest: _open,
+      installedBuild: () async => 10,
+      client: MockClient((request) async {
+        final channel = request.url.pathSegments.first;
+        requests.add(channel);
+        if (channel == 'stable') await firstAnswer.future;
+        return http.Response(
+          _latest(
+            _manifest(channel: channel, build: channel == 'dev' ? 30 : 20),
+          ),
+          200,
+        );
+      }),
+    );
+    final stable = checker.check();
+    final switched = checker.setChannel(UpdateChannel.dev);
+    firstAnswer.complete();
+    await stable;
+    await switched;
+    expect(requests, ['stable', 'dev']);
+    expect(checker.error, isNull);
+    expect(checker.available!.build, 30);
+  });
+
   test('switching channel checks that channel', () async {
     final requests = <Uri>[];
     final checker = _checker(
@@ -160,5 +212,97 @@ void main() {
     expect(checker.available, isNotNull);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('stash.update_channel'), 'dev');
+  });
+
+  group('install', () {
+    final package = List<int>.generate(1024, (i) => i % 256);
+
+    UpdateChecker installer({
+      List<int>? served,
+      bool canInstall = true,
+      List<(String, String, int)>? installed,
+      String platform = 'windows-x64',
+    }) => UpdateChecker(
+      baseUrl: 'https://updates.example.com',
+      publicKey: _key,
+      platform: platform,
+      openManifest: _open,
+      installedBuild: () async => 10,
+      canInstallHere: () => canInstall,
+      installPackage: (path, sha256, size) async {
+        installed?.add((
+          File(path).readAsBytesSync().length.toString(),
+          sha256,
+          size,
+        ));
+        return r'C:\Stash\stash.exe';
+      },
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('latest.json')) {
+          return http.Response(_latest(_manifest()), 200);
+        }
+        return http.Response.bytes(served ?? package, 200);
+      }),
+    );
+
+    test('downloads the update and hands it to the installer', () async {
+      final installed = <(String, String, int)>[];
+      final checker = installer(installed: installed);
+      await checker.check();
+      expect(checker.canInstall, isTrue);
+      final exe = await checker.install();
+      expect(exe, r'C:\Stash\stash.exe');
+      expect(installed.single, ('1024', 'ab', 1024));
+      expect(checker.installError, isNull);
+      expect(checker.installing, isFalse);
+    });
+
+    test('a download larger than the manifest says is refused', () async {
+      final installed = <(String, String, int)>[];
+      final checker = installer(
+        served: List<int>.filled(2048, 0),
+        installed: installed,
+      );
+      await checker.check();
+      expect(await checker.install(), isNull);
+      expect(checker.installError, contains('larger'));
+      expect(installed, isEmpty);
+    });
+
+    test('a download that stalls fails instead of hanging', () async {
+      final checker = UpdateChecker(
+        baseUrl: 'https://updates.example.com',
+        publicKey: _key,
+        platform: 'windows-x64',
+        openManifest: _open,
+        installedBuild: () async => 10,
+        canInstallHere: () => true,
+        installPackage: (_, _, _) async => 'unused',
+        timeout: const Duration(milliseconds: 50),
+        client: MockClient.streaming((request, _) async {
+          if (request.url.path.endsWith('latest.json')) {
+            final body = utf8.encode(_latest(_manifest()));
+            return http.StreamedResponse(Stream.value(body), 200);
+          }
+          // Sends a little, then nothing more.
+          final stalled = StreamController<List<int>>()..add([1, 2, 3]);
+          return http.StreamedResponse(stalled.stream, 200);
+        }),
+      );
+      await checker.check();
+      expect(await checker.install(), isNull);
+      expect(checker.installError, isNotNull);
+      expect(checker.installing, isFalse);
+    });
+
+    test('only the writable Windows build installs itself', () async {
+      final readOnly = installer(canInstall: false);
+      await readOnly.check();
+      expect(readOnly.canInstall, isFalse);
+      expect(await readOnly.install(), isNull);
+
+      final linux = installer(platform: 'linux-x64');
+      expect(linux.canInstall, isFalse);
+    });
   });
 }
