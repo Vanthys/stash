@@ -61,6 +61,11 @@ pub struct Entry<'a> {
     pub protocol: u32,
     pub notes: &'a str,
     pub url: &'a str,
+    /// What it was built from, so a later publish can tell older code.
+    pub commit: Option<&'a str>,
+    /// Published builds with newer code than this one: apps on them don't
+    /// take it for an update.
+    pub older_than: &'a [u64],
     pub file: &'a [u8],
 }
 
@@ -98,6 +103,8 @@ pub fn update(
                 "date": today(),
                 "notes": entry.notes,
                 "url": entry.url,
+                "commit": entry.commit,
+                "older_than": entry.older_than,
                 "sha256": hex(&Sha256::digest(entry.file)),
                 "size": entry.file.len(),
             }),
@@ -108,6 +115,21 @@ pub fn update(
         "signature": BASE64.encode(signing_key(seed).sign(&text)),
     });
     Ok(envelope.to_string() + "\n")
+}
+
+/// The highest build any platform in a verified manifest has.
+pub fn highest_build(manifest: &Value) -> u64 {
+    manifest["platforms"]
+        .as_object()
+        .into_iter()
+        .flat_map(|platforms| platforms.values())
+        .filter_map(|entry| entry["build"].as_u64())
+        .max()
+        .unwrap_or(0)
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -154,8 +176,28 @@ mod tests {
             protocol: 6,
             notes: "",
             url: "files/app.zip",
+            commit: Some("0123abc"),
+            older_than: &[],
             file: b"binary",
         }
+    }
+
+    #[test]
+    fn records_the_commit_and_the_highest_build() {
+        let (seed, _) = DeviceIdentity::generate().to_secret_bytes();
+        let public = parse_public_key(&public_key(&seed)).unwrap();
+        let first = update(None, "dev", "windows-x64", &entry(10), &seed).unwrap();
+        let second = update(
+            Some(open(&first, &public).unwrap()),
+            "dev",
+            "android",
+            &entry(14),
+            &seed,
+        )
+        .unwrap();
+        let manifest = open(&second, &public).unwrap();
+        assert_eq!(manifest["platforms"]["windows-x64"]["commit"], "0123abc");
+        assert_eq!(highest_build(&manifest), 14);
     }
 
     #[test]

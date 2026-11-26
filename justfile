@@ -119,9 +119,10 @@ run device="" mode="debug": _ensure-codegen
 build-app target: _ensure-codegen
     cd app && flutter build {{target}} --release --build-number $(git rev-list --count HEAD) {{update_defines}}
 
-# Build and publish to the update server (settings in .env): `just publish windows`, `just publish android stable`
-publish platform channel="dev": _ensure-codegen
-    cargo run -q --release -p stash-release -- publish {{platform}} --channel {{channel}}
+# Build and publish to the update server (settings in .env): `just publish windows`, `just publish android stable`,
+# `just publish linux dev --rollback` to publish older code than before
+publish platform channel="dev" *flags: _ensure-codegen
+    cargo run -q --release -p stash-release -- publish {{platform}} --channel {{channel}} {{flags}}
 
 # Run the standalone relay server
 run-server:

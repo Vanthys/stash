@@ -2,9 +2,10 @@
 //! checks (`<update url>/<channel>/latest.json`).
 //!
 //!   stash-release keygen
-//!   stash-release publish <windows|linux|android> [--channel dev|stable]
+//!   stash-release publish <windows|linux|android> [--channel dev|stable] [--rollback]
 //!   stash-release add <latest.json> --channel <c> --platform <p> --file <path>
 //!       --version <v> --build <n> --protocol <n> [--notes <file.md>] [--url <url>]
+//!       [--commit <id>]
 //!   stash-release show <latest.json> --key <public key>
 //!
 //! `publish` is what `just publish` runs, with the settings from `.env`.
@@ -33,7 +34,7 @@ fn main() -> ExitCode {
         Some("publish") => publish::run(rest),
         Some("add") => add(rest),
         Some("show") => show(rest),
-        _ => Err("usage: stash-release keygen | publish <platform> [--channel <c>] | add <latest.json> ... | show <latest.json> --key <key>".into()),
+        _ => Err("usage: stash-release keygen | publish <platform> [--channel <c>] [--rollback] | add <latest.json> ... | show <latest.json> --key <key>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -92,6 +93,8 @@ fn add(args: &[String]) -> Result<()> {
         protocol,
         notes: &notes,
         url: &url,
+        commit: opts.get("commit"),
+        older_than: &[],
         file: &bytes,
     };
     let signed = manifest::update(existing, channel, platform, &entry, &seed)?;
@@ -125,14 +128,21 @@ impl Opts {
 }
 
 /// One positional argument, then `--name value` pairs.
+/// Flags without a value.
+const SWITCHES: &[&str] = &["rollback"];
+
 pub fn parse(args: &[String]) -> Result<(&str, Opts)> {
     let (first, rest) = args.split_first().ok_or("missing argument")?;
     let mut opts = BTreeMap::new();
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
         let name = flag.strip_prefix("--").ok_or(format!("unexpected argument {flag:?}"))?;
-        let value = it.next().ok_or(format!("--{name} needs a value"))?;
-        opts.insert(name.to_string(), value.clone());
+        let value = if SWITCHES.contains(&name) {
+            String::new()
+        } else {
+            it.next().ok_or(format!("--{name} needs a value"))?.clone()
+        };
+        opts.insert(name.to_string(), value);
     }
     Ok((first, Opts(opts)))
 }

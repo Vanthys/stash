@@ -1,5 +1,16 @@
 //! `publish`: checks, builds and packages one platform, uploads it to the
 //! update server over SSH, and adds it to the channel's signed manifest.
+//!
+//! A publish holds the server's lock from start to end, through one shell
+//! on the server running under `flock`, and makes every change on the server
+//! through that shell. Two machines publishing at once take turns, and the
+//! lock goes with the shell, however the publish ends.
+//!
+//! Build numbers only go up. So that a higher number never brings older
+//! code, the server keeps the history of published builds: a publish whose
+//! code is behind a build already published on its channel is refused
+//! without `--rollback`, and each entry lists the builds, on any channel,
+//! that it is behind (`older_than`), which apps then don't replace with it.
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -98,8 +109,9 @@ impl Settings {
             ));
         }
         let dir = get("STASH_PUBLISH_DIR")?.trim_end_matches('/').to_string();
-        if dir.contains(|c: char| c.is_whitespace() || "'\"$`\\".contains(c)) {
-            return Err("STASH_PUBLISH_DIR must be a plain path without spaces or quotes".into());
+        // It goes into shell commands on the server unquoted.
+        if dir.is_empty() || !dir.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
+            return Err("STASH_PUBLISH_DIR may only have letters, digits and / . _ -".into());
         }
         Ok(Self {
             update_url: get("STASH_UPDATE_URL")?.trim_end_matches('/').to_string(),
@@ -115,6 +127,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let (platform, opts) = parse(args)?;
     let target = Target::parse(platform)?;
     let channel = opts.get("channel").unwrap_or("dev");
+    let rollback = opts.get("rollback").is_some();
     if !manifest::CHANNELS.contains(&channel) {
         return Err(format!("unknown channel {channel:?}: dev or stable"));
     }
@@ -129,7 +142,7 @@ pub fn run(args: &[String]) -> Result<()> {
         return Err("the working tree has uncommitted changes: commit or stash them first".into());
     }
     let version = pubspec_version(&std::fs::read_to_string(app.join("pubspec.yaml")).map_err(|e| e.to_string())?)?;
-    let build: u64 = output("git", &["rev-list", "--count", "HEAD"], Some(&root))?
+    let commits: u64 = output("git", &["rev-list", "--count", "HEAD"], Some(&root))?
         .parse()
         .map_err(|_| "git rev-list --count gave no number")?;
     let notes = if channel == "stable" {
@@ -156,6 +169,57 @@ pub fn run(args: &[String]) -> Result<()> {
             "app/android/key.properties is missing: Android updates must be signed with the release key".into(),
         );
     }
+    let public = manifest::parse_public_key(&settings.update_key)?;
+    let out_dir = out_dir(&app)?;
+    let server = Server::new(&settings);
+    eprintln!("taking the publish lock on the server (waits while another publish runs)");
+    let mut session = server.lock()?;
+    let manifests: Vec<(&str, Option<serde_json::Value>)> = manifest::CHANNELS
+        .iter()
+        .map(|c| Ok((*c, session.manifest(c, &public)?)))
+        .collect::<Result<_>>()?;
+    let head = output("git", &["rev-parse", "HEAD"], Some(&root))?;
+    let history = History::parse(&session.read(HISTORY)?);
+    let mut ahead = Vec::new();
+    for published in history.for_platform(target.key()) {
+        match is_behind(&root, &published.commit)? {
+            Some(true) => ahead.push(published),
+            Some(false) => {}
+            None => eprintln!(
+                "note: git doesn't know {}, published as build {}; fetch it to compare",
+                published.commit, published.build
+            ),
+        }
+    }
+    if let Some(newer) = ahead.iter().find(|p| p.channel == channel) {
+        if !rollback {
+            return Err(format!(
+                "HEAD is behind {}, published for {platform} on {channel} as build {}: \
+                 apps would take older code for an update. Pass --rollback if that's what you want",
+                newer.commit, newer.build
+            ));
+        }
+        eprintln!("rolling {platform} on {channel} back from build {}", newer.build);
+    }
+    // A rollback is meant for everyone; otherwise apps on a build with newer
+    // code, say from dev, don't take this one for an update.
+    let older_than: Vec<u64> = if rollback {
+        Vec::new()
+    } else {
+        ahead.iter().map(|p| p.build).collect()
+    };
+    let counter = session.read("build-number")?.trim().parse::<u64>().unwrap_or(0);
+    let published = manifests
+        .iter()
+        .filter_map(|(_, m)| m.as_ref())
+        .map(manifest::highest_build)
+        .max()
+        .unwrap_or(0)
+        .max(history.highest_build());
+    let build = next_build(counter, published, commits);
+    // Taken even if this publish fails, so no two builds share a number.
+    session.write("build-number", format!("{build}\n").as_bytes(), &out_dir)?;
+
     let shown_version = if channel == "stable" {
         version.clone()
     } else {
@@ -180,71 +244,52 @@ pub fn run(args: &[String]) -> Result<()> {
         build_cmd.args(["--target-platform", "android-arm64"]);
     }
     run_cmd(&mut build_cmd)?;
+    if target == Target::Windows {
+        run_cmd(
+            Command::new("cargo")
+                .current_dir(&root)
+                .args(["build", "--release", "-q", "-p", "stash-launcher"]),
+        )?;
+    }
 
-    let out_dir = app.join("build/publish");
-    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-    let name = file_name(&version, build, target);
-    let package = out_dir.join(&name);
-    package_build(target, &app, &package)?;
-    let bytes = std::fs::read(&package).map_err(|e| e.to_string())?;
+    let unnamed = out_dir.join(format!("package.{}", target.extension()));
+    package_build(target, &root, build, &unnamed)?;
+    let bytes = std::fs::read(&unnamed).map_err(|e| e.to_string())?;
+    // Named by content too: a package, once listed in a signed manifest,
+    // is never replaced by different bytes.
+    let name = file_name(&version, build, target, &manifest::sha256_hex(&bytes));
 
-    let remote = |path: &str| format!("{}:{}/{path}", settings.ssh, settings.dir);
     eprintln!("uploading {name} ({} MB)", bytes.len() / 1_000_000);
-    run_cmd(Command::new("ssh").args([
-        &settings.ssh,
-        &format!("mkdir -p {0}/files {0}/{channel}", settings.dir),
-    ]))?;
-    run_cmd(
-        Command::new("scp")
-            .arg("-q")
-            .arg(&package)
-            .arg(remote(&format!("files/{name}"))),
-    )?;
+    session.upload_new(&unnamed, &format!("files/{name}"))?;
 
-    let manifest_path = format!("{}/{channel}/latest.json", settings.dir);
-    let current = output(
-        "ssh",
-        &[
-            &settings.ssh,
-            &format!("if [ -f {manifest_path} ]; then cat {manifest_path}; fi"),
-        ],
-        None,
-    )?;
-    let public = manifest::parse_public_key(&settings.update_key)?;
-    let existing = if current.is_empty() {
-        None
-    } else {
-        Some(manifest::open(&current, &public).map_err(|e| format!("the server's {channel}/latest.json: {e}"))?)
-    };
+    let existing = manifests.into_iter().find(|(c, _)| *c == channel).and_then(|(_, m)| m);
     let entry = Entry {
         version: &shown_version,
         build,
         protocol: stash_schema::PROTOCOL_VERSION,
         notes: &notes,
         url: &format!("files/{name}"),
+        commit: Some(&head),
+        older_than: &older_than,
         file: &bytes,
     };
     let signed = manifest::update(existing, channel, target.key(), &entry, &settings.seed)?;
-    let local = out_dir.join(format!("{channel}-latest.json"));
-    std::fs::write(&local, signed).map_err(|e| e.to_string())?;
-    // Swapped in with one rename, so apps never read a half-written file.
-    run_cmd(
-        Command::new("scp")
-            .arg("-q")
-            .arg(&local)
-            .arg(remote(&format!("{channel}/latest.json.tmp"))),
-    )?;
-    run_cmd(Command::new("ssh").args([&settings.ssh, &format!("mv -f {manifest_path}.tmp {manifest_path}")]))?;
+    session.write(&format!("{channel}/latest.json"), signed.as_bytes(), &out_dir)?;
+    session.run(&format!(
+        "printf '%s\\n' '{}' >> {}/{HISTORY}",
+        Published {
+            build,
+            platform: target.key().to_string(),
+            channel: channel.to_string(),
+            commit: head.clone(),
+        }
+        .line(),
+        settings.dir
+    ))?;
 
-    // The download page reads the manifests itself; uploading it each time
-    // keeps it in step with this tool's manifest format.
-    let page = out_dir.join("index.html");
-    std::fs::write(&page, DOWNLOAD_PAGE).map_err(|e| e.to_string())?;
-    run_cmd(Command::new("scp").arg("-q").arg(&page).arg(remote("index.html.tmp")))?;
-    run_cmd(Command::new("ssh").args([
-        &settings.ssh,
-        &format!("mv -f {0}/index.html.tmp {0}/index.html", settings.dir),
-    ]))?;
+    // The download page reads and verifies the manifests itself; uploading
+    // it each time keeps it in step with this tool's manifest format.
+    session.write("index.html", download_page(&settings.update_key).as_bytes(), &out_dir)?;
     eprintln!("published {shown_version} for {platform} on {channel}:");
     eprintln!("  {}/files/{name}", settings.update_url);
     Ok(())
@@ -316,13 +361,301 @@ fn dev_notes<'a>(titles: impl Iterator<Item = &'a str>) -> String {
     out.trim_end().to_string()
 }
 
-fn file_name(version: &str, build: u64, target: Target) -> String {
-    format!("stash-{version}-{build}-{}.{}", target.key(), target.extension())
+fn out_dir(app: &Path) -> Result<PathBuf> {
+    let dir = app.join("build/publish");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
 }
 
-fn package_build(target: Target, app: &Path, package: &Path) -> Result<()> {
+/// Above every build number handed out or published so far, and above the
+/// commit count that numbered builds before the counter existed.
+fn next_build(counter: u64, published: u64, commits: u64) -> u64 {
+    counter.max(published).max(commits) + 1
+}
+
+fn file_name(version: &str, build: u64, target: Target, sha256: &str) -> String {
+    format!(
+        "stash-{version}-{build}-{}-{}.{}",
+        target.key(),
+        &sha256[..12],
+        target.extension()
+    )
+}
+
+/// The server's record of every build published, one per line.
+const HISTORY: &str = "history";
+
+#[derive(Debug, Clone, PartialEq)]
+struct Published {
+    build: u64,
+    platform: String,
+    channel: String,
+    commit: String,
+}
+
+impl Published {
+    /// `<build> <platform> <channel> <commit>`
+    fn line(&self) -> String {
+        format!("{} {} {} {}", self.build, self.platform, self.channel, self.commit)
+    }
+}
+
+struct History(Vec<Published>);
+
+impl History {
+    /// Skips lines it can't read rather than failing every publish on one.
+    fn parse(text: &str) -> Self {
+        let read = |line: &str| {
+            let mut parts = line.split_whitespace();
+            let build = parts.next()?.parse().ok()?;
+            let platform = parts.next()?;
+            let channel = parts.next()?;
+            let commit = parts.next()?;
+            let plain = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+            (plain(platform) && plain(channel) && is_commit_id(commit)).then(|| Published {
+                build,
+                platform: platform.into(),
+                channel: channel.into(),
+                commit: commit.into(),
+            })
+        };
+        Self(text.lines().filter_map(read).collect())
+    }
+
+    fn for_platform(&self, platform: &str) -> Vec<Published> {
+        self.0.iter().filter(|p| p.platform == platform).cloned().collect()
+    }
+
+    fn highest_build(&self) -> u64 {
+        self.0.iter().map(|p| p.build).max().unwrap_or(0)
+    }
+}
+
+fn is_commit_id(s: &str) -> bool {
+    s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Whether HEAD is strictly behind `commit`: an ancestor of it, not it. None
+/// when git doesn't know the commit, like one of a branch deleted since.
+fn is_behind(root: &Path, commit: &str) -> Result<Option<bool>> {
+    if !is_commit_id(commit) {
+        return Err(format!("{commit:?} isn't a commit id"));
+    }
+    let status = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("git: {e}"))
+    };
+    if !status(&["cat-file", "-e", &format!("{commit}^{{commit}}")])?.success() {
+        return Ok(None);
+    }
+    match status(&["merge-base", "--is-ancestor", "HEAD", commit])?.code() {
+        Some(0) => {
+            let head = output("git", &["rev-parse", "HEAD"], Some(root))?;
+            let full = output("git", &["rev-parse", commit], Some(root))?;
+            Ok(Some(head != full))
+        }
+        Some(1) => Ok(Some(false)),
+        _ => Err(format!("git merge-base failed on {commit}")),
+    }
+}
+
+/// The page, with the release key it verifies manifests against.
+fn download_page(public_key: &str) -> String {
+    DOWNLOAD_PAGE.replace("STASH_UPDATE_KEY_PLACEHOLDER", public_key)
+}
+
+/// The update server's folder, over SSH.
+struct Server<'a> {
+    /// None runs the same commands on this machine, for tests.
+    ssh: Option<&'a str>,
+    dir: &'a str,
+}
+
+/// A shell command on the server, or locally without `ssh`.
+fn shell(ssh: Option<&str>, script: &str) -> Command {
+    match ssh {
+        Some(host) => {
+            let mut cmd = Command::new("ssh");
+            // Notices a dead connection, which also ends the shell holding
+            // the lock on the server.
+            cmd.args(["-o", "ServerAliveInterval=30", host, script]);
+            cmd
+        }
+        None => {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            cmd
+        }
+    }
+}
+
+/// Marks the end of a command's output in [`Session::run`].
+const DONE: &str = "__stash_publish_done__";
+
+/// A shell on the server that holds the publish lock while it runs. All
+/// changes on the server go through it, so none happens without the lock,
+/// and the lock is released when the shell ends: when this is dropped, or
+/// when the publish or its connection dies.
+struct Session<'a> {
+    server: &'a Server<'a>,
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        // End of input ends the shell, and with it the lock.
+        self.stdin.take();
+        let _ = self.child.wait();
+    }
+}
+
+impl Session<'_> {
+    /// Runs `script` in the locked shell and returns its output.
+    fn run(&mut self, script: &str) -> Result<String> {
+        use std::io::BufRead as _;
+        let lost = || "lost the shell holding the publish lock on the server".to_string();
+        let stdin = self.stdin.as_mut().ok_or_else(lost)?;
+        writeln!(stdin, "( {script} ); printf '\\n{DONE} %s\\n' \"$?\"")
+            .and_then(|()| stdin.flush())
+            .map_err(|_| lost())?;
+        let mut lines = Vec::new();
+        loop {
+            let mut line = String::new();
+            if self.stdout.read_line(&mut line).map_err(|_| lost())? == 0 {
+                return Err(lost());
+            }
+            let line = line.trim_end_matches(['\r', '\n']);
+            if let Some(status) = line.strip_prefix(DONE) {
+                if status.trim() != "0" {
+                    return Err(format!("a command on the server failed: {script}"));
+                }
+                return Ok(lines.join("\n"));
+            }
+            lines.push(line.to_string());
+        }
+    }
+
+    fn read(&mut self, path: &str) -> Result<String> {
+        let path = format!("{}/{path}", self.server.dir);
+        self.run(&format!("if [ -f {path} ]; then cat {path}; fi"))
+    }
+
+    fn manifest(&mut self, channel: &str, public: &[u8; 32]) -> Result<Option<serde_json::Value>> {
+        let text = self.read(&format!("{channel}/latest.json"))?;
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        manifest::open(&text, public)
+            .map(Some)
+            .map_err(|e| format!("the server's {channel}/latest.json: {e}"))
+    }
+
+    /// Uploads under a temporary name and renames, so nobody reads a
+    /// half-written file.
+    fn write(&mut self, path: &str, bytes: &[u8], scratch: &Path) -> Result<()> {
+        let local = scratch.join("upload.tmp");
+        std::fs::write(&local, bytes).map_err(|e| e.to_string())?;
+        let temp = self.server.upload_temp(&local, path)?;
+        self.run(&format!("mv -f {temp} {}/{path}", self.server.dir))?;
+        Ok(())
+    }
+
+    /// Like [`Self::write`], but keeps a file already there: names are by
+    /// content, so it has the same bytes.
+    fn upload_new(&mut self, local: &Path, path: &str) -> Result<()> {
+        let temp = self.server.upload_temp(local, path)?;
+        let target = format!("{}/{path}", self.server.dir);
+        self.run(&format!(
+            "if [ -e {target} ]; then rm -f {temp}; else mv {temp} {target}; fi"
+        ))?;
+        Ok(())
+    }
+}
+
+impl<'a> Server<'a> {
+    fn new(settings: &'a Settings) -> Self {
+        Self {
+            ssh: Some(&settings.ssh),
+            dir: &settings.dir,
+        }
+    }
+
+    /// Starts the shell holding the lock, waiting as long as another publish
+    /// holds it. Ctrl+C stops waiting.
+    fn lock(&self) -> Result<Session<'_>> {
+        let dir = self.dir;
+        let script = format!(
+            "mkdir -p {dir}/files {dir}/stable {dir}/dev || exit 1; \
+             command -v flock >/dev/null || {{ echo 'the update server needs flock (util-linux)' >&2; exit 1; }}; \
+             exec flock {dir}/.publish-lock sh"
+        );
+        let mut child = shell(self.ssh, &script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| format!("ssh: {e}"))?;
+        let stdin = child.stdin.take();
+        let stdout = std::io::BufReader::new(child.stdout.take().ok_or("ssh has no output")?);
+        let mut session = Session {
+            server: self,
+            child,
+            stdin,
+            stdout,
+        };
+        // Answers once flock has the lock and started the shell.
+        session
+            .run("true")
+            .map_err(|_| format!("couldn't take {dir}/.publish-lock"))?;
+        Ok(session)
+    }
+
+    fn upload_temp(&self, local: &Path, path: &str) -> Result<String> {
+        let (folder, name) = path.rsplit_once('/').unwrap_or((".", path));
+        let temp = format!("{}/{folder}/.{name}.{}.part", self.dir, std::process::id());
+        match self.ssh {
+            Some(host) => run_cmd(Command::new("scp").arg("-q").arg(local).arg(format!("{host}:{temp}")))?,
+            None => {
+                std::fs::copy(local, &temp).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(temp)
+    }
+}
+
+/// The Windows zip has the layout `stash_update` installs from: the
+/// launcher, `current`, and the build in `app-<build>/`.
+fn package_build(target: Target, root: &Path, build: u64, package: &Path) -> Result<()> {
+    let app = root.join("app");
     match target {
-        Target::Windows => zip_dir(&app.join("build/windows/x64/runner/Release"), "Stash", package),
+        Target::Windows => {
+            let version = format!("app-{build}");
+            let file = std::fs::File::create(package).map_err(|e| e.to_string())?;
+            let mut zip = zip::ZipWriter::new(file);
+            let launcher = std::fs::read(root.join("target/release/stash-launcher.exe"))
+                .map_err(|e| format!("the launcher: {e}"))?;
+            zip_file(&mut zip, "Stash/stash.exe", &launcher)?;
+            zip_file(&mut zip, "Stash/current", version.as_bytes())?;
+            zip_file(
+                &mut zip,
+                &format!("Stash/{version}/{}", stash_update::OWNED),
+                b"Made by Stash's updater, which may remove this folder.\n",
+            )?;
+            zip_dir(
+                &mut zip,
+                &app.join("build/windows/x64/runner/Release"),
+                &format!("Stash/{version}"),
+            )?;
+            zip.finish().map_err(|e| e.to_string())?;
+            Ok(())
+        }
         Target::Linux => run_cmd(
             Command::new("tar")
                 .arg("czf")
@@ -337,11 +670,18 @@ fn package_build(target: Target, app: &Path, package: &Path) -> Result<()> {
     }
 }
 
-/// Zips `dir`'s contents under a `top` folder.
-fn zip_dir(dir: &Path, top: &str, out: &Path) -> Result<()> {
-    let file = std::fs::File::create(out).map_err(|e| e.to_string())?;
-    let mut zip = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+fn zip_options() -> zip::write::SimpleFileOptions {
+    zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)
+}
+
+fn zip_file(zip: &mut zip::ZipWriter<std::fs::File>, name: &str, bytes: &[u8]) -> Result<()> {
+    zip.start_file(name, zip_options()).map_err(|e| e.to_string())?;
+    zip.write_all(bytes).map_err(|e| e.to_string())
+}
+
+/// Zips `dir`'s contents under the folder `top`.
+fn zip_dir(zip: &mut zip::ZipWriter<std::fs::File>, dir: &Path, top: &str) -> Result<()> {
+    let options = zip_options();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
         for item in std::fs::read_dir(&current).map_err(|e| format!("{}: {e}", current.display()))? {
@@ -358,7 +698,6 @@ fn zip_dir(dir: &Path, top: &str, out: &Path) -> Result<()> {
             }
         }
     }
-    zip.finish().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -433,16 +772,126 @@ mod tests {
     }
 
     #[test]
-    fn names_packages_by_version_build_and_platform() {
+    fn names_packages_by_version_build_platform_and_content() {
+        let sha = "0123456789abcdef0123";
         assert_eq!(
-            file_name("0.3.0", 812, Target::Windows),
-            "stash-0.3.0-812-windows-x64.zip"
+            file_name("0.3.0", 812, Target::Windows, sha),
+            "stash-0.3.0-812-windows-x64-0123456789ab.zip"
         );
         assert_eq!(
-            file_name("0.3.0", 812, Target::Linux),
-            "stash-0.3.0-812-linux-x64.tar.gz"
+            file_name("0.3.0", 812, Target::Linux, sha),
+            "stash-0.3.0-812-linux-x64-0123456789ab.tar.gz"
         );
-        assert_eq!(file_name("0.3.0", 812, Target::Android), "stash-0.3.0-812-android.apk");
+        assert_eq!(
+            file_name("0.3.0", 812, Target::Android, sha),
+            "stash-0.3.0-812-android-0123456789ab.apk"
+        );
+    }
+
+    #[test]
+    fn build_numbers_only_go_up() {
+        // Before the counter: above the commit count builds had.
+        assert_eq!(next_build(0, 0, 900), 901);
+        // A squash, or a branch with fewer commits.
+        assert_eq!(next_build(901, 901, 850), 902);
+        // A manifest edited by hand with `add`.
+        assert_eq!(next_build(902, 950, 850), 951);
+    }
+
+    #[test]
+    fn tells_older_code_from_newer() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        let git = |args: &[&str]| output("git", args, Some(root)).unwrap();
+        git(&["init", "-q"]);
+        let commit = |message: &str| {
+            git(&[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                message,
+            ]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let old = commit("old");
+        let new = commit("new");
+
+        assert_eq!(is_behind(root, &old).unwrap(), Some(false));
+        assert_eq!(is_behind(root, &new).unwrap(), Some(false));
+        git(&["checkout", "-q", &old]);
+        assert_eq!(is_behind(root, &new).unwrap(), Some(true));
+        // A branch next to it, like one squash-merged since: not behind.
+        let side = commit("side");
+        git(&["checkout", "-q", &new]);
+        assert_eq!(is_behind(root, &side).unwrap(), Some(false));
+        assert_eq!(is_behind(root, &"f".repeat(40)).unwrap(), None);
+        assert!(is_behind(root, "not; a commit").is_err());
+    }
+
+    #[test]
+    fn reads_the_history_and_skips_what_it_cannot() {
+        let history = History::parse(
+            "900 windows-x64 dev 0123abcd\n\
+             901 android stable 4567abcd\n\
+             garbage\n\
+             902 windows-x64 dev $(rm -rf)\n",
+        );
+        assert_eq!(history.highest_build(), 901);
+        let windows = history.for_platform("windows-x64");
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].line(), "900 windows-x64 dev 0123abcd");
+    }
+
+    /// Needs `flock`, as the server does, so runs on Linux.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn one_publish_at_a_time_and_none_after_the_lock_is_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().to_str().unwrap();
+        let server = Server { ssh: None, dir };
+        let scratch = tempfile::tempdir().unwrap();
+
+        let mut first = server.lock().unwrap();
+        first.write("build-number", b"1", scratch.path()).unwrap();
+        assert_eq!(first.read("build-number").unwrap(), "1");
+        // Someone else can't take the lock meanwhile.
+        let busy = Command::new("flock")
+            .args(["-n", &format!("{dir}/.publish-lock"), "true"])
+            .status()
+            .unwrap();
+        assert!(!busy.success());
+        assert!(first.run("exit 3").is_err());
+
+        // The connection drops: the shell on the server reads the end of its
+        // input and exits, taking the lock with it, and nothing more can be
+        // written through it.
+        first.stdin.take();
+        let _ = first.child.wait();
+        assert!(first.write("build-number", b"2", scratch.path()).is_err());
+        let mut second = server.lock().unwrap();
+        second.write("build-number", b"3", scratch.path()).unwrap();
+        drop(second);
+        let free = Command::new("flock")
+            .args(["-n", &format!("{dir}/.publish-lock"), "true"])
+            .status()
+            .unwrap();
+        assert!(free.success());
+        assert_eq!(
+            std::fs::read_to_string(folder.path().join("build-number")).unwrap(),
+            "3"
+        );
+    }
+
+    #[test]
+    fn pins_the_key_in_the_download_page() {
+        let page = download_page("KEY=");
+        assert!(page.contains(r#"const releaseKey = "KEY=";"#));
+        assert!(!page.contains("PLACEHOLDER"));
     }
 
     fn vars(seed: &[u8; 32], key: &str) -> HashMap<String, String> {
@@ -473,8 +922,10 @@ mod tests {
         let mismatched = vars(&seed, &manifest::public_key(&[8u8; 32]));
         assert!(Settings::from(&mismatched).err().unwrap().contains("doesn't belong"));
 
-        let mut spaced = good;
-        spaced.insert("STASH_PUBLISH_DIR".into(), "/srv/my updates".into());
-        assert!(Settings::from(&spaced).is_err());
+        for bad in ["/srv/my updates", "/srv/stash(updates)", "/srv/$HOME", "/srv/a;b"] {
+            let mut unsafe_dir = good.clone();
+            unsafe_dir.insert("STASH_PUBLISH_DIR".into(), bad.into());
+            assert!(Settings::from(&unsafe_dir).is_err(), "{bad}");
+        }
     }
 }
