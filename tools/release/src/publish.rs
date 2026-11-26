@@ -162,7 +162,8 @@ pub fn run(args: &[String]) -> Result<()> {
 
     eprintln!("building {platform} {shown_version} (build {build}) for {channel}");
     let flutter = if cfg!(windows) { "flutter.bat" } else { "flutter" };
-    run_cmd(Command::new(flutter).current_dir(&app).args([
+    let mut build_cmd = Command::new(flutter);
+    build_cmd.current_dir(&app).args([
         "build",
         target.flutter_target(),
         "--release",
@@ -170,7 +171,13 @@ pub fn run(args: &[String]) -> Result<()> {
         &build.to_string(),
         &format!("--dart-define=STASH_UPDATE_URL={}", settings.update_url),
         &format!("--dart-define=STASH_UPDATE_KEY={}", settings.update_key),
-    ]))?;
+    ]);
+    if target == Target::Android {
+        // 64-bit ARM only: every phone of the last years, at a third of the
+        // size. The Gradle build compiles the Rust bridge for the same ABI.
+        build_cmd.args(["--target-platform", "android-arm64"]);
+    }
+    run_cmd(&mut build_cmd)?;
 
     let out_dir = app.join("build/publish");
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
