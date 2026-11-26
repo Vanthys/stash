@@ -156,7 +156,7 @@ WindowChrome::WindowChrome(HWND window, flutter::BinaryMessenger* messenger,
       // False outside the portable build, which has no Start menu entry.
       const auto* on = std::get_if<bool>(call.arguments());
       result->Success(EncodableValue(
-          on != nullptr && shell_integration::SetStartMenuShortcut(*on)));
+          on != nullptr && shell_integration::SetStartMenuShortcut(window_, *on)));
     } else if (method == "showWindowMenu") {
       ShowWindowMenu();
       result->Success();

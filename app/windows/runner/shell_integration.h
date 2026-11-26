@@ -18,11 +18,18 @@ std::optional<std::filesystem::path> PortableLauncher();
 // Points the window's taskbar pin and relaunch at the launcher.
 void RelaunchThroughLauncher(HWND window);
 
+// The icon pins of the window get, for the app icon's theming (see
+// app_icon.h). A negative |index| names a resource ID.
+void SetRelaunchIcon(HWND window, const std::filesystem::path& icon_file,
+                     int index);
+
 // Adds or removes Stash.lnk in the user's Start menu, pointing at the
 // launcher. Only touches a shortcut that is this copy's, or one whose target
-// is gone (a moved or deleted folder), never another copy's. Returns false
-// outside the portable layout, where there is nothing to point at. Needs COM.
-bool SetStartMenuShortcut(bool on);
+// is gone (a moved or deleted folder), never another copy's, and leaves an
+// existing one of its own as it is, themed icon included. Returns false
+// outside the portable layout, where there is nothing to point at. A new
+// shortcut takes the window's current relaunch icon. Needs COM.
+bool SetStartMenuShortcut(HWND window, bool on);
 
 }  // namespace shell_integration
 

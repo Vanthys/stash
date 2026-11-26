@@ -73,8 +73,37 @@ bool SamePath(const std::filesystem::path& a, const std::filesystem::path& b) {
   return std::filesystem::equivalent(a, b, error);
 }
 
-bool WriteShortcut(const std::filesystem::path& shortcut,
+// The window's relaunch icon as a path and index, if it has one.
+bool RelaunchIcon(HWND window, std::wstring* path, int* index) {
+  IPropertyStore* store = nullptr;
+  if (FAILED(::SHGetPropertyStoreForWindow(window, IID_PPV_ARGS(&store)))) {
+    return false;
+  }
+  PROPVARIANT value;
+  ::PropVariantInit(&value);
+  bool found = false;
+  if (SUCCEEDED(store->GetValue(PKEY_AppUserModel_RelaunchIconResource,
+                                &value)) &&
+      value.vt == VT_LPWSTR) {
+    const std::wstring text = value.pwszVal;
+    const size_t comma = text.rfind(L',');
+    if (comma != std::wstring::npos) {
+      *path = text.substr(0, comma);
+      *index = _wtoi(text.c_str() + comma + 1);
+      found = true;
+    }
+  }
+  ::PropVariantClear(&value);
+  store->Release();
+  return found;
+}
+
+bool WriteShortcut(HWND window, const std::filesystem::path& shortcut,
                    const std::filesystem::path& launcher) {
+  // The themed icon the app icon gave the window (see app_icon.h).
+  std::wstring icon = launcher.wstring();
+  int index = 0;
+  RelaunchIcon(window, &icon, &index);
   IShellLinkW* link = nullptr;
   if (FAILED(::CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(&link)))) {
@@ -83,7 +112,7 @@ bool WriteShortcut(const std::filesystem::path& shortcut,
   bool ok = SUCCEEDED(link->SetPath(launcher.c_str())) &&
             SUCCEEDED(link->SetWorkingDirectory(
                 launcher.parent_path().c_str())) &&
-            SUCCEEDED(link->SetIconLocation(launcher.c_str(), 0)) &&
+            SUCCEEDED(link->SetIconLocation(icon.c_str(), index)) &&
             SUCCEEDED(link->SetDescription(L"Stash"));
   IPropertyStore* store = nullptr;
   if (ok && SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&store)))) {
@@ -136,7 +165,19 @@ void RelaunchThroughLauncher(HWND window) {
   store->Release();
 }
 
-bool SetStartMenuShortcut(bool on) {
+void SetRelaunchIcon(HWND window, const std::filesystem::path& icon_file,
+                     int index) {
+  IPropertyStore* store = nullptr;
+  if (FAILED(::SHGetPropertyStoreForWindow(window, IID_PPV_ARGS(&store)))) {
+    return;
+  }
+  SetString(store, PKEY_AppUserModel_RelaunchIconResource,
+            icon_file.wstring() + L"," + std::to_wstring(index));
+  store->Commit();
+  store->Release();
+}
+
+bool SetStartMenuShortcut(HWND window, bool on) {
   const auto launcher = PortableLauncher();
   if (!launcher) return false;
   const auto shortcut = StartMenuShortcut();
@@ -148,8 +189,9 @@ bool SetStartMenuShortcut(bool on) {
   const bool dangling =
       exists && !target.empty() && !std::filesystem::exists(target, error);
   if (on) {
-    // Another copy's shortcut stays; a missing, stale or own one is (re)written.
-    if (!exists || dangling || ours) WriteShortcut(*shortcut, *launcher);
+    // Another copy's shortcut stays, and an own one keeps its themed icon;
+    // a missing or stale one is written.
+    if (!exists || dangling) WriteShortcut(window, *shortcut, *launcher);
   } else if (ours) {
     std::filesystem::remove(*shortcut, error);
   }
