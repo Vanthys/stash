@@ -111,34 +111,31 @@ Future<void> showUpdateDialog(BuildContext context, UpdateInfo update) {
         title: Text('Stash ${update.version}'),
         content: SizedBox(
           width: 480,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                release == null
-                    ? const Text('No release notes.')
-                    : ReleaseNotes([release]),
-                if (installing) ...[
-                  const SizedBox(height: 16),
-                  LinearProgressIndicator(value: updates.installProgress),
-                  const SizedBox(height: 8),
-                  Text(
-                    updates.installProgress != null
-                        ? 'Downloading…'
-                        : 'Installing…',
-                  ),
-                ] else if (error != null) ...[
-                  const SizedBox(height: 16),
-                  Text(
-                    "Couldn't install: $error",
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ],
+          // The notes scroll; the progress stays in view above the buttons.
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: SingleChildScrollView(
+                  child: release == null
+                      ? const Text('No release notes.')
+                      : _CollapsibleNotes(release, collapsed: installing),
+                ),
+              ),
+              if (installing) ...[
+                const SizedBox(height: 16),
+                LinearProgressIndicator(value: updates.installProgress),
+                const SizedBox(height: 8),
+                Text(_installStatus(updates.installProgress, update.size)),
+              ] else if (error != null) ...[
+                const SizedBox(height: 16),
+                Text(
+                  "Couldn't install: $error",
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
               ],
-            ),
+            ],
           ),
         ),
         actions: [
@@ -166,6 +163,46 @@ Future<void> showUpdateDialog(BuildContext context, UpdateInfo update) {
     },
   );
 }
+
+/// "What's new", open until the install starts. A breaking change stays in
+/// view while it's closed.
+class _CollapsibleNotes extends StatelessWidget {
+  final Release release;
+  final bool collapsed;
+
+  const _CollapsibleNotes(this.release, {required this.collapsed});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final changes = release.sections.fold(0, (n, s) => n + s.entries.length);
+    return ExpansionTile(
+      // A new key when the install starts, so the tile starts over closed.
+      key: ValueKey(collapsed),
+      initiallyExpanded: !collapsed,
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: EdgeInsets.zero,
+      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+      shape: const Border(),
+      collapsedShape: const Border(),
+      title: const Text("What's new"),
+      subtitle: release.breaking
+          ? Text(
+              'Devices on older versions stop syncing with this one.',
+              style: TextStyle(color: theme.colorScheme.error),
+            )
+          : Text(changes == 1 ? '1 change' : '$changes changes'),
+      children: [
+        ReleaseNotes([release]),
+      ],
+    );
+  }
+}
+
+/// "Downloading… 12.0 MB of 30.0 MB", or "Installing…" once downloaded.
+String _installStatus(double? progress, int size) => progress == null
+    ? 'Installing…'
+    : 'Downloading… ${formatBytes((progress * size).round())} of ${formatBytes(size)}';
 
 /// Starts the new build through the launcher, which counts the start, and
 /// quits this one. The launcher passes `--after-update` on, which makes the
