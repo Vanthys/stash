@@ -1,0 +1,36 @@
+<!doctype html>
+<!-- Uploaded by `stash-release publish`. Lists the newest build per channel
+     from latest.json, so it never needs regenerating. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Stash</title>
+<style>body { font-family: sans-serif; max-width: 40em; margin: 2em auto; padding: 0 1em; }</style>
+<h1>Stash</h1>
+<div id="list">Loading…</div>
+<p><a href="files/">All files</a></p>
+<script>
+const names = { "windows-x64": "Windows", "linux-x64": "Linux", "android": "Android", "macos": "macOS" };
+
+async function channel(id, title) {
+  const html = [`<h2>${title}</h2>`];
+  try {
+    const resp = await fetch(`${id}/latest.json`, { cache: "no-cache" });
+    const bytes = Uint8Array.from(atob((await resp.json()).manifest), c => c.charCodeAt(0));
+    const platforms = JSON.parse(new TextDecoder().decode(bytes)).platforms;
+    html.push("<ul>");
+    for (const [key, e] of Object.entries(platforms)) {
+      html.push(`<li><a href="${e.url}">${names[key] ?? key}</a> ${e.version}, ${e.date}, ${Math.round(e.size / 1e6)} MB</li>`);
+    }
+    html.push("</ul>");
+  } catch {
+    html.push("<p>Nothing published yet.</p>");
+  }
+  return html.join("");
+}
+
+Promise.all([channel("stable", "Stable"), channel("dev", "Dev")])
+  .then(parts => document.getElementById("list").innerHTML = parts.join(""));
+</script>
+</html>

@@ -17,6 +17,8 @@ const VARS: [&str; 5] = [
     "STASH_PUBLISH_DIR",
 ];
 
+const DOWNLOAD_PAGE: &str = include_str!("../download.html");
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
     Windows,
@@ -233,6 +235,16 @@ pub fn run(args: &[String]) -> Result<()> {
             .arg(remote(&format!("{channel}/latest.json.tmp"))),
     )?;
     run_cmd(Command::new("ssh").args([&settings.ssh, &format!("mv -f {manifest_path}.tmp {manifest_path}")]))?;
+
+    // The download page reads the manifests itself; uploading it each time
+    // keeps it in step with this tool's manifest format.
+    let page = out_dir.join("index.html");
+    std::fs::write(&page, DOWNLOAD_PAGE).map_err(|e| e.to_string())?;
+    run_cmd(Command::new("scp").arg("-q").arg(&page).arg(remote("index.html.tmp")))?;
+    run_cmd(Command::new("ssh").args([
+        &settings.ssh,
+        &format!("mv -f {0}/index.html.tmp {0}/index.html", settings.dir),
+    ]))?;
     eprintln!("published {shown_version} for {platform} on {channel}:");
     eprintln!("  {}/files/{name}", settings.update_url);
     Ok(())
