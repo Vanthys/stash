@@ -35,6 +35,7 @@ enum Target {
     Windows,
     Linux,
     Android,
+    Macos,
 }
 
 impl Target {
@@ -43,7 +44,8 @@ impl Target {
             "windows" => Ok(Self::Windows),
             "linux" => Ok(Self::Linux),
             "android" => Ok(Self::Android),
-            _ => Err(format!("unknown platform {name:?}: windows, linux or android")),
+            "macos" => Ok(Self::Macos),
+            _ => Err(format!("unknown platform {name:?}: windows, linux, android or macos")),
         }
     }
 
@@ -53,6 +55,7 @@ impl Target {
             Self::Windows => "windows-x64",
             Self::Linux => "linux-x64",
             Self::Android => "android",
+            Self::Macos => "macos",
         }
     }
 
@@ -61,6 +64,7 @@ impl Target {
             Self::Windows => "windows",
             Self::Linux => "linux",
             Self::Android => "apk",
+            Self::Macos => "macos",
         }
     }
 
@@ -69,6 +73,7 @@ impl Target {
             Self::Windows => "zip",
             Self::Linux => "tar.gz",
             Self::Android => "apk",
+            Self::Macos => "zip",
         }
     }
 
@@ -77,6 +82,7 @@ impl Target {
             Self::Windows => cfg!(windows),
             Self::Linux => cfg!(target_os = "linux"),
             Self::Android => true,
+            Self::Macos => cfg!(target_os = "macos"),
         }
     }
 }
@@ -134,6 +140,21 @@ pub fn run(args: &[String]) -> Result<()> {
     if !target.builds_here() {
         return Err(format!("{platform} builds only on {platform}"));
     }
+    // The macOS bundle is signed with our own certificate: the same one
+    // every time, so updates keep their keychain access.
+    let mac_identity = if target == Target::Macos {
+        Some(
+            std::env::var(MAC_IDENTITY_VAR)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .ok_or(format!(
+                    "{MAC_IDENTITY_VAR} isn't set: the name of the code-signing certificate in this Mac's keychain"
+                ))?,
+        )
+    } else {
+        None
+    };
     let settings = Settings::from(&std::env::vars().collect())?;
 
     let root = PathBuf::from(output("git", &["rev-parse", "--show-toplevel"], None)?);
@@ -251,9 +272,20 @@ pub fn run(args: &[String]) -> Result<()> {
                 .args(["build", "--release", "-q", "-p", "stash-launcher"]),
         )?;
     }
+    if target == Target::Macos {
+        run_cmd(Command::new("cargo").current_dir(&root).args([
+            "build",
+            "--release",
+            "-q",
+            "-p",
+            "stash-update",
+            "--bin",
+            stash_update::HELPER,
+        ]))?;
+    }
 
     let unnamed = out_dir.join(format!("package.{}", target.extension()));
-    package_build(target, &root, build, &unnamed)?;
+    package_build(target, &root, build, mac_identity.as_deref(), &unnamed)?;
     let bytes = std::fs::read(&unnamed).map_err(|e| e.to_string())?;
     // Named by content too: a package, once listed in a signed manifest,
     // is never replaced by different bytes.
@@ -631,8 +663,9 @@ impl<'a> Server<'a> {
 }
 
 /// The Windows zip has the layout `stash_update` installs from: the
-/// launcher, `current`, and the build in `app-<build>/`.
-fn package_build(target: Target, root: &Path, build: u64, package: &Path) -> Result<()> {
+/// launcher, `current`, and the build in `app-<build>/`. The macOS zip holds
+/// the signed bundle with the update helper in it.
+fn package_build(target: Target, root: &Path, build: u64, mac_identity: Option<&str>, package: &Path) -> Result<()> {
     let app = root.join("app");
     match target {
         Target::Windows => {
@@ -667,7 +700,60 @@ fn package_build(target: Target, root: &Path, build: u64, package: &Path) -> Res
         Target::Android => std::fs::copy(app.join("build/app/outputs/flutter-apk/app-release.apk"), package)
             .map(|_| ())
             .map_err(|e| format!("copying the APK: {e}")),
+        Target::Macos => {
+            let bundle = app.join("build/macos/Build/Products/Release/stash.app");
+            let helper = bundle.join("Contents/MacOS").join(stash_update::HELPER);
+            std::fs::copy(root.join("target/release").join(stash_update::HELPER), &helper)
+                .map_err(|e| format!("the update helper: {e}"))?;
+            let identity = mac_identity.ok_or("no signing identity")?;
+            sign_bundle(
+                &bundle,
+                &helper,
+                identity,
+                &app.join("macos/Runner/Release.entitlements"),
+            )?;
+            // ditto keeps the frameworks' symlinks and the permissions.
+            run_cmd(
+                Command::new("ditto")
+                    .args(["-c", "-k", "--keepParent"])
+                    .arg(&bundle)
+                    .arg(package),
+            )
+        }
     }
+}
+
+/// Names the code-signing certificate for the macOS bundle.
+const MAC_IDENTITY_VAR: &str = "STASH_MACOS_SIGN_IDENTITY";
+
+/// Signs the nested code first, then the bundle with its entitlements. No
+/// hardened runtime and no notarization: those need an Apple Developer ID.
+fn sign_bundle(bundle: &Path, helper: &Path, identity: &str, entitlements: &Path) -> Result<()> {
+    let sign = |path: &Path, extra: &[&std::ffi::OsStr]| {
+        run_cmd(
+            Command::new("codesign")
+                .args(["--force", "--timestamp=none", "--sign", identity])
+                .args(extra)
+                .arg(path),
+        )
+    };
+    let frameworks = bundle.join("Contents/Frameworks");
+    if let Ok(entries) = std::fs::read_dir(&frameworks) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path.to_string_lossy();
+            if name.ends_with(".framework") || name.ends_with(".dylib") {
+                sign(&path, &[])?;
+            }
+        }
+    }
+    sign(helper, &[])?;
+    sign(bundle, &["--entitlements".as_ref(), entitlements.as_os_str()])?;
+    run_cmd(
+        Command::new("codesign")
+            .args(["--verify", "--strict", "--deep"])
+            .arg(bundle),
+    )
 }
 
 fn zip_options() -> zip::write::SimpleFileOptions {

@@ -24,7 +24,12 @@ abstract class SecretStore {
 class _Keyring implements SecretStore {
   const _Keyring();
 
-  static const _storage = FlutterSecureStorage();
+  // macOS: the login keychain, which ties access to the app's signature, as
+  // ours is self-signed. The default data protection keychain needs a Team ID
+  // from a paid Apple account.
+  static const _storage = FlutterSecureStorage(
+    mOptions: MacOsOptions(usesDataProtectionKeychain: false),
+  );
 
   @override
   Future<String?> read(String key) => _storage.read(key: key);

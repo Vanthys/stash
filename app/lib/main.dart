@@ -35,7 +35,7 @@ Future<void> main() async {
   final themeSettings = ThemeSettings()..load();
   final tray = TrayService(windowChrome, themeSettings);
   unawaited(tray.load());
-  if (Platform.isWindows) _confirmStartedAfterUpdate();
+  if (Platform.isWindows || Platform.isMacOS) _confirmStartedAfterUpdate();
   runApp(
     StashApp(
       windowChrome: windowChrome,

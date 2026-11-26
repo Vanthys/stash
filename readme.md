@@ -54,6 +54,7 @@ Prerequisites:
 - Flutter (stable) with `flutter` and `dart` on your `PATH`
 - A C compiler: thumbnails use libwebp, built from source
 - `flutter_rust_bridge_codegen` **2.13.0**, matching the pinned runtime: `cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked` (codegen also installs `cargo-expand` on first run)
+- macOS only: Xcode and CocoaPods (`brew install cocoapods`), which Flutter uses for the plugins
 - Linux only: libmpv for video and audio playback (`sudo apt install libmpv-dev`), also needed at runtime
 - Android only: an Android NDK, `cargo install cargo-ndk`, and `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android`
 
@@ -83,6 +84,10 @@ Official builds check an update server for newer builds. `just` loads `.env` (gi
 `just publish <windows|linux|android> [dev|stable]` builds on this machine and puts the build on the update server: it uploads the package over SSH and adds it to that channel's `latest.json`, signed with the secret seed. Both channels need a clean working tree; stable also needs the release tag on `HEAD`. `cargo run -p stash-release -- keygen` makes the key pair once. Keep the seed secret and backed up: installed apps only accept updates signed with it. Publishes take turns: each holds a lock on the server (`flock`, so the server needs util-linux or BusyBox) through one SSH session, which releases it when the publish ends or its connection drops. Build numbers come from a counter on the server and only go up. The server also keeps a history of published builds, so a higher number never brings older code: a publish whose commit is behind one already published on its channel is refused, and a build behind ones published on another channel (a stable release after later dev builds) is skipped by apps on those. `just publish <platform> <channel> --rollback` publishes older code on purpose, for everyone.
 
 The Windows build is a portable zip with no installer: unzip it anywhere you can write to, like `%LOCALAPPDATA%\Programs`, and start `Stash\stash.exe`, a small launcher that starts the current version from its `app-<build>` folder. The app installs updates itself next to the running version and restarts into them; the old version stays until the new one has run for a while, and the launcher goes back to it if the new one doesn't start. In a folder it can't write to, like `Program Files`, the app downloads updates in the browser instead. It adds itself to the Start menu, which Settings → Desktop can turn off; to remove Stash, turn that off and delete the folder.
+
+The macOS build (Apple Silicon) is signed with our own certificate, not an Apple Developer ID, so macOS doesn't know it. Unzip it, move `stash.app` to Applications and open it; macOS blocks it the first time, so open it again from System Settings → Privacy & Security → "Open Anyway". From then on it installs updates itself and restarts into them, and puts the old version back if the new one doesn't start. Run from where it was downloaded, macOS starts it from a read-only copy, and it downloads updates in the browser instead.
+
+`just publish macos` runs on a Mac and signs the bundle with the code-signing certificate named in `STASH_MACOS_SIGN_IDENTITY`. Make it once in Keychain Access → Certificate Assistant → Create a Certificate…, type "Code Signing", and export it as a `.p12` to keep with the release key: a Mac building releases imports it, and updates signed with another certificate lose access to the keychain items of earlier ones.
 
 Releases: release-please keeps a release PR open on `dev`. Merging it tags the release and opens the `dev` → `main` PR; see [docs/technical.md](docs/technical.md) on versioning.
 

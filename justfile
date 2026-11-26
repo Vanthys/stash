@@ -36,6 +36,12 @@ _check-tools:
         echo "  cargo install flutter_rust_bridge_codegen --version {{frb_version}} --locked" >&2
         missing=1
     fi
+    # Flutter builds the plugins' native code for macOS with CocoaPods.
+    if [ "$(uname)" = Darwin ] && ! command -v pod >/dev/null 2>&1; then
+        echo "error: CocoaPods is required to build for macOS." >&2
+        echo "  brew install cocoapods" >&2
+        missing=1
+    fi
     exit $missing
 
 [windows]

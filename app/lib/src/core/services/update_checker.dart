@@ -67,9 +67,9 @@ typedef OpenManifest = String Function(
   String publicKey,
 );
 
-/// Checks a downloaded package against the manifest and installs it next to
-/// the running build. Returns the exe to start, the launcher.
-typedef InstallPackage = Future<String> Function(
+/// Checks a downloaded package against the manifest and installs it. Returns
+/// the command to start before quitting: the program, then its arguments.
+typedef InstallPackage = Future<List<String>> Function(
   String package,
   String sha256,
   int size,
@@ -139,11 +139,12 @@ class UpdateChecker extends ChangeNotifier {
   bool get enabled =>
       _baseUrl.isNotEmpty && _publicKey.isNotEmpty && platform != null;
 
-  /// Whether [install] works here: the portable Windows build, in a folder
-  /// it can write to. Elsewhere the update downloads in the browser.
+  /// Whether [install] works here: the portable Windows build or the macOS
+  /// bundle, in a folder it can write to. Elsewhere the update downloads in
+  /// the browser.
   bool get canInstall =>
       enabled &&
-      platform == 'windows-x64' &&
+      (platform == 'windows-x64' || platform == 'macos') &&
       (_canInstall ??= _canInstallHere());
 
   /// [available], unless the banner for that build was closed.
@@ -279,10 +280,10 @@ class UpdateChecker extends ChangeNotifier {
     }
   }
 
-  /// Downloads [available] and installs it over this build. Returns the exe
-  /// to start in place of this process, or null when it failed, with the
-  /// reason in [installError].
-  Future<String?> install() async {
+  /// Downloads [available] and installs it. Returns the command to start in
+  /// place of this process, or null when it failed, with the reason in
+  /// [installError].
+  Future<List<String>?> install() async {
     final update = available;
     if (update == null || installing || !canInstall) return null;
     installing = true;
@@ -379,7 +380,7 @@ class UpdateChecker extends ChangeNotifier {
 
   static bool _canInstallWithRust() => rust.canInstallUpdate();
 
-  static Future<String> _installWithRust(
+  static Future<List<String>> _installWithRust(
     String package,
     String sha256,
     int size,
