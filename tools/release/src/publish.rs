@@ -642,6 +642,12 @@ fn package_build(target: Target, root: &Path, build: u64, package: &Path) -> Res
             let launcher = std::fs::read(root.join("target/release/stash-launcher.exe"))
                 .map_err(|e| format!("the launcher: {e}"))?;
             zip_file(&mut zip, "Stash/stash.exe", &launcher)?;
+            // The version brings its launcher to installs that have an older one.
+            zip_file(
+                &mut zip,
+                &format!("Stash/{version}/{}", stash_update::LAUNCHER_COPY),
+                &launcher,
+            )?;
             zip_file(&mut zip, "Stash/current", version.as_bytes())?;
             zip_file(
                 &mut zip,
