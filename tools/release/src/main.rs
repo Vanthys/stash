@@ -1,18 +1,21 @@
-//! Publishes builds to the update server and signs the manifests the app
-//! checks (`<update url>/<channel>/latest.json`).
+//! Packages builds and signs the manifests the app checks
+//! (`<update url>/<channel>/latest.json`). CI runs `package` on each platform,
+//! then `site` on the update site's folder (.github/workflows/app-builds.yml).
 //!
 //!   stash-release keygen
-//!   stash-release publish <windows|linux|android> [--channel dev|stable] [--rollback]
+//!   stash-release package <windows|linux|android> --build <n> [--out <dir>]
+//!   stash-release site <dir> --channel <c> --build <n> --packages <dir>
+//!       --releases <url> --tag <tag>
 //!   stash-release add <latest.json> --channel <c> --platform <p> --file <path>
 //!       --version <v> --build <n> --protocol <n> [--notes <file.md>] [--url <url>]
 //!       [--commit <id>]
 //!   stash-release show <latest.json> --key <public key>
 //!
-//! `publish` is what `just publish` runs, with the settings from `.env`.
 //! `add` and `show` work on a local `latest.json`, for fixing one by hand.
 
 mod manifest;
-mod publish;
+mod package;
+mod site;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,10 +34,11 @@ fn main() -> ExitCode {
     let rest = args.get(1..).unwrap_or_default();
     let result = match args.first().map(String::as_str) {
         Some("keygen") => keygen(),
-        Some("publish") => publish::run(rest),
+        Some("package") => package::run(rest),
+        Some("site") => site::run(rest),
         Some("add") => add(rest),
         Some("show") => show(rest),
-        _ => Err("usage: stash-release keygen | publish <platform> [--channel <c>] [--rollback] | add <latest.json> ... | show <latest.json> --key <key>".into()),
+        _ => Err("usage: stash-release keygen | package <platform> --build <n> | site <dir> ... | add <latest.json> ... | show <latest.json> --key <key>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -128,20 +132,13 @@ impl Opts {
 }
 
 /// One positional argument, then `--name value` pairs.
-/// Flags without a value.
-const SWITCHES: &[&str] = &["rollback"];
-
 pub fn parse(args: &[String]) -> Result<(&str, Opts)> {
     let (first, rest) = args.split_first().ok_or("missing argument")?;
     let mut opts = BTreeMap::new();
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
         let name = flag.strip_prefix("--").ok_or(format!("unexpected argument {flag:?}"))?;
-        let value = if SWITCHES.contains(&name) {
-            String::new()
-        } else {
-            it.next().ok_or(format!("--{name} needs a value"))?.clone()
-        };
+        let value = it.next().ok_or(format!("--{name} needs a value"))?.clone();
         opts.insert(name.to_string(), value);
     }
     Ok((first, Opts(opts)))
