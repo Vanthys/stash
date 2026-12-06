@@ -43,9 +43,14 @@ class ItemCard extends StatelessWidget {
       return _kind == ItemKind.link ? _link(context) : _note();
     }
     if (attachments.length == 1 && item.text.isEmpty) {
-      return AttachmentThumbnail(
-        itemId: item.id,
-        attachment: attachments.single,
+      // The card's column aligns to the start: without this, a tile with
+      // just an icon and a name is only as wide as the name.
+      return SizedBox(
+        width: double.infinity,
+        child: AttachmentThumbnail(
+          itemId: item.id,
+          attachment: attachments.single,
+        ),
       );
     }
     return Column(
