@@ -117,21 +117,6 @@ pub fn update(
     Ok(envelope.to_string() + "\n")
 }
 
-/// The highest build any platform in a verified manifest has.
-pub fn highest_build(manifest: &Value) -> u64 {
-    manifest["platforms"]
-        .as_object()
-        .into_iter()
-        .flat_map(|platforms| platforms.values())
-        .filter_map(|entry| entry["build"].as_u64())
-        .max()
-        .unwrap_or(0)
-}
-
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -183,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn records_the_commit_and_the_highest_build() {
+    fn records_the_commit() {
         let (seed, _) = DeviceIdentity::generate().to_secret_bytes();
         let public = parse_public_key(&public_key(&seed)).unwrap();
         let first = update(None, "dev", "windows-x64", &entry(10), &seed).unwrap();
@@ -197,7 +182,7 @@ mod tests {
         .unwrap();
         let manifest = open(&second, &public).unwrap();
         assert_eq!(manifest["platforms"]["windows-x64"]["commit"], "0123abc");
-        assert_eq!(highest_build(&manifest), 14);
+        assert_eq!(manifest["platforms"]["android"]["build"], 14);
     }
 
     #[test]
