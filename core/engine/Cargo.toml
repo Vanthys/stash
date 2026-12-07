@@ -3,6 +3,7 @@ name = "stash-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [dependencies]
 stash-crypto = { path = "../crypto" }
@@ -12,7 +13,7 @@ stash-search = { path = "../search" }
 stash-storage = { path = "../storage" }
 stash-transport = { path = "../transport" }
 log = "0.4.34"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "fs", "io-util"] }
 
 [dev-dependencies]
 axum = "0.7"

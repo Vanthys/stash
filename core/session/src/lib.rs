@@ -5,29 +5,35 @@
 
 mod actions;
 mod attachments;
+mod code_pairing;
 mod items;
 mod lan;
 mod members;
 mod nearby;
+mod pair_link;
 mod pairing;
+mod reconcile;
 mod syncing;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::time::Instant;
 
 use stash_schema::version::VersionError;
-use stash_storage::{StorageError, ThumbnailStore};
-use stash_transport::{DirectError, MailboxClient, TransportError};
+use stash_storage::{PairRequestStore, StorageError, ThumbnailStore};
+use stash_transport::{DirectError, MailboxClient, RelayLimits, TransportError};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 
 use stash_engine::background::BackgroundSync;
 use stash_engine::sync::{self, SyncError};
 use stash_engine::{AttachmentError, EditError, Engine, EngineError, MembershipChange, OpenError};
 
+pub use attachments::{BlobLocation, DEFAULT_UPLOAD_LIMIT};
 pub use lan::LanStatus;
 pub use nearby::{NearbyEvent, PairFailure, Pairable};
-pub use pairing::PairAccepted;
+pub use pairing::{PAIR_REQUEST_TTL_MS, PairAccepted};
 
 // The types this API is written in, so callers need no other stash crate.
 pub use stash_crdt::{hlc, new_item_id};
@@ -122,10 +128,13 @@ struct Connection {
 /// doesn't read the relay. Sent once it can get it. Session-local.
 #[derive(Default)]
 struct Held {
-    /// Oldest first.
+    /// Oldest first. Stay here while they're retried, so a confirmation
+    /// meanwhile still finds them.
     sends: VecDeque<HeldSend>,
     /// Items whose send was dropped for room, which only a catch-up brings.
     dropped: HashSet<ItemId>,
+    /// A `flush_held` is under way, so another doesn't send the same again.
+    flushing: bool,
 }
 
 impl Held {
@@ -140,6 +149,8 @@ impl Held {
 
 /// One held `deliver` to a member.
 struct HeldSend {
+    /// Tells it apart while it's retried.
+    seq: u64,
     /// Its LAN frames and the same envelopes for the relay.
     frames: Vec<Vec<u8>>,
     relay: Outbound,
@@ -235,12 +246,20 @@ pub enum SessionError {
     Direct(DirectError),
     /// `add_item` got a blob id that `stage_attachment` didn't return.
     NotStaged,
-    /// Neither this device nor the relay has the blob.
-    BlobUnavailable,
+    /// Neither this device, a nearby one nor the relay has the blob. The
+    /// members were asked to upload it.
+    BlobRequested,
+    /// As `BlobRequested`, but nobody was asked.
+    BlobElsewhere,
     /// Pairing bytes from another protocol version.
     Incompatible(VersionError),
     /// Pairing bytes that don't decode.
     NotAPairingCode,
+    /// A request code older than `PAIR_REQUEST_TTL_MS`.
+    PairingCodeExpired,
+    /// A response code made for another request code, one that expired, or
+    /// one shown before this app restarted.
+    WrongPairingCode,
     /// Nearby pairing can't start.
     Nearby(String),
 }
@@ -259,12 +278,21 @@ impl std::fmt::Display for SessionError {
             SessionError::Transport(e) => write!(f, "{e}"),
             SessionError::Direct(e) => write!(f, "{e}"),
             SessionError::NotStaged => write!(f, "attachment was not staged"),
-            SessionError::BlobUnavailable => write!(
+            SessionError::BlobRequested => write!(
                 f,
-                "attachment not found on the relay either, it may have expired or never finished uploading"
+                "This attachment is only on another device, which was asked to upload it. It downloads here once that device is online."
             ),
+            SessionError::BlobElsewhere => write!(f, "This attachment is only on another device."),
             SessionError::Incompatible(e) => write!(f, "{e}"),
             SessionError::NotAPairingCode => write!(f, "not a stash pairing code"),
+            SessionError::PairingCodeExpired => write!(
+                f,
+                "This pairing code has expired. Show a new one on the device that joins."
+            ),
+            SessionError::WrongPairingCode => write!(
+                f,
+                "This code answers another pairing code, or one that expired. Scan the new device's current code again."
+            ),
             SessionError::Nearby(e) => write!(f, "{e}"),
         }
     }
@@ -337,6 +365,20 @@ pub struct Session {
     staged: StdMutex<HashMap<BlobId, Attachment>>,
     /// Blobs uploaded this session, so a retry skips them. `resync_all` clears it.
     uploaded: StdMutex<HashSet<BlobId>>,
+    /// The largest blob that goes to the relay before a device asks for it.
+    upload_limit: AtomicU64,
+    /// What the relay last reported, and when. `set_relay` clears it.
+    relay_limits: StdMutex<Option<(Instant, Option<RelayLimits>)>>,
+    /// Attachments this device asked the members for, until they arrive.
+    wanted: StdMutex<HashMap<BlobId, attachments::Wanted>>,
+    /// Blobs this device has that members asked for, to upload.
+    blob_requests: StdMutex<Vec<BlobId>>,
+    /// Held while those uploads and downloads run, so only one run does.
+    transfers: AsyncMutex<()>,
+    /// What this device lacks from each member, see `reconcile`.
+    reconciling: StdMutex<reconcile::Reconciling>,
+    /// Held by the background reconciliation, so only one runs.
+    reconcile_run: AsyncMutex<()>,
     /// Membership messages the relay didn't take, oldest first. Session-local.
     unsent: StdMutex<Vec<(Outbound, String)>>,
     /// Per member, see `Held`.
@@ -349,6 +391,11 @@ pub struct Session {
     removal_reported: StdMutex<bool>,
     /// Nearby pairing, while a pairing screen is open.
     nearby: StdMutex<nearby::Nearby>,
+    /// The secret and creation time of each request code shown, newest last.
+    /// Dropped after `PAIR_REQUEST_TTL_MS`, whatever a code claims, or once
+    /// this device joined. Kept in `pair_request_store` across restarts.
+    pair_requests: StdMutex<Vec<([u8; 32], u64)>>,
+    pair_request_store: PairRequestStore,
     /// Wakes the LAN presence loop when membership or the epoch changes.
     presence_recheck: Arc<Notify>,
     thumbnails: ThumbnailStore,
@@ -368,6 +415,19 @@ impl Session {
             Start::Existing => Engine::open(identity, &data_dir, storage_key)?,
         };
         let thumbnails = ThumbnailStore::open(data_dir.join("thumbnails"), storage_key)?;
+        let pair_request_store = PairRequestStore::open(data_dir.join("pair_requests.sqlite3"), storage_key)?;
+        let pair_requests = if engine.current_epoch().is_some() {
+            pair_request_store.clear()?;
+            Vec::new()
+        } else {
+            pair_request_store.remove_before(now_ms().saturating_sub(pairing::PAIR_REQUEST_TTL_MS))?;
+            // Losing them only means showing a new code, so they never block opening.
+            pair_request_store.all().unwrap_or_else(|e| {
+                log::warn!("dropping unreadable pairing codes: {e}");
+                let _ = pair_request_store.clear();
+                Vec::new()
+            })
+        };
         let client = Relay::connect(relay.as_ref()).await;
         Ok(Self {
             engine: Arc::new(AsyncMutex::new(engine)),
@@ -381,12 +441,21 @@ impl Session {
             syncing: StdMutex::default(),
             staged: StdMutex::default(),
             uploaded: StdMutex::default(),
+            upload_limit: AtomicU64::new(DEFAULT_UPLOAD_LIMIT),
+            relay_limits: StdMutex::default(),
+            wanted: StdMutex::default(),
+            blob_requests: StdMutex::default(),
+            transfers: AsyncMutex::new(()),
+            reconciling: StdMutex::default(),
+            reconcile_run: AsyncMutex::new(()),
             unsent: StdMutex::default(),
             held: StdMutex::default(),
             paused: AsyncMutex::new(None),
             announcing: AsyncMutex::new(()),
             removal_reported: StdMutex::default(),
             nearby: StdMutex::default(),
+            pair_requests: StdMutex::new(pair_requests),
+            pair_request_store,
             presence_recheck: Arc::default(),
             thumbnails,
         })
@@ -410,6 +479,7 @@ impl Session {
         *self.connection.write().unwrap() = Connection { relay, client };
         // Blobs went to the old relay.
         self.uploaded.lock().unwrap().clear();
+        *self.relay_limits.lock().unwrap() = None;
         if self.background.lock().await.is_some() {
             self.run_sync().await;
         }
@@ -550,9 +620,22 @@ impl Session {
         }
         let rotations = engine.take_rotations();
         let transports_changed = engine.take_transports_changes();
+        let blob_requests = engine.take_blob_requests();
+        let reconcile = engine.take_reconcile();
+        let retimes: Vec<_> = engine
+            .take_retimes()
+            .into_iter()
+            .map(|op| engine.seal_for_all_members(&stash_schema::LogEntry::Item(op)))
+            .collect();
         drop(engine);
+        // Uploaded by `run_transfers`.
+        self.blob_requests.lock().unwrap().extend(blob_requests);
         for event in out {
             self.emit(event);
+        }
+        // Digests repair what doesn't get through.
+        for sealed in retimes {
+            self.push(sealed, "retime", None).await;
         }
         self.send_rotations(rotations).await;
         if new_epoch {
@@ -564,6 +647,7 @@ impl Session {
             self.announce_transports(Some(device_id)).await;
             self.flush_held(device_id).await;
         }
+        self.reconcile_inbound(reconcile).await;
     }
 }
 
@@ -575,11 +659,10 @@ struct SyncClaim<'a> {
 
 impl<'a> SyncClaim<'a> {
     fn new(syncing: &'a StdMutex<HashSet<ItemId>>, item_id: ItemId) -> Option<Self> {
-        syncing
-            .lock()
-            .unwrap()
-            .insert(item_id)
-            .then_some(Self { syncing, item_id })
+        // Lazily, after the lock is released: a claim built and dropped here
+        // would lock it again, and free the other run's claim.
+        let claimed = syncing.lock().unwrap().insert(item_id);
+        claimed.then(|| Self { syncing, item_id })
     }
 }
 

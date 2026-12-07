@@ -16,10 +16,12 @@
 // Switches the app icon over the `stash/app_icon` channel (see
 // lib/src/core/services/app_icon.dart): the window's own icon, which the
 // taskbar shows, and the icon of every shortcut to this .exe on the desktop,
-// in the Start menu and pinned to the taskbar. Pre-made icons are resources
-// of the .exe; icons drawn by Dart are written to %LOCALAPPDATA% for the
-// shortcuts to point at. The .exe's own icon is fixed at build time, so it
-// stays the default.
+// in the Start menu and pinned to the taskbar. In the portable build that
+// includes shortcuts to its launcher, and the window's relaunch icon, which
+// pins take theirs from (see shell_integration.h). Pre-made icons are
+// resources of the .exe; icons drawn by Dart are written to %LOCALAPPDATA%
+// for the shortcuts to point at. The .exe's own icon is fixed at build time,
+// so it stays the default.
 class AppIcon {
  public:
   AppIcon(HWND window, flutter::BinaryMessenger* messenger);

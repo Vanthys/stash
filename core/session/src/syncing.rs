@@ -50,6 +50,8 @@ impl Session {
                 if summary.applied > 0 {
                     session.report_inbound().await;
                 }
+                session.run_transfers_soon();
+                session.reconcile_soon();
                 session.emit(SessionEvent::SyncCompleted { path, summary });
             }
         });
@@ -150,9 +152,9 @@ impl Session {
         let engine = self.engine.lock().await;
         let sealed = match only {
             Some(device_id) => engine
-                .seal_for_control(device_id, &entry)
+                .seal_for_control(now_ms(), device_id, &entry)
                 .map(|envelope| vec![(device_id, envelope)]),
-            None => engine.seal_for_control_all_members(&entry),
+            None => engine.seal_for_control_all_members(now_ms(), &entry),
         };
         drop(engine);
         self.send_membership(sealed.map(Outbound::Control), "transports").await;
@@ -160,7 +162,9 @@ impl Session {
 
     /// Pulls the mailbox and the control channel once if there's a relay,
     /// catches up every nearby peer, even one passed over for now, then
-    /// retries any outbound messages and items that failed earlier. A
+    /// retries any outbound messages and items that failed earlier, and
+    /// sends the members a digest if one is due, or if the pull brought item
+    /// changes: a member holding them for this device learns they arrived. A
     /// rotation from the control channel moves this device to a new mailbox,
     /// so that one is pulled too. The old one goes first: once moved, it's
     /// never read again. A failed pull still does the rest, then errors.
@@ -170,6 +174,9 @@ impl Session {
         } else {
             Ok(SyncSummary::default())
         };
+        // Not digests or lists, or two devices syncing by hand would answer
+        // each other's digests forever.
+        let brought_items = self.engine.lock().await.has_remote_changes();
         self.report_inbound().await;
 
         let nearby: Vec<DeviceId> = self.peers.lock().unwrap().keys().copied().collect();
@@ -186,6 +193,15 @@ impl Session {
         let unsynced: Vec<ItemId> = self.pending_sync.lock().unwrap().iter().copied().collect();
         for item_id in unsynced {
             self.sync_item(item_id).await;
+        }
+        if self.has_relay() {
+            self.run_transfers().await;
+            if brought_items {
+                self.send_digests().await;
+            } else {
+                self.send_digests_if_due().await;
+            }
+            self.request_wanted().await;
         }
         pulled
     }

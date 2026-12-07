@@ -66,8 +66,8 @@ class _NearbyInviteSectionState extends State<NearbyInviteSection> {
           ),
         ],
       );
-    } else if (nearby.pairing) {
-      body = _NearbyCodeCard(
+    } else if (nearby.pairing && !nearby.byCode) {
+      body = PairingCodeCard(
         nearby: nearby,
         title: nearby.peerName == null
             ? 'Connecting...'
@@ -92,7 +92,10 @@ class _NearbyInviteSectionState extends State<NearbyInviteSection> {
         ],
       );
     }
-    return _Section(failure: nearby.failure, child: body);
+    return _Section(
+      failure: nearby.failedByCode ? null : nearby.failure,
+      child: body,
+    );
   }
 }
 
@@ -126,9 +129,9 @@ class _NearbyJoinSectionState extends State<NearbyJoinSection> {
   Widget build(BuildContext context) {
     final nearby = context.watch<NearbyModel>();
     return _Section(
-      failure: nearby.failure,
-      child: nearby.pairing
-          ? _NearbyCodeCard(
+      failure: nearby.failedByCode ? null : nearby.failure,
+      child: nearby.pairing && !nearby.byCode
+          ? PairingCodeCard(
               nearby: nearby,
               title: 'A device wants to add this one',
             )
@@ -186,11 +189,13 @@ class _Searching extends StatelessWidget {
   }
 }
 
-class _NearbyCodeCard extends StatelessWidget {
+/// The code both devices show, with the buttons to confirm or cancel. For
+/// nearby pairing and pairing by code alike.
+class PairingCodeCard extends StatelessWidget {
   final NearbyModel nearby;
   final String title;
 
-  const _NearbyCodeCard({required this.nearby, required this.title});
+  const PairingCodeCard({super.key, required this.nearby, required this.title});
 
   @override
   Widget build(BuildContext context) {

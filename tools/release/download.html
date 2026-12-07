@@ -1,0 +1,79 @@
+<!doctype html>
+<!-- Written by `stash-release site`, with the release key filled in.
+     Lists the newest build per channel from latest.json, after checking its
+     signature, so it never needs regenerating. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Stash</title>
+<style>body { font-family: sans-serif; max-width: 40em; margin: 2em auto; padding: 0 1em; }</style>
+<h1>Stash</h1>
+<div id="list">Loading…</div>
+<p><a id="all">All releases</a></p>
+<p>Windows: unzip anywhere you can write to, like <code>%LOCALAPPDATA%\Programs</code>, and start <code>Stash\stash.exe</code>. It installs its own updates.</p>
+<p>macOS (Apple Silicon): unzip, move <code>stash.app</code> to Applications and open it. macOS blocks it the first time; open it again from System Settings → Privacy &amp; Security → "Open Anyway". It installs its own updates.</p>
+<script>
+const releaseKey = "STASH_UPDATE_KEY_PLACEHOLDER";
+const releases = "STASH_RELEASES_PLACEHOLDER";
+document.getElementById("all").href = releases;
+const names = { "windows-x64": "Windows", "linux-x64": "Linux", "android": "Android", "macos": "macOS" };
+
+const base64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+let key;
+
+/// The channel's verified platforms, or null when nothing is published.
+async function load(channel) {
+  if (!crypto.subtle) throw new Error("checking signatures needs HTTPS");
+  key ??= crypto.subtle.importKey("raw", base64(releaseKey), { name: "Ed25519" }, false, ["verify"]);
+  const resp = await fetch(`${channel}/latest.json`, { cache: "no-cache" });
+  if (resp.status === 404) return null;
+  if (!resp.ok) throw new Error(`the server answered ${resp.status}`);
+  const envelope = await resp.json();
+  const manifest = base64(envelope.manifest);
+  const valid = await crypto.subtle.verify({ name: "Ed25519" }, await key, base64(envelope.signature), manifest);
+  if (!valid) throw new Error("its signature doesn't match the release key");
+  const parsed = JSON.parse(new TextDecoder().decode(manifest));
+  if (parsed.channel !== channel) throw new Error("it is for another channel");
+  return parsed.platforms ?? {};
+}
+
+/// Only files of this project's GitHub releases.
+const safeUrl = url => typeof url === "string" && url.startsWith(`${releases}/download/`)
+  && /^[A-Za-z0-9][A-Za-z0-9._+-]*\/[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(url.slice(releases.length + 10)) ? url : null;
+
+function element(tag, text) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+async function section(channel, title) {
+  const out = document.createDocumentFragment();
+  out.append(element("h2", title));
+  try {
+    const platforms = await load(channel);
+    if (!platforms || Object.keys(platforms).length === 0) {
+      out.append(element("p", "Nothing published yet."));
+      return out;
+    }
+    const list = element("ul");
+    for (const [platform, e] of Object.entries(platforms)) {
+      const item = element("li");
+      const url = safeUrl(e.url);
+      const link = element(url ? "a" : "span", names[platform] ?? platform);
+      if (url) link.href = url;
+      item.append(link, ` ${e.version}, ${e.date}, ${Math.round(Number(e.size) / 1e6)} MB`);
+      list.append(item);
+    }
+    out.append(list);
+  } catch (err) {
+    out.append(element("p", `Can't list this channel: ${err.message}`));
+  }
+  return out;
+}
+
+Promise.all([section("stable", "Stable"), section("dev", "Dev")])
+  .then(parts => document.getElementById("list").replaceChildren(...parts));
+</script>
+</html>

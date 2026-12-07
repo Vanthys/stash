@@ -67,6 +67,68 @@ Future<Uint8List> renderAppIconPng(
   return bytes!.buffer.asUint8List();
 }
 
+/// The monochrome silhouette in [color] as a [size] pixel PNG, as
+/// tool/icons/generate.dart draws the tray icons.
+Future<Uint8List> renderSilhouettePng(Color color, int size) async {
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  final shapes = design.fit(
+    design.silhouette(depth: design.depthFor(size), gap: design.gapFor(size)),
+    size.toDouble(),
+    0.94,
+  );
+  for (final shape in shapes) {
+    final opacity = switch (shape.paint) {
+      design.Ink(:final opacity) => opacity,
+      _ => 1.0,
+    };
+    canvas.drawPath(
+      Path()
+        ..addPolygon([for (final p in shape.points) Offset(p.x, p.y)], true),
+      Paint()
+        ..isAntiAlias = true
+        ..color = color.withValues(alpha: color.a * opacity),
+    );
+  }
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(size, size);
+  picture.dispose();
+  final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  return bytes!.buffer.asUint8List();
+}
+
+/// [icon], a font glyph such as a Material icon, in [color] as a [size] pixel
+/// PNG.
+Future<Uint8List> renderGlyphPng(IconData icon, Color color, int size) async {
+  final recorder = ui.PictureRecorder();
+  final painter = TextPainter(
+    textDirection: TextDirection.ltr,
+    text: TextSpan(
+      text: String.fromCharCode(icon.codePoint),
+      style: TextStyle(
+        inherit: false,
+        color: color,
+        fontSize: size.toDouble(),
+        fontFamily: icon.fontFamily,
+        package: icon.fontPackage,
+        height: 1,
+      ),
+    ),
+  )..layout();
+  painter.paint(
+    Canvas(recorder),
+    Offset((size - painter.width) / 2, (size - painter.height) / 2),
+  );
+  painter.dispose();
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(size, size);
+  picture.dispose();
+  final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  return bytes!.buffer.asUint8List();
+}
+
 /// A Windows .ico holding [pngs], each a square PNG of its listed size. PNG
 /// entries need Windows Vista or later.
 Uint8List icoFromPngs(List<(int, Uint8List)> pngs) {

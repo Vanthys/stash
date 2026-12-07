@@ -16,6 +16,7 @@
     ".": {
       "component": "app",
       "release-type": "simple",
+      "changelog-path": "app/assets/CHANGELOG.md",
       "exclude-paths": ["server"],
       "extra-files": [
         { "type": "toml", "path": "Cargo.toml", "jsonpath": "$.workspace.package.version" },

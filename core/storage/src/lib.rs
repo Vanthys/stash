@@ -3,7 +3,7 @@
 //! content-addressed blob store. No merge logic; ops are replayed
 //! through stash-crdt.
 //!
-//! `items`, `epoch` and `thumbnails` are encrypted at rest under a `StorageKey`.
+//! `items`, `epoch`, `pair_requests` and `thumbnails` are encrypted at rest under a `StorageKey`.
 //! `membership` is public protocol data, `transports` only says how members
 //! sync, and blobs are already ciphertext.
 
@@ -13,13 +13,15 @@ pub mod blobs;
 pub mod epoch;
 pub mod items;
 pub mod membership;
+pub mod pair_requests;
 pub mod thumbnails;
 pub mod transports;
 
-pub use blobs::BlobStore;
+pub use blobs::{BlobStore, BlobWriter};
 pub use epoch::EpochStore;
 pub use items::ItemOpStore;
 pub use membership::MembershipOpStore;
+pub use pair_requests::PairRequestStore;
 pub use thumbnails::ThumbnailStore;
 pub use transports::TransportsStore;
 

@@ -15,7 +15,8 @@ class WindowFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final chrome = context.watch<WindowChrome>();
+    final chrome = context.watch<WindowChrome>()
+      ..setBackgroundColor(Theme.of(context).scaffoldBackgroundColor);
     if (!chrome.isActive) return child;
     final edges = chrome.maximized ? const <ResizeEdge>{} : chrome.resizeEdges;
     return Stack(

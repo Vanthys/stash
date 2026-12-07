@@ -9,16 +9,18 @@ pub enum ItemKind {
     Link,
     Image,
     Video,
+    Audio,
     Pdf,
     File,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 6] = [
+    pub const ALL: [ItemKind; 7] = [
         ItemKind::Text,
         ItemKind::Link,
         ItemKind::Image,
         ItemKind::Video,
+        ItemKind::Audio,
         ItemKind::Pdf,
         ItemKind::File,
     ];
@@ -58,12 +60,26 @@ pub fn classify_file(mime: &str, name: &str) -> ItemKind {
     if mime.starts_with("video/") {
         return ItemKind::Video;
     }
+    if mime.starts_with("audio/") {
+        return ItemKind::Audio;
+    }
     // MIME types are unreliable, so check the name too.
-    if mime == "application/pdf" || name.to_lowercase().ends_with(".pdf") {
+    let name = name.to_lowercase();
+    if mime == "application/pdf" || name.ends_with(".pdf") {
         return ItemKind::Pdf;
+    }
+    let extension = name.rsplit_once('.').map(|(_, ext)| ext);
+    if extension.is_some_and(|ext| AUDIO_EXTENSIONS.contains(&ext)) {
+        return ItemKind::Audio;
     }
     ItemKind::File
 }
+
+/// Audio files whose MIME type a platform may not know, e.g. `.opus` as
+/// `application/octet-stream`.
+const AUDIO_EXTENSIONS: [&str; 11] = [
+    "mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "aiff", "aif", "wma",
+];
 
 /// The kinds a kind filter matches: the item's own plus each attachment's.
 pub fn kinds(item: &StashItem) -> Vec<ItemKind> {
@@ -138,7 +154,14 @@ mod tests {
             ItemKind::Pdf
         );
         assert_eq!(classify(&files(&[("Invoice.pdf", "")])), ItemKind::Pdf);
+        assert_eq!(classify(&files(&[("a.mp3", "audio/mpeg")])), ItemKind::Audio);
+        assert_eq!(
+            classify(&files(&[("Voice Memo.OPUS", "application/octet-stream")])),
+            ItemKind::Audio
+        );
+        assert_eq!(classify(&files(&[("song.flac", "")])), ItemKind::Audio);
         assert_eq!(classify(&files(&[("a.zip", "application/zip")])), ItemKind::File);
+        assert_eq!(classify(&files(&[("mp3", "")])), ItemKind::File);
     }
 
     #[test]

@@ -10,6 +10,7 @@
 #include <system_error>
 
 #include "app_icons.h"
+#include "shell_integration.h"
 
 using flutter::EncodableMap;
 using flutter::EncodableValue;
@@ -42,11 +43,12 @@ fs::path ExePath() {
                                                          : fs::path(exe);
 }
 
-// Returns whether |lnk| pointed at |exe| and was changed to the icon at
-// |index| in |icon_file|. A negative index names a resource ID rather than a
-// position.
+// Returns whether |lnk| pointed at |exe| or |launcher| and was changed to
+// the icon at |index| in |icon_file|. A negative index names a resource ID
+// rather than a position.
 bool UpdateShortcut(const fs::path& lnk, const fs::path& exe,
-                    const fs::path& icon_file, int index) {
+                    const fs::path& launcher, const fs::path& icon_file,
+                    int index) {
   ComPtr<IShellLinkW> link;
   ComPtr<IPersistFile> file;
   if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
@@ -57,7 +59,8 @@ bool UpdateShortcut(const fs::path& lnk, const fs::path& exe,
   std::error_code error;
   wchar_t target[MAX_PATH];
   if (link->GetPath(target, MAX_PATH, nullptr, 0) != S_OK ||
-      !fs::equivalent(target, exe, error)) {
+      !(fs::equivalent(target, exe, error) ||
+        (!launcher.empty() && fs::equivalent(target, launcher, error)))) {
     return false;
   }
   wchar_t icon[MAX_PATH];
@@ -74,10 +77,11 @@ bool UpdateShortcut(const fs::path& lnk, const fs::path& exe,
   return true;
 }
 
-// Points every shortcut to |exe| at the icon at |index| in |icon_file|, then
-// deletes the drawn icons other than |icon_file|. Shortcuts the user can't
-// write, such as all-users ones, are left alone.
-void UpdateShortcuts(fs::path exe, fs::path icon_file, int index) {
+// Points every shortcut to |exe| or |launcher| at the icon at |index| in
+// |icon_file|, then deletes the drawn icons other than |icon_file|. Shortcuts
+// the user can't write, such as all-users ones, are left alone.
+void UpdateShortcuts(fs::path exe, fs::path launcher, fs::path icon_file,
+                     int index) {
   if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return;
   const fs::path app_data = KnownFolder(FOLDERID_RoamingAppData);
   const fs::path roots[] = {
@@ -97,7 +101,7 @@ void UpdateShortcuts(fs::path exe, fs::path icon_file, int index) {
          end;
          !error && it != end; it.increment(error)) {
       if (_wcsicmp(it->path().extension().c_str(), L".lnk") == 0) {
-        changed |= UpdateShortcut(it->path(), exe, icon_file, index);
+        changed |= UpdateShortcut(it->path(), exe, launcher, icon_file, index);
       }
     }
   }
@@ -228,6 +232,12 @@ void AppIcon::ApplyWindowIcon(const std::function<HICON(int)>& load) {
 void AppIcon::UpdateShortcutsLater(const fs::path& icon_file, int index) {
   const fs::path exe = ExePath();
   if (exe.empty()) return;
+  const fs::path launcher =
+      shell_integration::PortableLauncher().value_or(fs::path());
+  // Pins made from now on take the window's relaunch icon.
+  if (!launcher.empty()) {
+    shell_integration::SetRelaunchIcon(window_, icon_file, index);
+  }
   if (shortcuts_.joinable()) shortcuts_.join();
-  shortcuts_ = std::thread(UpdateShortcuts, exe, icon_file, index);
+  shortcuts_ = std::thread(UpdateShortcuts, exe, launcher, icon_file, index);
 }

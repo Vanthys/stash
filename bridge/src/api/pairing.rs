@@ -5,29 +5,44 @@ impl StashHandle {
         Ok(self.session.pairing_request().await)
     }
 
-    /// Existing-device side of pairing. Admits the new device, broadcasts the
-    /// join, pushes the response to it via the relay, and re-sends every item
-    /// in the background so it gets the older ones too.
+    /// Existing-device side of pairing by code, for a new device on another
+    /// relay or none: admits it right away, broadcasts the join, re-sends
+    /// every item in the background, and returns the response code it scans.
     pub async fn pairing_accept(&self, request_bytes: Vec<u8>) -> Result<PairAcceptResult, ApiError> {
         let accepted = self.session.accept_pairing_and_resync(&request_bytes).await?;
         Ok(PairAcceptResult {
             device_id: accepted.device_id.map(|id| id_string(&id)).unwrap_or_default(),
             response_bytes: accepted.response_bytes,
-            relay_delivered: accepted.relay_error.is_none(),
-            relay_error: accepted.relay_error,
         })
     }
 
-    /// New-device side of pairing: joins the group, moves to the group's relay
-    /// if `relay_url` is set, and tells the group.
-    pub async fn pairing_join(
-        &self,
-        response_bytes: Vec<u8>,
-        relay_url: Option<String>,
-        relay_passphrase: Option<String>,
-    ) -> Result<(), ApiError> {
-        let relay = to_relay(relay_url, relay_passphrase);
-        Ok(self.session.join(&response_bytes, relay).await?)
+    /// Existing-device side of pairing by code, for a new device on this
+    /// device's relay: both show a code to compare, as for nearby pairing.
+    /// Answered with `nearby_confirm` or `nearby_cancel`; how it goes arrives
+    /// as `StashEvent::Nearby*` events. `name` is the one the code suggests.
+    pub async fn pairing_code_pair(&self, request_bytes: Vec<u8>, name: String) -> Result<(), ApiError> {
+        Ok(self.session.code_pair(&request_bytes, name)?)
+    }
+
+    /// New-device side of pairing by code: while its code shows, answers a
+    /// member that scanned it, through this device's relay.
+    pub async fn pairing_code_listen(&self) {
+        self.session.code_listen();
+    }
+
+    pub async fn pairing_code_listen_stop(&self) {
+        self.session.code_listen_stop();
+    }
+
+    /// New-device side of a response code from `pairing_accept`: joins the
+    /// group, moves to the inviter's relay, which the code carries, and tells
+    /// the group. Returns that relay, to save.
+    pub async fn pairing_join(&self, response_bytes: Vec<u8>) -> Result<PairJoinResult, ApiError> {
+        let relay = self.session.join(&response_bytes).await?;
+        Ok(PairJoinResult {
+            relay_url: relay.as_ref().map(|r| r.url.clone()),
+            relay_passphrase: relay.and_then(|r| r.passphrase),
+        })
     }
 
     /// Whether `device_id` has sent anything valid since the process started.
@@ -36,11 +51,6 @@ impl StashHandle {
             Ok(id) => self.session.heard_from(&id).await,
             Err(_) => false,
         }
-    }
-
-    /// Checks the relay for a pair response. `Ok(None)` means nothing yet; keep polling.
-    pub async fn pairing_poll_response(&self) -> Result<Option<Vec<u8>>, ApiError> {
-        Ok(self.session.poll_pair_response().await?)
     }
 
     pub async fn own_device_id(&self) -> String {

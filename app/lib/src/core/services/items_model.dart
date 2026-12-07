@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io' show File;
 
 import 'package:flutter/foundation.dart';
+import 'package:mime/mime.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../rust_api.dart';
@@ -30,6 +32,18 @@ class ItemsModel extends ChangeNotifier {
       if (item.id == id) return item;
     }
     return null;
+  }
+
+  /// The newest item with text, a note or a link: what "Copy latest" copies.
+  ItemView? get latestWithText {
+    ItemView? latest;
+    for (final item in items) {
+      if (item.text.trim().isEmpty) continue;
+      if (latest == null || item.createdAtMs > latest.createdAtMs) {
+        latest = item;
+      }
+    }
+    return latest;
   }
 
   /// Oldest first, which is the order a group is shown in.
@@ -240,18 +254,34 @@ class ItemsModel extends ChangeNotifier {
     try {
       final blobIds = <String>[];
       for (final file in files) {
-        final bytes = await file.readBytes();
+        // From disk a chunk at a time, so a large file isn't held in memory.
+        final path = file.path;
+        final onDisk =
+            !kIsWeb &&
+            path != null &&
+            path.isNotEmpty &&
+            await File(path).exists();
+        final bytes = !onDisk || previewNeedsBytes(file.mimeType)
+            ? await file.readBytes()
+            : null;
         final preview = await computePreview(
           mimeType: file.mimeType,
           bytes: bytes,
-          path: file.path,
+          path: onDisk ? path : null,
         );
-        final staged = await handle.attachmentStage(
-          name: file.name,
-          mimeType: file.mimeType,
-          plaintext: bytes,
-          preview: preview,
-        );
+        final staged = onDisk
+            ? await handle.attachmentStageFile(
+                name: file.name,
+                mimeType: file.mimeType,
+                path: path,
+                preview: preview,
+              )
+            : await handle.attachmentStage(
+                name: file.name,
+                mimeType: file.mimeType,
+                plaintext: bytes!,
+                preview: preview,
+              );
         blobIds.add(staged.blobId);
       }
       await handle.itemAdd(
@@ -358,6 +388,11 @@ class ItemsModel extends ChangeNotifier {
     AttachmentView attachment,
   ) => _attachments.bytes(itemId, attachment);
 
+  /// Where each of the item's attachments can be fetched from, by blob id.
+  /// Asks the relay about those this device doesn't have.
+  Future<Map<String, AttachmentLocation>> attachmentLocations(String itemId) =>
+      _attachments.locations(itemId);
+
   /// Null if it has none or can't make one, and, without generating, if
   /// [cancelled] by its turn. A cache miss decrypts the whole attachment.
   Future<Uint8List?> thumbnail(
@@ -404,6 +439,15 @@ class NewAttachment {
     required this.readBytes,
     this.path,
   });
+
+  /// A file to attach. Without [mimeType], the type is guessed from [name].
+  NewAttachment.fromFile({
+    required this.name,
+    required this.readBytes,
+    this.path,
+    String? mimeType,
+  }) : mimeType =
+           mimeType ?? lookupMimeType(name) ?? 'application/octet-stream';
 
   final String name;
   final String mimeType;

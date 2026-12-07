@@ -6,9 +6,8 @@ rediscover in the code.
 
 ## Known limitations
 
-- **iOS / macOS builds aren't wired up.** Windows, Linux and Android build
-  and bundle `stash-bridge`. iOS and macOS only have Flutter's scaffolding.
-  No Apple hardware to test on, so this waits.
+- **iOS builds aren't wired up.** Windows, Linux, macOS and Android build
+  and bundle `stash-bridge`. iOS only has Flutter's scaffolding.
 - **Thumbnails need a C library.** They're lossy WebP, encoded by libwebp
   through the `webp` crate, which compiles libwebp from source with `cc`. So
   the app build needs a C compiler on every target. The pure-Rust
@@ -18,7 +17,8 @@ rediscover in the code.
   background fetch or push wakeups. Deliberate: a fixed-interval poller
   gives the relay a stable per-device timing signal, which defeats the
   per-epoch `mailbox_token` rotation (technical.md §9.2/§9.6). Revisit with
-  jittered polling, or once direct sync reduces relay use.
+  jittered polling, or once direct sync reduces relay use. On desktop, the tray
+  can keep the app running with its window closed.
 - **LAN discovery needs multicast.** Devices find each other over mDNS,
   which some networks (guest Wi-Fi, client isolation) block. They then sync
   through the relay, or not at all without one. Apple targets will also need
@@ -27,9 +27,16 @@ rediscover in the code.
   network, each peer sends it every item, removal and group name, not just
   what it lacks. Fine for a personal stash; a state-vector exchange would
   scale better.
-- **The relay mailbox is in memory, by design.** The relay stays
-  disposable. Devices resend (`resync_all`) instead of the relay
-  guaranteeing storage.
+- **The relay is lossy, by design.** Its mailboxes are in memory unless
+  the operator turns persistence on, and it drops what is old or over its
+  limits. The relay stays disposable. Devices compare digests and fetch
+  what they lack instead of the relay guaranteeing storage, so a lost
+  message shows up late, by up to the digest interval (30 minutes).
+- **`synced` means handed to the relay** for members that poll it, not
+  that their digest shows the item arrived. Only sends held for a member
+  that doesn't poll wait for its digest.
+- **Tombstones are kept forever.** They could be dropped once every
+  member's digest has them.
 - **Web is not a target.** `app/web/` is unused scaffolding: no wasm build,
   several plugins without web support. Every paired device is a full,
   equal member (technical.md §9.1), and browser storage has no hardware
@@ -38,18 +45,7 @@ rediscover in the code.
 
 ## Planned
 
-Roughly in priority order.
-
-### 1. Direct sync
-- **Beyond LAN:** NAT traversal (STUN/TURN/hole punching). A TURN fallback
-  is another relay, so this means reaching the relay less, not removing it.
-  It only helps when both devices are online at once.
-
-### 2. Project hygiene
-- `dart format` check in CI. The Dart code isn't consistently formatted yet.
-- More app-side tests. Few cover `StashService`, pairing or sync from Dart.
-- Rust crate license notices. The license page only lists Flutter and Dart
-  packages. libwebp (BSD) needs its notice shipped with the binary.
+Tracked as [open issues](https://github.com/Vanthys/stash/issues).
 
 ## Decisions
 
@@ -58,7 +54,7 @@ Roughly in priority order.
   discovery between operators) and multi-relay redundancy (multiplies
   attachment storage). Relay settings stay local to each device, not in the
   CRDT log, so a compromised member can't redirect the group. Pairing
-  carries them in the QR code instead.
+  hands them to the new device, sealed.
 - **No public relay, on principle.** A blind relay isn't a liability
   shield: US Section 230 excludes federal criminal law, the EU's DSA
   imposes notice-and-action duties regardless of encryption, and hosting

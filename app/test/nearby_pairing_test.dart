@@ -5,8 +5,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:stash/src/core/services/stash_providers.dart';
 import 'package:stash/src/core/services/stash_service.dart';
 import 'package:stash/src/features/pairing/nearby_pairing.dart';
+import 'package:stash/src/rust_api.dart';
 
-Future<void> _open(WidgetTester tester, {required bool lanSyncOn}) async {
+Future<StashService> _open(
+  WidgetTester tester, {
+  required bool lanSyncOn,
+}) async {
   final service = StashService();
   service.sync.lanSyncOn = lanSyncOn;
   await tester.pumpWidget(
@@ -17,6 +21,7 @@ Future<void> _open(WidgetTester tester, {required bool lanSyncOn}) async {
       ),
     ),
   );
+  return service;
 }
 
 void main() {
@@ -32,5 +37,30 @@ void main() {
     await _open(tester, lanSyncOn: true);
     expect(find.text('Find nearby devices'), findsNothing);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
+  });
+
+  testWidgets('a pairing by code shows its code elsewhere, not here', (
+    tester,
+  ) async {
+    final service = await _open(tester, lanSyncOn: false);
+    service.nearby.onCode(123456, 'Phone', byCode: true);
+    await tester.pump();
+    expect(find.text('123 456'), findsNothing);
+
+    service.nearby.onFailed(NearbyFailure.cancelled, null);
+    await tester.pump();
+    expect(service.nearby.failedByCode, isTrue);
+    expect(find.text('The other device cancelled.'), findsNothing);
+  });
+
+  testWidgets('a nearby pairing shows its code here', (tester) async {
+    final service = await _open(tester, lanSyncOn: true);
+    service.nearby.onCode(123456, 'Phone', byCode: false);
+    await tester.pump();
+    expect(find.text('123 456'), findsOneWidget);
+
+    service.nearby.onFailed(NearbyFailure.cancelled, null);
+    await tester.pump();
+    expect(find.text('The other device cancelled.'), findsOneWidget);
   });
 }

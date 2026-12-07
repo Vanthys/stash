@@ -1,14 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/ui/snack.dart';
+import '../../core/widgets/relay_fields.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/relay_health.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
+import '../../core/utils/format_bytes.dart';
 import '../../core/utils/looks_like_url.dart';
 import '../../core/utils/relative_time.dart';
 
-/// The relay's address, versions and a fresh check. Edit opens [RelayEditPage].
+/// The relay's address, versions, what it keeps, and a fresh check. Edit opens [RelayEditPage].
 class RelayPage extends StatefulWidget {
   const RelayPage({super.key});
 
@@ -176,6 +179,22 @@ class _RelayPageState extends State<RelayPage> {
                   _row('Status', _statusLine),
                   _row('Relay version', _versionLine),
                   _row('Protocol', _protocolLine),
+                  if (_health?.settings case final settings?) ...[
+                    _row(
+                      'Keeps messages for',
+                      '${formatRetention(settings.mailboxRetention)}, '
+                          'up to ${settings.maxMailboxMessages} per device'
+                          '${settings.mailboxPersistent ? '' : '. Lost if the relay restarts'}',
+                    ),
+                    _row(
+                      'Keeps attachments for',
+                      formatRetention(settings.blobRetention),
+                    ),
+                    _row(
+                      'Largest attachment',
+                      formatBytes(settings.maxBlobBytes),
+                    ),
+                  ],
                   _row(
                     'Last checked',
                     _checkedAt == null ? 'Never' : formatRelative(_checkedAt!),
@@ -216,7 +235,6 @@ class RelayEditPage extends StatefulWidget {
 class _RelayEditPageState extends State<RelayEditPage> {
   final _urlController = TextEditingController();
   final _passphraseController = TextEditingController();
-  bool _obscurePassphrase = true;
   bool _loaded = false;
   bool _saving = false;
 
@@ -246,11 +264,7 @@ class _RelayEditPageState extends State<RelayEditPage> {
     final service = context.read<StashService>();
     final url = normalizeRelayUrl(_urlController.text);
     if (url != null && !looksLikeUrl(url)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Enter a full http(s):// relay URL, or leave it blank'),
-        ),
-      );
+      context.showSnack('Enter a full http(s):// relay URL, or leave it blank');
       return;
     }
     setState(() => _saving = true);
@@ -261,15 +275,11 @@ class _RelayEditPageState extends State<RelayEditPage> {
         url: url,
         passphrase: normalizeRelayPassphrase(_passphraseController.text),
       );
-      messenger.showSnackBar(
-        const SnackBar(content: Text('Relay settings saved and applied')),
-      );
+      messenger.showMessage('Relay settings saved and applied');
       navigator.pop();
     } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text('Could not apply relay settings: ${describeError(e)}'),
-        ),
+      messenger.showMessage(
+        'Could not apply relay settings: ${describeError(e)}',
       );
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -297,30 +307,11 @@ class _RelayEditPageState extends State<RelayEditPage> {
             style: TextStyle(fontSize: 12),
           ),
           const SizedBox(height: 16),
-          TextField(
-            controller: _urlController,
+          RelayFields(
+            urlController: _urlController,
+            passphraseController: _passphraseController,
+            urlLabel: 'Relay URL (leave blank for purely local use)',
             enabled: _loaded,
-            decoration: const InputDecoration(
-              labelText: 'Relay URL (leave blank for purely local use)',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _passphraseController,
-            enabled: _loaded,
-            obscureText: _obscurePassphrase,
-            decoration: InputDecoration(
-              labelText: 'Passphrase (leave blank for a public relay)',
-              border: const OutlineInputBorder(),
-              suffixIcon: IconButton(
-                icon: Icon(
-                  _obscurePassphrase ? Icons.visibility_off : Icons.visibility,
-                ),
-                onPressed: () =>
-                    setState(() => _obscurePassphrase = !_obscurePassphrase),
-              ),
-            ),
           ),
         ],
       ),

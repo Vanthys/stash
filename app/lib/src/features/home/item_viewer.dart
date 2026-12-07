@@ -1,14 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/ui/actions.dart';
+import '../../core/ui/confirm.dart';
+import '../../core/ui/snack.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
-import 'attachment_thumbnail.dart';
-import 'attachment_viewer.dart';
+import 'attachment_tile.dart';
 import 'burn_badge.dart';
 import 'item_status.dart';
 import 'link_preview_card.dart';
@@ -34,6 +35,10 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   /// Compared on save to detect a concurrent edit from another device.
   String _editBase = '';
   bool _saving = false;
+
+  /// Where the attachments of [_locatedItem] are, by blob id.
+  Future<Map<String, AttachmentLocation>>? _locations;
+  ItemView? _locatedItem;
 
   bool get _editing => _editController != null;
   bool get _dirty => _editing && _editController!.text != _editBase;
@@ -72,37 +77,13 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => controller?.dispose());
   }
 
-  Future<bool> _confirm(
-    String title,
-    String content,
-    String confirmLabel,
-  ) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: Text(content),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(confirmLabel),
-          ),
-        ],
-      ),
-    );
-    return confirmed == true;
-  }
-
   Future<void> _cancelEditing() async {
     if (_dirty &&
-        !await _confirm(
-          'Discard changes?',
-          'Your edits will be lost.',
-          'Discard',
+        !await confirm(
+          context,
+          title: 'Discard changes?',
+          content: 'Your edits will be lost.',
+          confirmLabel: 'Discard',
         )) {
       return;
     }
@@ -118,10 +99,11 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     // Saving is last-write-wins on the whole text.
     if (!_removed &&
         _text != _editBase &&
-        !await _confirm(
-          'Changed elsewhere',
-          'This text was edited on another device while you were editing. Saving replaces that version with yours.',
-          'Overwrite',
+        !await confirm(
+          context,
+          title: 'Changed elsewhere',
+          content: 'This text was edited on another device while you were editing. Saving replaces that version with yours.',
+          confirmLabel: 'Overwrite',
         )) {
       return;
     }
@@ -136,40 +118,14 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
       if (saved) {
         _stopEditing();
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'This item was deleted, so your changes could not be saved',
-            ),
-          ),
+        context.showSnack(
+          'This item was deleted, so your changes could not be saved',
         );
       }
     } on ApiError catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.message)));
-      }
+      if (mounted) context.showSnack(e.message);
     } finally {
       if (mounted) setState(() => _saving = false);
-    }
-  }
-
-  Future<void> _copy() async {
-    await Clipboard.setData(ClipboardData(text: _text));
-    if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Copied')));
-    }
-  }
-
-  Future<void> _openLink() async {
-    final uri = Uri.tryParse(_text.trim());
-    if (uri == null ||
-        !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Could not open link')));
-      }
     }
   }
 
@@ -177,14 +133,22 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
   Widget build(BuildContext context) {
     final service = context.watch<ItemsModel>();
     final item = _item;
+    // Asked again when the item changes: a fetched attachment upserts it.
+    if (!identical(item, _locatedItem) && item.attachments.isNotEmpty) {
+      _locatedItem = item;
+      _locations = service
+          .attachmentLocations(item.id)
+          .catchError((Object _) => <String, AttachmentLocation>{});
+    }
     return PopScope(
       canPop: !_dirty,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
-        if (await _confirm(
-              'Discard changes?',
-              'Your edits will be lost.',
-              'Discard',
+        if (await confirm(
+              context,
+              title: 'Discard changes?',
+              content: 'Your edits will be lost.',
+              confirmLabel: 'Discard',
             ) &&
             context.mounted) {
           _stopEditing();
@@ -283,13 +247,13 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
             IconButton(
               tooltip: 'Copy',
               icon: const Icon(Icons.copy),
-              onPressed: _copy,
+              onPressed: () => copyText(context, _text),
             ),
           if (item.kind == ItemKind.link)
             IconButton(
               tooltip: 'Open',
               icon: const Icon(Icons.open_in_new),
-              onPressed: _openLink,
+              onPressed: () => openLink(context, _text),
             ),
         ],
       ),
@@ -357,9 +321,10 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
                   ),
                 SliverList.builder(
                   itemCount: item.attachments.length,
-                  itemBuilder: (context, i) => _AttachmentTile(
+                  itemBuilder: (context, i) => AttachmentTile(
                     item: item,
                     attachment: item.attachments[i],
+                    locations: _locations,
                   ),
                 ),
                 const SliverToBoxAdapter(child: SizedBox(height: 8)),
@@ -382,7 +347,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
           if (uri != null)
             LinkPreviewCard(uri: uri, fallback: const SizedBox.shrink()),
           InkWell(
-            onTap: _openLink,
+            onTap: () => openLink(context, _text),
             child: Text(
               item.text,
               style: TextStyle(
@@ -392,38 +357,6 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _AttachmentTile extends StatelessWidget {
-  final ItemView item;
-  final AttachmentView attachment;
-
-  const _AttachmentTile({required this.item, required this.attachment});
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      leading: SizedBox.square(
-        dimension: 48,
-        child: hasThumbnail(attachment)
-            ? AttachmentThumbnail(itemId: item.id, attachment: attachment)
-            : Icon(kindIcon(attachment.kind)),
-      ),
-      title: Text(attachment.name, overflow: TextOverflow.ellipsis),
-      subtitle: Text(formatBytes(attachment.sizeBytes)),
-      trailing: IconButton(
-        tooltip: 'Save',
-        icon: Icon(saveIcon),
-        onPressed: () => saveAttachment(context, item.id, attachment),
-      ),
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) =>
-              AttachmentViewerPage(itemId: item.id, attachment: attachment),
-        ),
       ),
     );
   }

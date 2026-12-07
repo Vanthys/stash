@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures_util::StreamExt;
+use tokio::io::AsyncReadExt;
 
 use stash_schema::{MailboxToken, framing, hex};
 
@@ -18,16 +19,62 @@ const PROGRESS_CHUNK_BYTES: usize = 64 * 1024;
 /// whole-request timeout, so this is what stops a dead connection hanging forever.
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Upper bound on what a blob download reserves up front
-const MAX_PREALLOCATION: u64 = 16 * 1024 * 1024;
+/// Uploads above this ask the relay for its limit first. A relay answers 413
+/// while the body is still going out, which the sender sees as a dropped
+/// connection, not as a status.
+const LIMIT_CHECK_BYTES: u64 = 1024 * 1024;
+
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What a relay says it keeps and accepts, from `/health`. A relay may not
+/// keep its word, so this is for efficiency and for telling the user, never
+/// for correctness.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayLimits {
+    pub mailbox_retention: Duration,
+    pub blob_retention: Duration,
+    /// Mailboxes survive a relay restart.
+    pub mailbox_persistent: bool,
+    pub max_blob_bytes: u64,
+    pub max_message_bytes: u64,
+    pub max_mailbox_messages: u64,
+}
+
+impl RelayLimits {
+    fn parse(json: &str) -> Option<Self> {
+        Some(Self {
+            mailbox_retention: Duration::from_secs(json_member(json, "mailbox_retention_secs")?.parse().ok()?),
+            blob_retention: Duration::from_secs(json_member(json, "blob_retention_secs")?.parse().ok()?),
+            mailbox_persistent: json_member(json, "mailbox_persistent")?.parse().ok()?,
+            max_blob_bytes: json_member(json, "max_blob_bytes")?.parse().ok()?,
+            max_message_bytes: json_member(json, "max_message_bytes")?.parse().ok()?,
+            max_mailbox_messages: json_member(json, "max_mailbox_messages")?.parse().ok()?,
+        })
+    }
+}
+
+/// The number or boolean at `"name":` in a flat JSON object.
+fn json_member<'a>(json: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!("\"{name}\":");
+    let value = json[json.find(&key)? + key.len()..].trim_start();
+    let end = value.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(value.len());
+    Some(&value[..end])
+}
 
 #[derive(Debug)]
 pub enum TransportError {
     Http(reqwest::Error),
     /// Non-success HTTP status.
     Server(u16),
+    /// Over the limit the relay reports. Nothing was sent.
+    TooLarge {
+        size: u64,
+        limit: u64,
+    },
     Malformed,
     Stalled,
+    /// Writing what arrived, or reading what's sent, failed on this device.
+    Io(std::io::Error),
     /// Returned by every method of a `disabled` client.
     NoRelayConfigured,
 }
@@ -53,7 +100,16 @@ impl std::fmt::Display for TransportError {
                 f,
                 "relay endpoint not found (404): check the relay URL points at a Stash relay (no extra path)"
             ),
+            TransportError::Server(413) => write!(
+                f,
+                "relay refused it as too large (413): it is over the size limit this relay accepts"
+            ),
             TransportError::Server(status) => write!(f, "relay returned status {status}"),
+            TransportError::Io(e) => write!(f, "{e}"),
+            TransportError::TooLarge { size, limit } => write!(
+                f,
+                "too large for this relay: {size} bytes, and it accepts up to {limit}"
+            ),
             TransportError::Malformed => write!(f, "malformed response body"),
             TransportError::Stalled => {
                 write!(f, "transfer stalled: no data moved for {}s", STALL_TIMEOUT.as_secs())
@@ -66,6 +122,13 @@ impl std::fmt::Display for TransportError {
 }
 
 impl std::error::Error for TransportError {}
+
+impl TransportError {
+    /// The relay refused the blob or message for its size. Retrying can't help.
+    pub fn is_too_large(&self) -> bool {
+        matches!(self, TransportError::Server(413) | TransportError::TooLarge { .. })
+    }
+}
 
 impl From<reqwest::Error> for TransportError {
     fn from(e: reqwest::Error) -> Self {
@@ -122,29 +185,79 @@ impl MailboxClient {
         }
     }
 
-    /// `BLOB_PUT`. Returns `BLAKE3(ciphertext)`.
-    pub async fn put_blob(&self, ciphertext: Vec<u8>) -> Result<[u8; 32], TransportError> {
-        self.put_blob_with_progress(ciphertext, |_sent, _total| {}).await
+    /// What the relay reports in `/health`. `Ok(None)` for a relay too old to
+    /// report its settings.
+    pub async fn limits(&self) -> Result<Option<RelayLimits>, TransportError> {
+        let url = format!("{}/health", self.base_url_or_disabled()?);
+        let resp = self.http.get(url).timeout(HEALTH_TIMEOUT).send().await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(TransportError::Server(resp.status().as_u16()));
+        }
+        Ok(RelayLimits::parse(&resp.text().await?))
     }
 
-    /// `on_progress(bytes_sent, total_bytes)` counts bytes handed to the
-    /// connection, not bytes the relay has received.
-    pub async fn put_blob_with_progress(
-        &self,
-        ciphertext: Vec<u8>,
-        on_progress: impl Fn(u64, u64) + Send + Sync + 'static,
-    ) -> Result<[u8; 32], TransportError> {
-        let base_url = self.base_url_or_disabled()?;
+    /// `BLOB_PUT`. Returns `BLAKE3(ciphertext)`. For a blob in memory; see
+    /// `put_blob_file`.
+    pub async fn put_blob(&self, ciphertext: Vec<u8>) -> Result<[u8; 32], TransportError> {
         let total = ciphertext.len() as u64;
-        let sent = Arc::new(AtomicU64::new(0));
-        // Updated per chunk sent. The watchdog also covers the wait for the response.
-        let last_activity = Arc::new(StdMutex::new(Instant::now()));
-        let watchdog_activity = last_activity.clone();
         let chunks: Vec<Result<Bytes, std::io::Error>> = ciphertext
             .chunks(PROGRESS_CHUNK_BYTES)
             .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
             .collect();
-        let stream = futures_util::stream::iter(chunks).inspect(move |chunk| {
+        self.put_blob_stream(futures_util::stream::iter(chunks), total, |_sent, _total| {})
+            .await
+    }
+
+    /// `put_blob` reading `total` bytes from `file` as they're sent, so a
+    /// large blob isn't held in memory. `on_progress(bytes_sent, total_bytes)`
+    /// counts bytes handed to the connection, not bytes the relay has received.
+    pub async fn put_blob_file(
+        &self,
+        file: std::fs::File,
+        total: u64,
+        on_progress: impl Fn(u64, u64) + Send + Sync + 'static,
+    ) -> Result<[u8; 32], TransportError> {
+        let chunks = futures_util::stream::unfold(Some(tokio::fs::File::from_std(file)), |file| async move {
+            let mut file = file?;
+            let mut buf = vec![0u8; PROGRESS_CHUNK_BYTES];
+            match file.read(&mut buf).await {
+                Ok(0) => None,
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some((Ok(Bytes::from(buf)), Some(file)))
+                }
+                // Ends the stream after this, which fails the upload.
+                Err(e) => Some((Err(e), None)),
+            }
+        });
+        self.put_blob_stream(chunks, total, on_progress).await
+    }
+
+    async fn put_blob_stream(
+        &self,
+        chunks: impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + Sync + 'static,
+        total: u64,
+        on_progress: impl Fn(u64, u64) + Send + Sync + 'static,
+    ) -> Result<[u8; 32], TransportError> {
+        let base_url = self.base_url_or_disabled()?;
+        if total > LIMIT_CHECK_BYTES
+            // If the relay can't say, the upload itself finds out.
+            && let Ok(Some(limits)) = self.limits().await
+            && total > limits.max_blob_bytes
+        {
+            return Err(TransportError::TooLarge {
+                size: total,
+                limit: limits.max_blob_bytes,
+            });
+        }
+        let sent = Arc::new(AtomicU64::new(0));
+        // Updated per chunk sent. The watchdog also covers the wait for the response.
+        let last_activity = Arc::new(StdMutex::new(Instant::now()));
+        let watchdog_activity = last_activity.clone();
+        let stream = chunks.inspect(move |chunk| {
             if let Ok(chunk) = chunk {
                 let now = sent.fetch_add(chunk.len() as u64, Ordering::Relaxed) + chunk.len() as u64;
                 *watchdog_activity.lock().unwrap() = Instant::now();
@@ -153,6 +266,7 @@ impl MailboxClient {
         });
         let request = self
             .authorize(self.http.post(format!("{base_url}/blob")))
+            .header(reqwest::header::CONTENT_LENGTH, total)
             .body(reqwest::Body::wrap_stream(stream))
             .send();
         let resp = tokio::select! {
@@ -169,29 +283,43 @@ impl MailboxClient {
             .map_err(|_| TransportError::Malformed)
     }
 
-    /// `BLOB_GET`. `Ok(None)` if never uploaded, already acked, or expired.
+    /// `BLOB_GET`. `Ok(None)` if never uploaded or expired. The whole blob in
+    /// memory; see `get_blob_into`.
     pub async fn get_blob(&self, blob_id: &[u8; 32]) -> Result<Option<Vec<u8>>, TransportError> {
-        self.get_blob_with_progress(blob_id, |_received, _total| {}).await
+        let mut blob = Vec::new();
+        let found = self
+            .get_blob_into(
+                blob_id,
+                |chunk| {
+                    blob.extend_from_slice(chunk);
+                    Ok(())
+                },
+                |_received, _total| {},
+            )
+            .await?;
+        Ok(found.then_some(blob))
     }
 
-    /// `on_progress(bytes_received, total_bytes)`. `total_bytes` is 0 if unknown.
-    pub async fn get_blob_with_progress(
+    /// `BLOB_GET`, handing each chunk to `sink` as it arrives, so a large blob
+    /// isn't held in memory. `Ok(false)` if never uploaded or expired.
+    /// `on_progress(bytes_received, total_bytes)`; `total_bytes` is 0 if unknown.
+    pub async fn get_blob_into(
         &self,
         blob_id: &[u8; 32],
+        mut sink: impl FnMut(&[u8]) -> std::io::Result<()>,
         on_progress: impl Fn(u64, u64) + Send + Sync + 'static,
-    ) -> Result<Option<Vec<u8>>, TransportError> {
+    ) -> Result<bool, TransportError> {
         let url = format!("{}/blob/{}", self.base_url_or_disabled()?, hex::encode(blob_id));
         let resp = self.authorize(self.http.get(url)).send().await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+            return Ok(false);
         }
         if !resp.status().is_success() {
             return Err(TransportError::Server(resp.status().as_u16()));
         }
+        // The relay isn't trusted, so its length is only for progress.
         let total = resp.content_length().unwrap_or(0);
         let mut received = 0u64;
-        // The relay isn't trusted, so its length is only a capped hint.
-        let mut buf = Vec::with_capacity(total.min(MAX_PREALLOCATION) as usize);
         let mut stream = resp.bytes_stream();
         // Per-chunk timeout, so only a full stall fails.
         while let Some(chunk) = tokio::time::timeout(STALL_TIMEOUT, stream.next())
@@ -200,20 +328,25 @@ impl MailboxClient {
         {
             let chunk = chunk?;
             received += chunk.len() as u64;
+            sink(&chunk).map_err(TransportError::Io)?;
             on_progress(received, total);
-            buf.extend_from_slice(&chunk);
         }
-        Ok(Some(buf))
+        Ok(true)
     }
 
-    /// `BLOB_ACK`: lets the relay purge the blob before its TTL.
-    pub async fn ack_blob(&self, blob_id: &[u8; 32]) -> Result<(), TransportError> {
-        let url = format!("{}/blob/{}/ack", self.base_url_or_disabled()?, hex::encode(blob_id));
-        let resp = self.authorize(self.http.post(url)).send().await?;
-        if !resp.status().is_success() {
-            return Err(TransportError::Server(resp.status().as_u16()));
+    /// Whether the relay has the blob, without downloading it.
+    pub async fn has_blob(&self, blob_id: &[u8; 32]) -> Result<bool, TransportError> {
+        let url = format!("{}/blob/{}", self.base_url_or_disabled()?, hex::encode(blob_id));
+        let resp = self
+            .authorize(self.http.head(url))
+            .timeout(HEALTH_TIMEOUT)
+            .send()
+            .await?;
+        match resp.status() {
+            reqwest::StatusCode::NOT_FOUND => Ok(false),
+            status if status.is_success() => Ok(true),
+            status => Err(TransportError::Server(status.as_u16())),
         }
-        Ok(())
     }
 
     /// `LOG_PUSH`.
@@ -235,6 +368,48 @@ impl MailboxClient {
         }
         let bytes = resp.bytes().await?;
         framing::decode_frames(&bytes).ok_or(TransportError::Malformed)
+    }
+}
+
+/// The most tokens the relay takes in one `POST /pull`.
+pub const MAX_PULL_TOKENS: usize = 1024;
+
+impl MailboxClient {
+    /// `pull` for several mailboxes, answered in the same order. One request
+    /// per `MAX_PULL_TOKENS`. A pull drains what it gets, so once one request
+    /// went through, a later one that fails only leaves its tokens empty:
+    /// their messages stay on the relay for the next pull.
+    pub async fn pull_many(&self, tokens: &[MailboxToken]) -> Result<Vec<Vec<Vec<u8>>>, TransportError> {
+        self.base_url_or_disabled()?;
+        let mut pulled = Vec::with_capacity(tokens.len());
+        for batch in tokens.chunks(MAX_PULL_TOKENS) {
+            match self.pull_batch(batch).await {
+                Ok(answers) => pulled.extend(answers),
+                Err(e) if pulled.is_empty() => return Err(e),
+                Err(e) => {
+                    log::warn!("pulling {} mailboxes failed, left for the next pull: {e}", batch.len());
+                    pulled.resize(pulled.len() + batch.len(), Vec::new());
+                }
+            }
+        }
+        Ok(pulled)
+    }
+
+    async fn pull_batch(&self, tokens: &[MailboxToken]) -> Result<Vec<Vec<Vec<u8>>>, TransportError> {
+        let url = format!("{}/pull", self.base_url_or_disabled()?);
+        let resp = self.authorize(self.http.post(url)).body(tokens.concat()).send().await?;
+        if !resp.status().is_success() {
+            return Err(TransportError::Server(resp.status().as_u16()));
+        }
+        let bytes = resp.bytes().await?;
+        let per_token = framing::decode_frames(&bytes).ok_or(TransportError::Malformed)?;
+        if per_token.len() != tokens.len() {
+            return Err(TransportError::Malformed);
+        }
+        per_token
+            .iter()
+            .map(|frames| framing::decode_frames(frames).ok_or(TransportError::Malformed))
+            .collect()
     }
 }
 
@@ -278,19 +453,154 @@ mod tests {
         (format!("http://{addr}"), dir)
     }
 
+    async fn spawn_test_relay_with(config: stash_server::RelayConfig) -> (String, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = stash_server::AppState::open_with(dir.path(), None, config).unwrap();
+        let router = stash_server::build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        (format!("http://{addr}"), dir)
+    }
+
     #[tokio::test]
-    async fn blob_put_get_ack_roundtrip_over_a_real_socket() {
+    async fn limits_are_read_from_health_without_a_token() {
+        let config = stash_server::RelayConfig {
+            mailbox_retention: Duration::from_secs(3600),
+            persist_mailboxes: true,
+            max_mailbox_messages: 32,
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = Some(std::collections::HashSet::from([[1u8; 32]]));
+        let state = stash_server::AppState::open_with(dir.path(), tokens, config.clone()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, stash_server::build_router(state)).await.unwrap();
+        });
+
+        let limits = MailboxClient::new(format!("http://{addr}"))
+            .limits()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            limits,
+            RelayLimits {
+                mailbox_retention: config.mailbox_retention,
+                blob_retention: config.blob_retention,
+                mailbox_persistent: true,
+                max_blob_bytes: config.max_blob_bytes as u64,
+                max_message_bytes: config.max_message_bytes as u64,
+                max_mailbox_messages: 32,
+            }
+        );
+    }
+
+    #[test]
+    fn a_relay_that_reports_no_settings_has_no_limits() {
+        assert_eq!(
+            RelayLimits::parse(r#"{"status":"ok","version":"0.1.1","protocol":3}"#),
+            None
+        );
+    }
+
+    /// More tokens than the relay takes at once go out in several requests,
+    /// answered in order.
+    #[tokio::test]
+    async fn a_pull_past_the_relays_limit_is_split() {
+        let (base_url, _dir) = spawn_test_relay().await;
+        let client = MailboxClient::new(base_url);
+        let tokens: Vec<MailboxToken> = (0..MAX_PULL_TOKENS as u32 + 2)
+            .map(|i| {
+                let mut token = [0u8; 32];
+                token[..4].copy_from_slice(&i.to_be_bytes());
+                token
+            })
+            .collect();
+        let (first, last) = (tokens[0], tokens[tokens.len() - 1]);
+        client.push(&first, b"first".to_vec()).await.unwrap();
+        client.push(&last, b"last".to_vec()).await.unwrap();
+
+        let pulled = client.pull_many(&tokens).await.unwrap();
+        assert_eq!(pulled.len(), tokens.len());
+        assert_eq!(pulled[0], vec![b"first".to_vec()]);
+        assert_eq!(pulled[tokens.len() - 1], vec![b"last".to_vec()]);
+        assert!(pulled[1..tokens.len() - 1].iter().all(Vec::is_empty));
+    }
+
+    /// What the first request drained isn't lost when a later one fails.
+    #[tokio::test]
+    async fn a_failed_later_batch_keeps_what_earlier_ones_drained() {
+        let requests = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&requests);
+        let router = axum::Router::new().route(
+            "/pull",
+            axum::routing::post(move |body: Bytes| {
+                let counter = Arc::clone(&counter);
+                async move {
+                    if counter.fetch_add(1, Ordering::SeqCst) > 0 {
+                        return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                    }
+                    let mut answers = vec![framing::encode_frames(&[]); body.len() / 32];
+                    answers[0] = framing::encode_frames(&[b"drained".to_vec()]);
+                    Ok(framing::encode_frames(&answers))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = MailboxClient::new(format!("http://{addr}"));
+
+        let tokens = vec![[0u8; 32]; MAX_PULL_TOKENS + 2];
+        let pulled = client.pull_many(&tokens).await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        assert_eq!(pulled.len(), tokens.len());
+        assert_eq!(pulled[0], vec![b"drained".to_vec()]);
+        assert!(pulled[MAX_PULL_TOKENS..].iter().all(Vec::is_empty));
+    }
+
+    #[tokio::test]
+    async fn blob_put_get_roundtrip_over_a_real_socket() {
         let (base_url, _dir) = spawn_test_relay().await;
         let client = MailboxClient::new(base_url);
 
+        assert!(!client.has_blob(&[9u8; 32]).await.unwrap());
         let blob_id = client.put_blob(b"ciphertext".to_vec()).await.unwrap();
+        assert!(client.has_blob(&blob_id).await.unwrap());
         assert_eq!(client.get_blob(&blob_id).await.unwrap().unwrap(), b"ciphertext");
+    }
 
-        client.ack_blob(&blob_id).await.unwrap();
-        assert!(
-            client.get_blob(&blob_id).await.unwrap().is_none(),
-            "ack must purge the blob immediately"
-        );
+    #[tokio::test]
+    async fn a_blob_or_message_over_the_relays_limit_is_reported_as_too_large() {
+        let (base_url, _dir) = spawn_test_relay_with(stash_server::RelayConfig {
+            max_blob_bytes: 1024 * 1024,
+            max_message_bytes: 1024,
+            ..Default::default()
+        })
+        .await;
+        let client = MailboxClient::new(base_url);
+
+        // The second is far over the limit: the relay would drop the connection mid-upload.
+        for size in [1024 * 1024 + 1, 24 * 1024 * 1024] {
+            let err = client.put_blob(vec![7u8; size]).await.unwrap_err();
+            assert!(
+                matches!(err, TransportError::TooLarge { limit: 1_048_576, .. }),
+                "{size} bytes: {err}"
+            );
+            assert!(err.to_string().contains("too large"), "{err}");
+        }
+        let err = client.push(&[7u8; 32], vec![7u8; 1025]).await.unwrap_err();
+        assert!(err.is_too_large(), "{err}");
+
+        // Within the limits it still works.
+        client.put_blob(vec![7u8; 1024 * 1024]).await.unwrap();
+        client.push(&[7u8; 32], vec![7u8; 1024]).await.unwrap();
+        assert_eq!(client.pull(&[7u8; 32]).await.unwrap(), vec![vec![7u8; 1024]]);
     }
 
     #[tokio::test]
@@ -347,16 +657,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn progress_callbacks_reach_the_full_size_on_both_ends() {
+    async fn a_blob_streams_from_a_file_and_into_a_sink_with_progress() {
         let (base_url, _dir) = spawn_test_relay().await;
         let client = MailboxClient::new(base_url);
         let payload = vec![7u8; PROGRESS_CHUNK_BYTES * 3 + 100];
         let total = payload.len() as u64;
+        let file_dir = tempfile::tempdir().unwrap();
+        let path = file_dir.path().join("blob");
+        std::fs::write(&path, &payload).unwrap();
 
         let upload_progress = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorder = upload_progress.clone();
         let blob_id = client
-            .put_blob_with_progress(payload.clone(), move |sent, total| {
+            .put_blob_file(std::fs::File::open(&path).unwrap(), total, move |sent, total| {
                 recorder.lock().unwrap().push((sent, total));
             })
             .await
@@ -376,14 +689,25 @@ mod tests {
 
         let download_progress = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorder = download_progress.clone();
-        let fetched = client
-            .get_blob_with_progress(&blob_id, move |received, total| {
-                recorder.lock().unwrap().push((received, total));
-            })
+        let mut fetched = Vec::new();
+        let mut chunks = 0;
+        let found = client
+            .get_blob_into(
+                &blob_id,
+                |chunk| {
+                    chunks += 1;
+                    fetched.extend_from_slice(chunk);
+                    Ok(())
+                },
+                move |received, total| {
+                    recorder.lock().unwrap().push((received, total));
+                },
+            )
             .await
-            .unwrap()
             .unwrap();
+        assert!(found);
         assert_eq!(fetched, payload);
+        assert!(chunks > 1, "handed over as it arrived");
         let download_progress = download_progress.lock().unwrap().clone();
         assert_eq!(download_progress.last().unwrap(), &(total, total));
     }
@@ -442,10 +766,6 @@ mod tests {
         ));
         assert!(matches!(
             client.get_blob(&[0u8; 32]).await,
-            Err(TransportError::NoRelayConfigured)
-        ));
-        assert!(matches!(
-            client.ack_blob(&[0u8; 32]).await,
             Err(TransportError::NoRelayConfigured)
         ));
     }

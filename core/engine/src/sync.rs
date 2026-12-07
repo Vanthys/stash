@@ -2,9 +2,9 @@
 //! over the LAN. Callers decide when and with whom to sync.
 //!
 //! `EpochRotate` is delivered twice: on the regular mailbox and on each
-//! member's stable control token. A device that missed a rotation can't read
-//! the regular copy, since it's sealed under the epoch it lacks. Catch-up
-//! requests and responses use the control channel for the same reason.
+//! member's control token. A device that missed a rotation can't read
+//! the regular copy, since it's sealed under the epoch it lacks. Digests
+//! and the epoch they bring back use the control channel for the same reason.
 
 use stash_schema::version::{self, Received, VersionError};
 use stash_schema::{DeviceId, LogEntry, WireEnvelope};
@@ -20,8 +20,10 @@ pub enum SyncError {
     Direct(DirectError),
     /// The other device speaks another protocol version.
     Incompatible(VersionError),
-    /// A LAN peer didn't sign for what it was sent, so it may not have it.
+    /// A LAN peer didn't ack what it was sent, so it may not have it.
     NoAck,
+    /// A LAN peer sent more than one connection may carry.
+    OverLimit,
 }
 
 impl From<EngineError> for SyncError {
@@ -50,6 +52,7 @@ impl std::fmt::Display for SyncError {
             SyncError::Direct(e) => write!(f, "{e}"),
             SyncError::Incompatible(e) => write!(f, "{e}"),
             SyncError::NoAck => write!(f, "the LAN peer didn't confirm the delivery"),
+            SyncError::OverLimit => write!(f, "the LAN peer sent more than one connection may carry"),
         }
     }
 }
@@ -144,10 +147,11 @@ pub async fn broadcast_epoch_rotate(
     engine: &Engine,
     client: &MailboxClient,
     rotate: &stash_schema::EpochRotate,
+    now_ms: u64,
 ) -> Result<(), SyncError> {
     let entry = LogEntry::EpochRotate(rotate.clone());
     broadcast(engine, client, &entry).await?;
-    push_control(client, engine.seal_for_control_all_members(&entry)?).await
+    push_control(client, engine.seal_for_control_all_members(now_ms, &entry)?).await
 }
 
 /// Tells a removed device about its removal, on its control token: the
@@ -158,24 +162,26 @@ pub fn seal_removal_notice(
     removed: DeviceId,
     leave: &stash_schema::MembershipOp,
     rotate: &stash_schema::EpochRotate,
+    now_ms: u64,
 ) -> Result<Vec<ControlFor>, EngineError> {
     [
         LogEntry::Membership(leave.clone()),
         LogEntry::EpochRotate(rotate.clone()),
     ]
     .iter()
-    .map(|entry| Ok((removed, engine.seal_for_control(removed, entry)?)))
+    .map(|entry| Ok((removed, engine.seal_for_control(now_ms, removed, entry)?)))
     .collect()
 }
 
 /// Recovery path for a stale or epoch-less device. Needs no current epoch.
+/// Pulls every member's control token for this device in one request.
 pub async fn pull_and_apply_control(
     engine: &mut Engine,
     client: &MailboxClient,
     now_ms: u64,
 ) -> Result<SyncSummary, SyncError> {
-    let raw = client.pull(&engine.own_control_token()).await?;
-    Ok(apply_control_frames(engine, now_ms, raw))
+    let raw = client.pull_many(&engine.own_control_tokens(now_ms)).await?;
+    Ok(apply_control_frames(engine, now_ms, raw.concat()))
 }
 
 /// `pull_and_apply_control` for a shared engine, see `pull_and_apply_shared`.
@@ -184,46 +190,9 @@ pub async fn pull_and_apply_control_shared(
     client: &MailboxClient,
     now_ms: u64,
 ) -> Result<SyncSummary, SyncError> {
-    let token = engine.lock().await.own_control_token();
-    let raw = client.pull(&token).await?;
-    Ok(apply_control_frames(&mut *engine.lock().await, now_ms, raw))
-}
-
-/// Uses a dedicated pairing token, not the control token: `pull_and_apply_control`
-/// drains that one and would discard the response. Safe before `recipient` is
-/// trusted because `PairResponse` is signed and its secret is X25519-wrapped.
-pub async fn deliver_pair_response(
-    client: &MailboxClient,
-    recipient: &DeviceId,
-    response: &stash_schema::PairResponse,
-) -> Result<(), SyncError> {
-    let token = stash_crdt::pair_response_token(recipient);
-    let bytes = version::encode(response);
-    client.push(&token, bytes).await?;
-    Ok(())
-}
-
-/// Returns every entry that decodes, in order: the pull drains the mailbox,
-/// so the caller picks one. Unverified; see `Engine::check_pair_response`.
-pub async fn poll_pair_responses(
-    client: &MailboxClient,
-    own_device_id: &DeviceId,
-) -> Result<Vec<stash_schema::PairResponse>, SyncError> {
-    let token = stash_crdt::pair_response_token(own_device_id);
-    let raw = client.pull(&token).await?;
-    let mut responses = Vec::new();
-    let mut incompatible = None;
-    for bytes in &raw {
-        match version::decode::<stash_schema::PairResponse>(bytes) {
-            Received::Message(response) => responses.push(response),
-            Received::Incompatible(e) => incompatible = Some(e),
-            Received::Malformed => {}
-        }
-    }
-    match incompatible {
-        Some(e) if responses.is_empty() => Err(SyncError::Incompatible(e)),
-        _ => Ok(responses),
-    }
+    let tokens = engine.lock().await.own_control_tokens(now_ms);
+    let raw = client.pull_many(&tokens).await?;
+    Ok(apply_control_frames(&mut *engine.lock().await, now_ms, raw.concat()))
 }
 
 #[cfg(test)]

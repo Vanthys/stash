@@ -1,5 +1,7 @@
-// Pairing bytes plus relay settings, as shown in a QR code or pasted.
-// Only responses carry the passphrase, and never through the relay itself.
+// Pairing bytes plus what the other device needs before it can read them,
+// as shown in a QR code or pasted. A request carries its device's relay URL
+// and suggested name. A response carries the inviter's relay inside the
+// bytes, sealed, so `relay` and `pass` are left out.
 import 'dart:convert';
 import 'dart:typed_data';
 

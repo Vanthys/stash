@@ -4,15 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
-
-String kindLabel(ItemKind kind) => switch (kind) {
-  ItemKind.text => 'Notes',
-  ItemKind.link => 'Links',
-  ItemKind.image => 'Images',
-  ItemKind.video => 'Videos',
-  ItemKind.pdf => 'PDFs',
-  ItemKind.file => 'Files',
-};
+import '../../core/ui/item_kind.dart';
 
 class SearchField extends StatefulWidget {
   final FocusNode focusNode;
@@ -99,7 +91,7 @@ class SearchFilterChips extends StatelessWidget implements PreferredSizeWidget {
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: FilterChip(
-                label: Text(kindLabel(kind)),
+                label: Text(kind.label),
                 selected: query.kinds.contains(kind),
                 onSelected: (on) => service.setQuery(
                   query.copyWith(

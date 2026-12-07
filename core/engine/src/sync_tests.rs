@@ -91,7 +91,7 @@ async fn device_offline_during_rotation_recovers_by_polling_its_control_token() 
     d.epoch = a.current_epoch().cloned();
 
     let (_leave, rotate) = a.remove_device(c.device_id()).unwrap();
-    broadcast_epoch_rotate(&a, &client, &rotate).await.unwrap();
+    broadcast_epoch_rotate(&a, &client, &rotate, now()).await.unwrap();
 
     // The epoch-2 copy went to D's epoch-2 mailbox, which D can't derive yet.
     let stale_summary = pull_and_apply(&mut d, &client, now()).await.unwrap();
@@ -110,24 +110,32 @@ async fn device_offline_during_rotation_recovers_by_polling_its_control_token() 
     assert_eq!(d.current_epoch(), a.current_epoch());
 }
 
+/// Control tokens change every period; a device back the next period still
+/// pulls the one the rotation was left on.
 #[tokio::test]
-async fn pair_response_delivered_via_relay_survives_an_unrelated_control_poll() {
+async fn device_back_in_the_next_period_still_finds_a_rotation() {
     let (client, _dir) = spawn_test_relay().await;
 
-    let mut existing = Engine::new_genesis(DeviceIdentity::generate());
-    let mut new_device = Engine::new_genesis(DeviceIdentity::generate());
+    let mut a = Engine::new_genesis(DeviceIdentity::generate());
+    let c = Engine::new_genesis(DeviceIdentity::generate());
+    let mut d = Engine::new_genesis(DeviceIdentity::generate());
+    a.apply_membership_op(&c.own_join_op()).unwrap();
+    a.apply_membership_op(&d.own_join_op()).unwrap();
+    d.apply_membership_op(&a.own_join_op()).unwrap();
+    d.apply_membership_op(&c.own_join_op()).unwrap();
+    d.epoch = a.current_epoch().cloned();
 
-    let request = new_device.pair_request();
-    let response = existing.accept_pair_request(&request).unwrap();
-    deliver_pair_response(&client, &new_device.device_id(), &response)
-        .await
-        .unwrap();
+    let (_leave, rotate) = a.remove_device(c.device_id()).unwrap();
+    broadcast_epoch_rotate(&a, &client, &rotate, now()).await.unwrap();
 
-    let control_summary = pull_and_apply_control(&mut new_device, &client, now()).await.unwrap();
-    assert_eq!(control_summary, SyncSummary::default());
-
-    let polled = poll_pair_responses(&client, &new_device.device_id()).await.unwrap();
-    assert_eq!(polled, vec![response]);
+    let later = now() + stash_crdt::control::CONTROL_PERIOD_MS;
+    assert!(
+        !d.own_control_tokens(later)
+            .iter()
+            .all(|t| d.own_control_tokens(now()).contains(t))
+    );
+    pull_and_apply_control(&mut d, &client, later).await.unwrap();
+    assert_eq!(d.current_epoch(), a.current_epoch());
 }
 
 #[tokio::test]
@@ -148,9 +156,9 @@ async fn device_offline_across_multiple_rotations_catches_up_in_one_poll() {
     let epoch_1 = d.current_epoch().cloned();
 
     let (_leave1, rotate1) = a.remove_device(c.device_id()).unwrap();
-    broadcast_epoch_rotate(&a, &client, &rotate1).await.unwrap();
+    broadcast_epoch_rotate(&a, &client, &rotate1, now()).await.unwrap();
     let (_leave2, rotate2) = a.remove_device(e.device_id()).unwrap();
-    broadcast_epoch_rotate(&a, &client, &rotate2).await.unwrap();
+    broadcast_epoch_rotate(&a, &client, &rotate2, now()).await.unwrap();
 
     assert_eq!(d.current_epoch(), epoch_1.as_ref());
 
@@ -195,21 +203,4 @@ async fn messages_from_another_protocol_version_are_counted_not_mistaken_for_gar
             incompatible: 1
         }
     );
-}
-
-#[tokio::test]
-async fn a_pair_response_from_another_protocol_version_is_reported_as_such() {
-    let (client, _dir) = spawn_test_relay().await;
-    let new_device = Engine::new_genesis(DeviceIdentity::generate());
-    let token = stash_crdt::pair_response_token(&new_device.device_id());
-    client.push(&token, from_another_version(b"x")).await.unwrap();
-
-    let result = poll_pair_responses(&client, &new_device.device_id()).await;
-    match result {
-        Err(SyncError::Incompatible(VersionError::Mismatch { ours, theirs })) => {
-            assert_eq!(ours, stash_schema::PROTOCOL_VERSION);
-            assert_eq!(theirs, ours + 1);
-        }
-        other => panic!("expected an incompatible error, got {other:?}"),
-    }
 }

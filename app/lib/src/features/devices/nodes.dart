@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/ui/confirm.dart';
+import '../../core/ui/snack.dart';
 import '../../core/widgets/text_prompt_dialog.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
@@ -131,46 +133,27 @@ class _DeviceTile extends StatelessWidget {
 
   Future<void> _confirmRemove(BuildContext context) async {
     final service = context.read<DevicesModel>();
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Remove device?'),
-        content: Text(
-          service.isPendingMember(member.deviceId)
-              ? 'This device never finished joining. Removing it also rotates the group\'s encryption key.'
-              : 'This device will lose access to the group. The group\'s encryption key rotates immediately.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Remove'),
-          ),
-        ],
-      ),
+    final confirmed = await confirm(
+      context,
+      title: 'Remove device?',
+      content: service.isPendingMember(member.deviceId)
+          ? 'This device never finished joining. Removing it also rotates the group\'s encryption key.'
+          : 'This device will lose access to the group. The group\'s encryption key rotates immediately.',
+      confirmLabel: 'Remove',
     );
-    if (confirmed != true || !context.mounted) return;
+    if (!confirmed || !context.mounted) return;
     // The removal drops this tile from the list before it returns.
     final messenger = ScaffoldMessenger.of(context);
     try {
       final told = await service.removeMember(member.deviceId);
       if (!told) {
-        messenger.showSnackBar(
-          const SnackBar(
-            content: Text(
-              "Removed. Your other devices couldn't be told yet; "
-              'they will be with the next sync.',
-            ),
-          ),
+        messenger.showMessage(
+          "Removed. Your other devices couldn't be told yet; "
+          'they will be with the next sync.',
         );
       }
     } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(content: Text('Failed to remove device: ${describeError(e)}')),
-      );
+      messenger.showMessage('Failed to remove device: ${describeError(e)}');
     }
   }
 }

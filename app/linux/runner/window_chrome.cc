@@ -14,6 +14,14 @@ static FlMethodChannel* channel = nullptr;
 // Wayland only starts a move or resize from the press that began it, and the
 // channel call arrives after that press has been handled.
 static GdkEvent* last_press = nullptr;
+// Closing hides the window instead, while stash runs in the tray.
+static gboolean hide_on_close = FALSE;
+// When the window last lost focus, in g_get_monotonic_time() microseconds.
+// Clicking the tray takes focus first, so a click just after this means the
+// window was in front.
+static gint64 deactivated_at = 0;
+static const gint64 kClickGraceUs = 600 * 1000;
+
 
 static const struct {
   const char* name;
@@ -43,6 +51,23 @@ static GdkWindowState window_state() {
                                : static_cast<GdkWindowState>(0);
 }
 
+// The tray icon's click: hides the window if it was in front, else shows it,
+// also when it's open behind others.
+static void toggle_window() {
+  const gboolean shown =
+      gtk_widget_get_visible(GTK_WIDGET(window)) &&
+      (window_state() & GDK_WINDOW_STATE_ICONIFIED) == 0;
+  const gboolean in_front =
+      gtk_window_is_active(window) ||
+      g_get_monotonic_time() - deactivated_at < kClickGraceUs;
+  if (shown && in_front) {
+    gtk_widget_hide(GTK_WIDGET(window));
+  } else {
+    gtk_widget_show(GTK_WIDGET(window));
+    gtk_window_present(window);
+  }
+}
+
 static FlValue* info_value() {
   FlValue* info = fl_value_new_map();
   fl_value_set_string_take(info, "supported", fl_value_new_bool(TRUE));
@@ -67,6 +92,8 @@ static FlValue* info_value() {
   fl_value_set_string_take(
       info, "fullscreen",
       fl_value_new_bool((state & GDK_WINDOW_STATE_FULLSCREEN) != 0));
+  fl_value_set_string_take(
+      info, "visible", fl_value_new_bool(gtk_widget_get_visible(GTK_WIDGET(window))));
   return info;
 }
 
@@ -123,6 +150,19 @@ static void method_call_cb(FlMethodChannel* method_channel, FlMethodCall* call,
   } else if (strcmp(method, "close") == 0) {
     // Goes through delete-event, like the window manager's close.
     gtk_window_close(window);
+  } else if (strcmp(method, "setHideOnClose") == 0) {
+    hide_on_close = fl_value_get_type(args) == FL_VALUE_TYPE_BOOL &&
+                    fl_value_get_bool(args);
+  } else if (strcmp(method, "show") == 0) {
+    gtk_widget_show(GTK_WIDGET(window));
+    gtk_window_present(window);
+  } else if (strcmp(method, "toggle") == 0) {
+    toggle_window();
+  } else if (strcmp(method, "hide") == 0) {
+    gtk_widget_hide(GTK_WIDGET(window));
+  } else if (strcmp(method, "quit") == 0) {
+    hide_on_close = FALSE;
+    gtk_window_close(window);
   } else if (strcmp(method, "showWindowMenu") == 0) {
     GdkWindow* gdk_window = gtk_widget_get_window(GTK_WIDGET(window));
     if (gdk_window != nullptr && last_press != nullptr) {
@@ -158,6 +198,30 @@ static gboolean window_state_cb(GtkWidget* widget, GdkEventWindowState* event,
                                   nullptr, nullptr);
   fl_value_unref(args);
   return FALSE;
+}
+
+// Connected before Flutter's own handlers, so a hidden close never reaches
+// them.
+static gboolean delete_event_cb(GtkWidget* widget, GdkEvent* event,
+                                gpointer data) {
+  if (!hide_on_close) return FALSE;
+  gtk_widget_hide(widget);
+  return TRUE;
+}
+
+static void is_active_cb(GObject* object, GParamSpec* pspec, gpointer data) {
+  if (!gtk_window_is_active(GTK_WINDOW(object))) {
+    deactivated_at = g_get_monotonic_time();
+  }
+}
+
+static void visibility_cb(GtkWidget* widget, gpointer data) {
+  if (channel == nullptr) return;
+  g_autoptr(FlValue) args = fl_value_new_map();
+  fl_value_set_string_take(args, "visible",
+                           fl_value_new_bool(gtk_widget_get_visible(widget)));
+  fl_method_channel_invoke_method(channel, "stateChanged", args, nullptr,
+                                  nullptr, nullptr);
 }
 
 static void decoration_layout_cb(GObject* settings, GParamSpec* pspec,
@@ -213,6 +277,12 @@ void window_chrome_setup(GtkWindow* gtk_window) {
                    nullptr);
   g_signal_connect(gtk_settings_get_default(), "notify::gtk-decoration-layout",
                    G_CALLBACK(decoration_layout_cb), nullptr);
+  g_signal_connect(window, "delete-event", G_CALLBACK(delete_event_cb),
+                   nullptr);
+  g_signal_connect(window, "notify::is-active", G_CALLBACK(is_active_cb),
+                   nullptr);
+  g_signal_connect(window, "show", G_CALLBACK(visibility_cb), nullptr);
+  g_signal_connect(window, "hide", G_CALLBACK(visibility_cb), nullptr);
   g_signal_connect(window, "destroy", G_CALLBACK(destroy_cb), nullptr);
 }
 

@@ -68,12 +68,13 @@ impl Session {
         }
     }
 
-    /// The new device's side, start to finish: joins the group in the
-    /// response, moves to the group's `relay` if one is given, since devices
-    /// on different relays can't sync, and then tells the group.
-    pub async fn join(self: &Arc<Self>, response_bytes: &[u8], relay: Option<Relay>) -> Result<(), SessionError> {
-        self.apply_pair_response(response_bytes).await?;
-        self.finish_join(relay).await
+    /// The new device's side of a response code, start to finish: joins the
+    /// group, moves to the inviter's relay if it has one, since devices on
+    /// different relays can't sync, and then tells the group. Returns that relay.
+    pub async fn join(self: &Arc<Self>, response_bytes: &[u8]) -> Result<Option<Relay>, SessionError> {
+        let relay = self.apply_pair_response(response_bytes).await?;
+        self.finish_join(relay.clone()).await?;
+        Ok(relay)
     }
 
     /// `join` after the response applied.

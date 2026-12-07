@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -24,7 +24,12 @@ abstract class SecretStore {
 class _Keyring implements SecretStore {
   const _Keyring();
 
-  static const _storage = FlutterSecureStorage();
+  // macOS: the login keychain, which ties access to the app's signature, as
+  // ours is self-signed. The default data protection keychain needs a Team ID
+  // from a paid Apple account.
+  static const _storage = FlutterSecureStorage(
+    mOptions: MacOsOptions(usesDataProtectionKeychain: false),
+  );
 
   @override
   Future<String?> read(String key) => _storage.read(key: key);
@@ -34,7 +39,22 @@ class _Keyring implements SecretStore {
       _storage.write(key: key, value: value);
 
   @override
-  Future<void> delete(String key) => _storage.delete(key: key);
+  Future<void> delete(String key) async {
+    try {
+      await _storage.delete(key: key);
+    } on PlatformException catch (e) {
+      // On macOS the plugin also deletes iCloud-synced copies, which live in
+      // the data protection keychain: without a Team ID that fails with
+      // -34018, even when there is nothing to delete. Gone from the login
+      // keychain is gone.
+      if (!_missingEntitlement(e) || await _storage.read(key: key) != null) {
+        rethrow;
+      }
+    }
+  }
+
+  static bool _missingEntitlement(PlatformException e) =>
+      e.details == -34018 || e.code.contains('-34018');
 }
 
 /// The open stash and, while one is in progress, a join attempt, each in a

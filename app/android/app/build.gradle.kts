@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -78,6 +80,16 @@ tasks.matching { it.name == "preBuild" }.configureEach {
     dependsOn(cargoNdkBuildStashBridge)
 }
 
+// Release signing key, from android/key.properties (gitignored): storeFile,
+// storePassword, keyAlias, keyPassword. Android only installs an update signed
+// with the same key, so this key must never change once builds ship.
+val releaseKey: Map<String, String>? = rootProject.file("key.properties")
+    .takeIf { it.exists() }
+    ?.let { f ->
+        Properties().apply { f.inputStream().use { load(it) } }
+            .let { p -> p.stringPropertyNames().associateWith { p.getProperty(it) } }
+    }
+
 android {
     namespace = "com.vanthys.stash"
     compileSdk = flutter.compileSdkVersion
@@ -94,12 +106,32 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // Package only the ABIs built above: jniLibs keeps the Rust bridge
+        // from earlier builds for other ABIs, and plugins build for all.
+        ndk {
+            abiFilters.addAll(stashAbis)
+        }
+    }
+
+    signingConfigs {
+        if (releaseKey != null) {
+            create("release") {
+                storeFile = file(releaseKey.getValue("storeFile"))
+                storePassword = releaseKey.getValue("storePassword")
+                keyAlias = releaseKey.getValue("keyAlias")
+                keyPassword = releaseKey.getValue("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
-            // TODO: real release signing.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (releaseKey != null) {
+                signingConfigs.getByName("release")
+            } else {
+                logger.warn("android/key.properties not found: signing the release build with the debug key")
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

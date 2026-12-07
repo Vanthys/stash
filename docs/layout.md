@@ -1,5 +1,5 @@
 stash/
-├── Cargo.toml                       # Single workspace manifest: members = ["core/*", "bridge", "server"]
+├── Cargo.toml                       # Single workspace manifest: members = ["core/*", "desktop/*", "bridge", "server"]
 ├── Cargo.lock
 ├── flutter_rust_bridge.yaml         # Config for codegen between engine & app
 ├── justfile                         # Task runner (build, test, codegen, run)
@@ -36,13 +36,21 @@ stash/
 │           ├── actions.rs           # Whole app actions that leave work running (upload, resync, join)
 │           ├── items.rs             # Add/edit/group/remove, upload then broadcast, resync
 │           ├── attachments.rs       # Staging, fetch on demand, thumbnail cache
-│           ├── pairing.rs
+│           ├── pairing.rs           # Request and response codes, admitting a device
+│           ├── nearby.rs            # Nearby pairing: discovery and the code-comparing exchange
+│           ├── code_pairing.rs      # The same exchange through the relay, for a scanned code
+│           ├── pair_link.rs         # The exchange's two transports: a connection or two relay mailboxes
 │           ├── members.rs
 │           ├── syncing.rs           # Background loop, sync now, peer changes as events
 │           └── tests.rs             # Protocol tests over a real relay
 │
+├── desktop/
+│   ├── tray/                        # stash-tray: desktop tray icon via tray-icon; knows nothing about stash
+│   ├── launcher/                    # stash-launcher: the portable Windows build's stash.exe; starts the current version
+│   └── update/                      # stash-update: installs updates: the portable Windows build's next to the running version, the macOS bundle's by swapping it (bundle.rs, stash-update-helper)
+│
 ├── bridge/                          # Rust <-> Dart FFI boundary: type conversion over Session, nothing else
-│   ├── Cargo.toml                   # Depends on stash-session & flutter_rust_bridge only
+│   ├── Cargo.toml                   # Depends on stash-session, stash-tray, stash-update & flutter_rust_bridge
 │   └── src/
 │       ├── api/                     # Everything flutter_rust_bridge exposes to Dart
 │       │   ├── mod.rs               # StashHandle, ApiError, identity & lifecycle
@@ -53,7 +61,10 @@ stash/
 │       │   ├── pairing.rs
 │       │   ├── members.rs
 │       │   ├── syncing.rs
+│       │   ├── audio.rs             # Audio duration and waveform via symphonia, for audio cards
 │       │   ├── thumbnails.rs        # WebP and ThumbHash encoding, thumbnail cache
+│       │   ├── tray.rs              # Tray icon wrappers, `#[frb(sync)]` for the main thread
+│       │   ├── updates.rs           # Checks the signature on an update manifest
 │       │   └── tests.rs             # Conversions and codecs
 │       └── lib.rs
 │
@@ -67,6 +78,8 @@ stash/
 │       ├── mailbox.rs               # Ephemeral ring-buffer queue
 │       ├── blobs.rs                 # 7-day TTL blob store & ACK handler
 │       └── main.rs                  # Config from env, `derive-token` subcommand
+│
+├── tools/release/                   # `stash-release`: packages builds and signs the update manifests (CI)
 │
 └── app/                             # Flutter frontend
     ├── pubspec.yaml
@@ -84,6 +97,7 @@ stash/
         │   │       ├── stash_service.dart  # Session: Rust handle, lifecycle, relay, routes events to the models
         │   │       ├── items_model.dart    # Items, query, attachments, transfer progress
         │   │       ├── sync_model.dart     # Sync status and the background loop
+        │   │       ├── tray_service.dart   # Tray icon, keep running when closed, icon colour
         │   │       └── devices_model.dart  # Members, pending devices, nicknames
         │   └── features/            # Feature-first UI
         │       ├── home/            # Item grid, cards & viewer

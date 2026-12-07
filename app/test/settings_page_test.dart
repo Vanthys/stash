@@ -7,6 +7,7 @@ import 'package:stash/src/core/services/link_preview.dart';
 import 'package:stash/src/core/services/stash_providers.dart';
 import 'package:stash/src/core/services/stash_service.dart';
 import 'package:stash/src/core/services/theme_settings.dart';
+import 'package:stash/src/core/services/update_checker.dart';
 import 'package:stash/src/features/settings/settings_page.dart';
 
 Widget _app() => MultiProvider(
@@ -14,6 +15,7 @@ Widget _app() => MultiProvider(
     ...stashProviders(StashService.new),
     ChangeNotifierProvider(create: (_) => ThemeSettings()),
     ChangeNotifierProvider(create: (_) => LinkPreviewService()),
+    ChangeNotifierProvider(create: (_) => UpdateChecker(baseUrl: '')),
   ],
   child: const MaterialApp(home: SettingsPage()),
 );
@@ -48,6 +50,7 @@ void main() {
       'Link previews',
       'Logs',
       'Debug',
+      'Updates',
       'About',
     ]) {
       expect(find.text(title), findsOneWidget, reason: title);
@@ -74,6 +77,12 @@ void main() {
         find.textContaining('entries').evaluate().isNotEmpty ||
             find.text('No entries').evaluate().isNotEmpty,
         isTrue,
+      );
+      await tester.tap(find.text('Updates'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text("This build doesn't check for updates"),
+        findsNWidgets(2),
       );
       await tester.tap(find.text('Debug'));
       await tester.pumpAndSettle();

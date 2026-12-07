@@ -1,6 +1,6 @@
 use stash_schema::{DeviceId, LogEntry};
 
-use super::{Outbound, Session, SessionError, SessionEvent};
+use super::{Outbound, Session, SessionError, SessionEvent, now_ms};
 use stash_engine::sync;
 
 impl Session {
@@ -24,8 +24,9 @@ impl Session {
         let sealed_leave = engine.seal_for_all_members(&LogEntry::Membership(leave.clone()));
         let sealed_rotate = engine.seal_for_all_members(&rotate_entry);
         // A copy on each control token, for members offline for the rotation.
-        let control_rotate = engine.seal_for_control_all_members(&rotate_entry);
-        let notice = sync::seal_removal_notice(&engine, device_id, &leave, &rotate);
+        let now = now_ms();
+        let control_rotate = engine.seal_for_control_all_members(now, &rotate_entry);
+        let notice = sync::seal_removal_notice(&engine, device_id, &leave, &rotate, now);
         drop(engine);
 
         self.forget_member(device_id);
@@ -56,7 +57,7 @@ impl Session {
             return Ok(());
         }
         // A copy on each control token, for members that are offline.
-        let control = engine.seal_for_control_all_members(&entry)?;
+        let control = engine.seal_for_control_all_members(now_ms(), &entry)?;
         drop(engine);
 
         self.deliver(Outbound::Mailbox(sealed)).await?;
@@ -70,7 +71,7 @@ impl Session {
             let entry = LogEntry::EpochRotate(rotate);
             let engine = self.engine.lock().await;
             let sealed = engine.seal_for_all_members(&entry);
-            let control = engine.seal_for_control_all_members(&entry);
+            let control = engine.seal_for_control_all_members(now_ms(), &entry);
             drop(engine);
             self.send_membership(sealed.map(Outbound::Mailbox), "epoch rotation")
                 .await;

@@ -22,6 +22,53 @@ void main() {
     expect(health?.protocol, 2);
   });
 
+  test('reads the settings a relay reports', () async {
+    final client = _relayReplying(
+      200,
+      jsonEncode({
+        'status': 'ok',
+        'version': '0.2.0',
+        'protocol': 3,
+        'mailbox_retention_secs': 604800,
+        'blob_retention_secs': 129600,
+        'mailbox_persistent': true,
+        'max_blob_bytes': 104857600,
+        'max_message_bytes': 1048576,
+        'max_mailbox_messages': 256,
+      }),
+    );
+    final health = await fetchRelayHealth(
+      'https://relay.example.com',
+      client: client,
+    );
+    final settings = health!.settings!;
+    expect(settings.mailboxRetention, const Duration(days: 7));
+    expect(settings.blobRetention, const Duration(hours: 36));
+    expect(settings.mailboxPersistent, isTrue);
+    expect(settings.maxBlobBytes, 104857600);
+    expect(settings.maxMessageBytes, 1048576);
+    expect(settings.maxMailboxMessages, 256);
+  });
+
+  test('a relay that reports no settings has none', () async {
+    final client = _relayReplying(
+      200,
+      jsonEncode({'status': 'ok', 'version': '0.1.0', 'protocol': 2}),
+    );
+    final health = await fetchRelayHealth(
+      'https://relay.example.com',
+      client: client,
+    );
+    expect(health?.settings, isNull);
+  });
+
+  test('retention reads in its largest whole unit', () {
+    expect(formatRetention(const Duration(days: 7)), '7 days');
+    expect(formatRetention(const Duration(days: 1)), '1 day');
+    expect(formatRetention(const Duration(hours: 36)), '36 hours');
+    expect(formatRetention(const Duration(seconds: 90)), '90 seconds');
+  });
+
   test(
     'a 404 means an older relay without the endpoint, not an error',
     () async {

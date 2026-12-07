@@ -13,13 +13,21 @@ const _maxSide = 100;
 /// A ThumbHash for an image or video file, stored with the attachment so
 /// peers can show a blurred preview before the file arrives. Null for other
 /// files or when decoding fails. Videos need a `path`.
+/// Whether [computePreview] needs the file's bytes. Other kinds aren't read
+/// into memory, so a large video isn't.
+bool previewNeedsBytes(String mimeType) => mimeType.startsWith('image/');
+
+/// [bytes] is needed for images only, which [needsBytes] says; a video is
+/// read from [path].
 Future<Uint8List?> computePreview({
   required String mimeType,
-  required Uint8List bytes,
+  Uint8List? bytes,
   String? path,
 }) async {
   try {
-    if (isSvg(mimeType)) {
+    if (bytes == null) {
+      if (!mimeType.startsWith('video/') || path == null || kIsWeb) return null;
+    } else if (isSvg(mimeType)) {
       final image = await rasterizeSvg(bytes, _maxSide);
       try {
         return await _hash(image);
@@ -27,7 +35,9 @@ Future<Uint8List?> computePreview({
         image.dispose();
       }
     }
-    if (mimeType.startsWith('image/')) return await _hashEncoded(bytes);
+    if (bytes != null && mimeType.startsWith('image/')) {
+      return await _hashEncoded(bytes);
+    }
     if (mimeType.startsWith('video/') && path != null && !kIsWeb) {
       final frame = await FcNativeVideoThumbnail().saveThumbnailToBytes(
         srcFile: path,

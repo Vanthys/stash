@@ -2,11 +2,12 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/ui/actions.dart';
+import '../../core/ui/confirm.dart';
+import '../../core/ui/item_kind.dart';
 import '../../core/utils/relative_time.dart';
 import 'attachment_thumbnail.dart';
 import 'attachment_viewer.dart';
@@ -36,34 +37,20 @@ class ItemCard extends StatelessWidget {
 
   ItemKind get _kind => item.kind;
 
-  Future<void> _copy(BuildContext context) async {
-    await Clipboard.setData(ClipboardData(text: item.text));
-    if (context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Copied')));
-    }
-  }
-
-  Future<void> _openLink(BuildContext context) async {
-    final uri = Uri.tryParse(item.text.trim());
-    if (uri == null ||
-        !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Could not open link')));
-      }
-    }
-  }
-
   Widget _content(BuildContext context) {
     final attachments = item.attachments;
     if (attachments.isEmpty) {
       return _kind == ItemKind.link ? _link(context) : _note();
     }
     if (attachments.length == 1 && item.text.isEmpty) {
-      return AttachmentThumbnail(
-        itemId: item.id,
-        attachment: attachments.single,
+      // The card's column aligns to the start: without this, a tile with
+      // just an icon and a name is only as wide as the name.
+      return SizedBox(
+        width: double.infinity,
+        child: AttachmentThumbnail(
+          itemId: item.id,
+          attachment: attachments.single,
+        ),
       );
     }
     return Column(
@@ -187,7 +174,7 @@ class ItemCard extends StatelessWidget {
         ),
         if (item.text.isNotEmpty)
           PopupMenuItem(
-            value: () => _copy(context),
+            value: () => copyText(context, item.text),
             child: const ListTile(
               leading: Icon(Icons.copy),
               title: Text('Copy'),
@@ -196,7 +183,7 @@ class ItemCard extends StatelessWidget {
           ),
         if (_kind == ItemKind.link)
           PopupMenuItem(
-            value: () => _openLink(context),
+            value: () => openLink(context, item.text),
             child: const ListTile(
               leading: Icon(Icons.open_in_new),
               title: Text('Open link'),
@@ -264,7 +251,7 @@ class ItemCard extends StatelessWidget {
           children: [
             // Links draw their own icon, attachments their thumbnails.
             if (_kind == ItemKind.text && item.attachments.isEmpty) ...[
-              const Icon(Icons.notes, size: 28),
+              Icon(ItemKind.text.icon, size: 28),
               const SizedBox(height: 8),
             ],
             Expanded(child: _content(context)),
@@ -318,23 +305,12 @@ class ItemCard extends StatelessWidget {
 
 Future<void> confirmRemoveItem(BuildContext context, String id) async {
   final service = context.read<ItemsModel>();
-  final confirmed = await showDialog<bool>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('Remove item?'),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: const Text('Cancel'),
-        ),
-        TextButton(
-          onPressed: () => Navigator.pop(context, true),
-          child: const Text('Remove'),
-        ),
-      ],
-    ),
+  final confirmed = await confirm(
+    context,
+    title: 'Remove item?',
+    confirmLabel: 'Remove',
   );
-  if (confirmed == true) await service.removeItem(id);
+  if (confirmed) await service.removeItem(id);
 }
 
 /// Up to four attachments in a grid, the last one marked with how many more there are.

@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/ui/confirm.dart';
+import '../../core/ui/item_kind.dart';
 import '../../core/widgets/text_prompt_dialog.dart';
 import 'attachment_thumbnail.dart';
 import 'grid_layout.dart';
@@ -69,7 +71,7 @@ class GroupCard extends StatelessWidget {
                             )
                           : Align(
                               alignment: Alignment.topLeft,
-                              child: Icon(kindIcon(cover.kind), size: 28),
+                              child: Icon(cover.kind.icon, size: 28),
                             ),
                     ),
                     const SizedBox(height: 6),
@@ -380,26 +382,13 @@ class _GroupMenu extends StatelessWidget {
     final service = context.read<ItemsModel>();
     final groupId = members.first.groupId!;
     final count = service.itemsInGroup(groupId).length;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Remove group?'),
-        content: Text(
-          'All $count items in this group are removed on every device.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Remove all'),
-          ),
-        ],
-      ),
+    final confirmed = await confirm(
+      context,
+      title: 'Remove group?',
+      content: 'All $count items in this group are removed on every device.',
+      confirmLabel: 'Remove all',
     );
-    if (confirmed == true) await service.removeGroup(groupId);
+    if (confirmed) await service.removeGroup(groupId);
   }
 
   @override

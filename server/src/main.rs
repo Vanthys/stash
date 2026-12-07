@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use stash_server::AppState;
+use stash_server::{AppState, RelayConfig};
 use tracing::{error, info};
 
 /// `stash-server derive-token [passphrase]`: prints the hex token for
@@ -88,9 +88,20 @@ async fn main() {
         info!("stash-server: private relay - access token(s) configured");
     }
 
-    let state = AppState::open_private(&blob_dir, access_tokens).unwrap_or_else(|e| {
-        error!(blob_dir, error = %e, "failed to open blob relay data directory");
-        panic!("failed to open blob relay data directory {blob_dir}: {e}");
+    let config = RelayConfig::from_env().unwrap_or_else(|e| panic!("{e}"));
+    info!(
+        mailbox_retention_secs = config.mailbox_retention.as_secs(),
+        blob_retention_secs = config.blob_retention.as_secs(),
+        persist_mailboxes = config.persist_mailboxes,
+        max_blob_bytes = config.max_blob_bytes,
+        max_message_bytes = config.max_message_bytes,
+        max_mailbox_messages = config.max_mailbox_messages,
+        "stash-server: settings"
+    );
+
+    let state = AppState::open_with(&blob_dir, access_tokens, config).unwrap_or_else(|e| {
+        error!(blob_dir, error = %e, "failed to open the relay data directory");
+        panic!("failed to open the relay data directory {blob_dir}: {e}");
     });
 
     let sweep_state = state.clone();

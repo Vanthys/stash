@@ -1,0 +1,270 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/motion.dart';
+import '../../core/services/stash_service.dart';
+import 'grid_layout.dart';
+import 'grid_sections.dart';
+import 'group_card.dart';
+import 'item_card.dart';
+import 'item_drag.dart';
+
+class ItemGrid extends StatefulWidget {
+  final List<ItemGroup> groups;
+  final List<PendingItem> pending;
+  final ItemQuery query;
+  final bool stashEmpty;
+  final bool filtering;
+
+  const ItemGrid({
+    super.key,
+    required this.groups,
+    required this.pending,
+    required this.query,
+    required this.stashEmpty,
+    required this.filtering,
+  });
+
+  @override
+  State<ItemGrid> createState() => _ItemGridState();
+}
+
+class _ItemGridState extends State<ItemGrid> {
+  /// Expanded groups, by group id key. Not persisted.
+  final Set<String> _expanded = {};
+
+  /// A plain item's card: dragged, or dropped onto to make a group.
+  Widget _plainItem(ItemView item) => ItemDropTarget(
+    key: ValueKey(item.id),
+    target: item,
+    child: DraggableItem(
+      item: item,
+      child: ItemCard(item: item),
+    ),
+  );
+
+  /// A card inside a group's panel: dragged only. The panel takes the drops,
+  /// so nothing looks like it would make a group within the group.
+  Widget _memberItem(ItemView item) => DraggableItem(
+    key: ValueKey(item.id),
+    item: item,
+    child: ItemCard(item: item),
+  );
+
+  /// Expanded groups shrinking back into a card. They stay expanded until done.
+  final Set<String> _collapsing = {};
+
+  /// Groups whose card should fade in, having just collapsed.
+  final Set<String> _justCollapsed = {};
+
+  void _toggle(String groupId) {
+    setState(() {
+      if (!_expanded.contains(groupId)) {
+        _expanded.add(groupId);
+      } else if (!_collapsing.add(groupId)) {
+        // Tapped again while collapsing: grow back.
+        _collapsing.remove(groupId);
+      }
+    });
+  }
+
+  void _collapsed(String key) {
+    if (!mounted || !_collapsing.contains(key)) return;
+    setState(() {
+      _collapsing.remove(key);
+      _expanded.remove(key);
+      _justCollapsed.add(key);
+    });
+    Future.delayed(Motion.medium, () => _justCollapsed.remove(key));
+  }
+
+  // Keyed by id: cards hold thumbnail state that must not move to another item on reorder.
+  Widget _cell(Object entry, int span, GridMetrics metrics) => switch (entry) {
+    final ItemView item => _plainItem(item),
+    final PendingItem pending => _PendingItemCard(
+      key: ObjectKey(pending),
+      label: pending.label,
+    ),
+    CollapsedGroup<ItemView>(:final members) => ItemDropTarget(
+      key: ValueKey('group:${members.first.groupId!}'),
+      target: members.first,
+      child: FadeIn(
+        enabled: _justCollapsed.contains(members.first.groupId!),
+        child: GroupCard(
+          members: members,
+          onExpand: () => _toggle(members.first.groupId!),
+        ),
+      ),
+    ),
+    ExpandedGroup<ItemView>(:final members) => GroupPanelDropTarget(
+      key: ValueKey('expanded:${members.first.groupId!}'),
+      member: members.first,
+      builder: (drop) => ExpandedGroupPanel(
+        members: members,
+        metrics: metrics,
+        span: span,
+        itemBuilder: _memberItem,
+        drop: drop,
+        onCollapse: () => _toggle(members.first.groupId!),
+        collapsing: _collapsing.contains(members.first.groupId!),
+        onCollapsed: () => _collapsed(members.first.groupId!),
+      ),
+    ),
+    _ => throw StateError('unexpected grid entry'),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.stashEmpty) {
+      return const _EmptyState(
+        child: Text(
+          'Nothing here yet. Tap + to add a note, link, or files.',
+          textAlign: TextAlign.center,
+        ),
+      );
+    }
+    final model = context.watch<ItemsModel>();
+    final sections = arrangeSections(
+      [
+        for (final group in widget.groups)
+          (group.key, group.label, group.items),
+      ],
+      groupOf: model.groupOf,
+      membersOf: model.itemsInGroup,
+      expanded: _expanded,
+    );
+    final grid = placePending(
+      sections,
+      widget.pending,
+      widget.query,
+      sectionOf: model.newItemSection,
+    );
+    if (grid.isEmpty && widget.filtering) {
+      final service = context.read<ItemsModel>();
+      return _EmptyState(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('No matching items.', textAlign: TextAlign.center),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () => service.setQuery(service.query.cleared()),
+              child: const Text('Clear filters'),
+            ),
+          ],
+        ),
+      );
+    }
+    final headerStyle = Theme.of(context).textTheme.titleSmall;
+    final scroll = CustomScrollView(
+      // So pull-to-refresh works with few items.
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        for (final group in grid) ...[
+          if (group.label.isNotEmpty)
+            SliverToBoxAdapter(
+              key: ValueKey('header:${group.key}'),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                child: Text(
+                  '${group.label} · ${group.itemCount}',
+                  style: headerStyle,
+                ),
+              ),
+            ),
+          SliverPadding(
+            key: ValueKey('grid:${group.key}'),
+            padding: const EdgeInsets.all(12),
+            sliver: SliverLayoutBuilder(
+              builder: (context, constraints) {
+                final metrics = GridMetrics(constraints.crossAxisExtent);
+                // An expanded group spans as many columns as it has items, up to a full row.
+                final rows = packRows(
+                  group.entries,
+                  metrics.columns,
+                  (entry) => switch (entry) {
+                    ExpandedGroup(:final members) => members.length,
+                    _ => 1,
+                  },
+                );
+                return SliverList.separated(
+                  itemCount: rows.length,
+                  separatorBuilder: (context, _) =>
+                      const SizedBox(height: GridMetrics.gap),
+                  itemBuilder: (context, index) => GridRowView(
+                    cells: rows[index],
+                    metrics: metrics,
+                    sizesItself: (entry) => entry is ExpandedGroup,
+                    cellBuilder: (entry, span) => _cell(entry, span, metrics),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ],
+    );
+    return UngroupDropArea(child: scroll);
+  }
+}
+
+/// Puts each pending item where its item will land, following the grouping
+/// and sort done in core/search/src/index.rs. Hidden during a text search,
+/// since its match can't be predicted.
+class _PendingItemCard extends StatelessWidget {
+  final String label;
+
+  const _PendingItemCard({super.key, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.attach_file, size: 28),
+            const SizedBox(height: 8),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: const LinearProgressIndicator(minHeight: 3),
+            ),
+            const SizedBox(height: 4),
+            Text('Preparing…', style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyState extends StatelessWidget {
+  final Widget child;
+
+  const _EmptyState({required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        child: SizedBox(
+          height: constraints.maxHeight,
+          child: Center(
+            child: Padding(padding: const EdgeInsets.all(24), child: child),
+          ),
+        ),
+      ),
+    );
+  }
+}

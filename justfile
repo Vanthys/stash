@@ -4,6 +4,13 @@ set windows-shell := ["pwsh", "-NoLogo", "-Command"]
 
 frb_version := "2.13.0"
 
+# The update URL and key, see .env.example.
+set dotenv-load
+
+# Official builds get the update server's URL and public key from .env.
+# Builds without them never check for updates.
+update_defines := "--dart-define=STASH_UPDATE_URL=" + env("STASH_UPDATE_URL", "") + " --dart-define=STASH_UPDATE_KEY=" + env("STASH_UPDATE_KEY", "")
+
 # Check prerequisites, fetch Dart packages, and generate the FFI bindings
 setup: _check-tools
     cd app && flutter pub get
@@ -27,6 +34,12 @@ _check-tools:
     if [ "$have" != "{{frb_version}}" ]; then
         echo "error: flutter_rust_bridge_codegen {{frb_version}} required (found: ${have:-none})." >&2
         echo "  cargo install flutter_rust_bridge_codegen --version {{frb_version}} --locked" >&2
+        missing=1
+    fi
+    # Flutter builds the plugins' native code for macOS with CocoaPods.
+    if [ "$(uname)" = Darwin ] && ! command -v pod >/dev/null 2>&1; then
+        echo "error: CocoaPods is required to build for macOS." >&2
+        echo "  brew install cocoapods" >&2
         missing=1
     fi
     exit $missing
@@ -105,16 +118,25 @@ clean:
 
 # Run the Flutter app: `just run [device] [debug|profile|release]`, e.g. `just run windows release`
 run device="" mode="debug": _ensure-codegen
-    cd app && flutter run {{ if device == "" { "" } else { "-d " + device } }} --{{mode}}
+    cd app && flutter run {{ if device == "" { "" } else { "-d " + device } }} --{{mode}} {{update_defines}}
 
 # Release build numbered by commit count: `just build-app apk`, `just build-app windows`.
 # Needs the full history; in CI, check out with fetch-depth: 0.
 build-app target: _ensure-codegen
-    cd app && flutter build {{target}} --release --build-number $(git rev-list --count HEAD)
+    cd app && flutter build {{target}} --release --build-number $(git rev-list --count HEAD) {{update_defines}}
+
+# Build and package one platform as CI does, into app/build/packages: `just package windows`.
+# Needs the update URL and key in .env. CI publishes the builds (.github/workflows/app-builds.yml).
+package platform: _ensure-codegen
+    cargo run -q --release -p stash-release -- package {{platform}} --build $(git rev-list --count HEAD)
 
 # Run the standalone relay server
 run-server:
     cargo run -p stash-server
+
+# Regenerate the Rust license notices shown on the app's license page (needs cargo-about)
+licenses:
+    cargo about generate -m bridge/Cargo.toml -c about.toml --fail about.hbs -o app/assets/licenses/rust.txt
 
 # Regenerate the app icon for every platform from app/tool/icons/generate.dart
 gen-icons:

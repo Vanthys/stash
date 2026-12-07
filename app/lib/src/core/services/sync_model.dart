@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart'
     show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../ui/platform.dart';
 import 'app_log.dart';
 import 'multicast_lock.dart';
 import 'stash_service.dart';
@@ -18,6 +18,13 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
 
   static const _backgroundSyncKey = 'stash.background_sync_enabled';
   static const _lanSyncKey = 'stash.lan_sync_enabled';
+  static const _uploadLimitKey = 'stash.upload_limit_bytes';
+
+  /// Attachments up to this size go to the relay right away.
+  static const defaultUploadLimit = 20 * 1024 * 1024;
+
+  /// What [uploadLimit] is stored as when there is none.
+  static const _noUploadLimit = 0;
 
   SyncSummaryView? lastSyncSummary;
   SyncPathView? lastSyncPath;
@@ -28,6 +35,10 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
   bool lanSyncOn = false;
   bool syncing = false;
 
+  /// Larger attachments are uploaded to the relay only when another device
+  /// asks for them. Null uploads everything the relay accepts.
+  int? uploadLimit = defaultUploadLimit;
+
   /// Cleared by the next successful poll.
   String? syncError;
 
@@ -35,6 +46,15 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
   /// only produces errors. The loop stops while paused and restarts on resume,
   /// polling once right away.
   bool _pausedInBackground = false;
+
+  /// The last lifecycle state was paused. Unlike [_pausedInBackground], also
+  /// set when there was nothing to pause yet.
+  bool _inBackground = false;
+
+  /// The network can take a moment to come back after the phone unlocks, so
+  /// polls failing right after a resume aren't shown.
+  static const _resumeGrace = Duration(seconds: 20);
+  DateTime? _quietUntil;
 
   /// Pauses and resumes run one at a time, in order: a quick round trip to
   /// the background could otherwise stop LAN sync after it restarted.
@@ -44,6 +64,9 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> attach() async {
     final prefs = await SharedPreferences.getInstance();
+    final storedLimit = prefs.getInt(_uploadLimitKey) ?? defaultUploadLimit;
+    uploadLimit = storedLimit == _noUploadLimit ? null : storedLimit;
+    await _session.handle.setUploadLimit(bytes: uploadLimit);
     if (prefs.getBool(_backgroundSyncKey) ?? false) {
       try {
         await _session.handle.syncStart();
@@ -58,6 +81,8 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
       lanSyncOn = await _startLan();
     }
     notifyListeners();
+    // Paused while attaching, before there was anything to stop.
+    if (_inBackground) _inOrder(_pause);
   }
 
   Future<bool> _startLan() async {
@@ -88,6 +113,7 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     if (lanSyncOn) unawaited(MulticastLock.release());
     lanSyncOn = false;
     _pausedInBackground = false;
+    _quietUntil = null;
     syncing = false;
     syncError = null;
   }
@@ -109,8 +135,11 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void onError(String message) {
-    // From a poll that was still running when the app was paused.
+    // From a poll that was still running when the app was paused, or one
+    // that ran before the network came back.
     if (_pausedInBackground) return;
+    final quietUntil = _quietUntil;
+    if (quietUntil != null && DateTime.now().isBefore(quietUntil)) return;
     // Repeats on every poll. Only rebuild on change.
     if (message == syncError) return;
     syncError = message;
@@ -164,16 +193,26 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     await prefs.setBool(_lanSyncKey, on);
   }
 
+  Future<void> setUploadLimit(int? bytes) async {
+    await _session.handle.setUploadLimit(bytes: bytes);
+    uploadLimit = bytes;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_uploadLimitKey, bytes ?? _noUploadLimit);
+  }
+
   /// For newly joined devices. Also retries failed blob uploads.
   Future<int> resyncAll() async => _session.handle.resyncAll();
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
+    if (!hostIsMobile) return;
     switch (state) {
       case AppLifecycleState.paused:
+        _inBackground = true;
         _inOrder(_pause);
       case AppLifecycleState.resumed:
+        _inBackground = false;
         _inOrder(_resume);
       default:
         break;
@@ -203,6 +242,7 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _resume() async {
     if (!_pausedInBackground) return;
     _pausedInBackground = false;
+    _quietUntil = DateTime.now().add(_resumeGrace);
     syncError = null;
     notifyListeners();
     if (!_session.hasHandle) return;

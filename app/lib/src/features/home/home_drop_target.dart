@@ -1,0 +1,100 @@
+import 'dart:async';
+
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/services/stash_service.dart';
+import '../../core/ui/platform.dart';
+import '../../core/ui/snack.dart';
+
+class HomeDropTarget extends StatefulWidget {
+  final Widget child;
+
+  const HomeDropTarget({super.key, required this.child});
+
+  @override
+  State<HomeDropTarget> createState() => _HomeDropTargetState();
+}
+
+class _HomeDropTargetState extends State<HomeDropTarget> {
+  bool _dragging = false;
+
+  bool get _supportsDrop => hostIsDesktop;
+
+  /// Everything dropped at once becomes one item.
+  Future<void> _handleDrop(DropDoneDetails details) async {
+    if (details.files.isEmpty) return;
+    final service = context.read<ItemsModel>();
+    try {
+      await service.addItem(
+        files: [
+          for (final file in details.files)
+            NewAttachment.fromFile(
+              name: file.name,
+              readBytes: file.readAsBytes,
+              path: file.path,
+            ),
+        ],
+      );
+    } catch (e) {
+      if (mounted) context.showSnack('Failed to add the dropped files: $e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_supportsDrop) return widget.child;
+    return DropTarget(
+      onDragEntered: (_) => setState(() => _dragging = true),
+      onDragExited: (_) => setState(() => _dragging = false),
+      onDragDone: (details) {
+        setState(() => _dragging = false);
+        unawaited(_handleDrop(details));
+      },
+      child: Stack(
+        children: [
+          widget.child,
+          if (_dragging)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ColoredBox(
+                  color: Theme.of(context).colorScheme.primary
+                      .withValues(alpha: 0.08),
+                  child: Center(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.surface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: Theme.of(context).colorScheme.primary,
+                          width: 2,
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 24,
+                          vertical: 16,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.upload_file,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                            const SizedBox(width: 12),
+                            const Text('Drop to add to stash'),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

@@ -70,6 +70,34 @@ impl From<&Attachment> for AttachmentView {
     }
 }
 
+/// Where an attachment can be fetched from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentLocation {
+    ThisDevice,
+    Relay,
+    /// A device that has it must be nearby, or online to upload it.
+    OtherDevice,
+    /// Not on this device, and the relay didn't answer.
+    Unknown,
+}
+
+impl From<stash_session::BlobLocation> for AttachmentLocation {
+    fn from(location: stash_session::BlobLocation) -> Self {
+        match location {
+            stash_session::BlobLocation::ThisDevice => Self::ThisDevice,
+            stash_session::BlobLocation::Relay => Self::Relay,
+            stash_session::BlobLocation::OtherDevice => Self::OtherDevice,
+            stash_session::BlobLocation::Unknown => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentLocationView {
+    pub blob_id: String,
+    pub location: AttachmentLocation,
+}
+
 // Mirrored, so Dart gets the engine's own enums without a copy here.
 pub use stash_session::{GroupBy, ItemKind, SortOrder};
 
@@ -79,6 +107,7 @@ pub enum _ItemKind {
     Link,
     Image,
     Video,
+    Audio,
     Pdf,
     File,
 }
@@ -230,9 +259,11 @@ pub enum StashEvent {
     NearbyPairablesChanged,
     /// Both devices show `code`, a 6-digit number, and wait for their user.
     /// `peer_name` is the name the joining device suggests, on the inviter.
+    /// `by_code` for a pairing by code, through the relay.
     NearbyCode {
         code: u32,
         peer_name: Option<String>,
+        by_code: bool,
     },
     /// This device's user confirmed; the other's hasn't yet.
     NearbyWaiting,
@@ -241,6 +272,7 @@ pub enum StashEvent {
     NearbyJoined {
         relay_url: Option<String>,
         relay_passphrase: Option<String>,
+        by_code: bool,
     },
     /// The inviter admitted the device.
     NearbyAdmitted(DeviceView),
@@ -311,11 +343,20 @@ impl StashEvent {
     fn from_nearby(event: NearbyEvent, me: DeviceId) -> Self {
         match event {
             NearbyEvent::PairablesChanged => Self::NearbyPairablesChanged,
-            NearbyEvent::Code { code, peer_name } => Self::NearbyCode { code, peer_name },
+            NearbyEvent::Code {
+                code,
+                peer_name,
+                by_code,
+            } => Self::NearbyCode {
+                code,
+                peer_name,
+                by_code,
+            },
             NearbyEvent::WaitingForPeer => Self::NearbyWaiting,
-            NearbyEvent::Joined { relay } => Self::NearbyJoined {
+            NearbyEvent::Joined { relay, by_code } => Self::NearbyJoined {
                 relay_url: relay.as_ref().map(|r| r.url.clone()),
                 relay_passphrase: relay.and_then(|r| r.passphrase),
+                by_code,
             },
             NearbyEvent::Admitted(device_id) => Self::NearbyAdmitted(DeviceView::new(device_id, me)),
             NearbyEvent::Failed(failure) => {
@@ -331,13 +372,18 @@ impl StashEvent {
     }
 }
 
+/// The relay a response code moved this device to. Both `None` if the
+/// inviter had none.
+#[derive(Debug, Clone)]
+pub struct PairJoinResult {
+    pub relay_url: Option<String>,
+    pub relay_passphrase: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PairAcceptResult {
     /// Empty if the request wasn't a join.
     pub device_id: String,
-    /// For the manual QR/paste fallback.
+    /// The response code the new device scans.
     pub response_bytes: Vec<u8>,
-    pub relay_delivered: bool,
-    /// `None` when `relay_delivered` is true.
-    pub relay_error: Option<String>,
 }

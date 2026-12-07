@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -11,14 +10,18 @@ import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../core/ui/platform.dart';
+import '../../core/ui/snack.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/format_bytes.dart';
+import '../../core/utils/audio_wave.dart';
 import '../../core/utils/svg.dart';
+import 'audio_wave_view.dart';
 
 /// Mobile has no user-visible filesystem to save into; the share sheet is the save action there.
-bool get _useShareSheet => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+bool get _useShareSheet => hostIsMobile;
 
 /// Matches what `saveAttachment` does: share on mobile, write a file elsewhere.
 IconData get saveIcon => _useShareSheet ? Icons.ios_share : Icons.save_alt;
@@ -31,9 +34,7 @@ Future<void> saveAttachment(
 ) async {
   final model = context.read<ItemsModel>();
   final messenger = ScaffoldMessenger.of(context);
-  void unavailable() => messenger.showSnackBar(
-    const SnackBar(content: Text('Attachment unavailable')),
-  );
+  void unavailable() => messenger.showMessage('Attachment unavailable');
   try {
     if (_useShareSheet) {
       final path = await model.attachmentTempFilePath(itemId, attachment);
@@ -50,14 +51,33 @@ Future<void> saveAttachment(
       }
       return;
     }
-    final bytes = await model.attachmentBytes(itemId, attachment);
-    if (bytes == null) return unavailable();
-    final saved = await FilePicker.saveFile(
-      fileName: attachment.name,
-      bytes: bytes,
-    );
-    if (saved != null) {
+    // Decrypted first, a chunk at a time, so a failed fetch never touches
+    // the chosen file. The dialog then empties it, since it writes the bytes
+    // it gets, and the copy replaces it once whole. Desktops return a plain
+    // file.
+    final temp = await model.attachmentTempFilePath(itemId, attachment);
+    if (temp == null) return unavailable();
+    try {
+      final saved = await FilePicker.saveFile(
+        fileName: attachment.name,
+        bytes: Uint8List(0),
+      );
+      if (saved == null) return;
+      if (saved.scheme != 'file') return unavailable();
       final path = saved.toFilePath();
+      final partial = '$path.${DateTime.now().microsecondsSinceEpoch}.part';
+      try {
+        await File(temp).copy(partial);
+        await File(partial).rename(path);
+      } on FileSystemException catch (e) {
+        try {
+          await File(partial).delete();
+        } on FileSystemException {
+          // Never created.
+        }
+        messenger.showMessage("Couldn't save: ${e.message}");
+        return;
+      }
       messenger.showSnackBar(
         SnackBar(
           content: Text('Saved to $path', overflow: TextOverflow.ellipsis),
@@ -70,9 +90,11 @@ Future<void> saveAttachment(
           ),
         ),
       );
+    } finally {
+      model.releaseAttachmentTempFile(temp);
     }
   } on ApiError catch (e) {
-    messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    messenger.showMessage(e.message);
   }
 }
 
@@ -98,6 +120,7 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
   Future<Uint8List?>? _imageBytes;
   Future<String?>? _filePath;
   VideoPlayerController? _videoController;
+  Future<AudioWave?>? _wave;
 
   @override
   void initState() {
@@ -105,20 +128,15 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
     switch (_attachment.kind) {
       case ItemKind.image:
         _imageBytes = _model.attachmentBytes(widget.itemId, _attachment);
+      case ItemKind.audio:
+        // Cached by its card, so the waveform shows right away.
+        _wave = _model
+            .thumbnail(widget.itemId, _attachment)
+            .then((bytes) => bytes == null ? null : AudioWave.decode(bytes))
+            .catchError((Object _) => null);
+        _openPlayer();
       case ItemKind.video:
-        _filePath = _model
-            .attachmentTempFilePath(widget.itemId, _attachment)
-            .then((path) async {
-              if (path == null || !mounted) return path;
-              final controller = VideoPlayerController.file(File(path));
-              await controller.initialize();
-              if (!mounted) {
-                unawaited(controller.dispose());
-                return path;
-              }
-              setState(() => _videoController = controller);
-              return path;
-            });
+        _openPlayer();
       case ItemKind.pdf:
         _filePath = _model.attachmentTempFilePath(widget.itemId, _attachment);
       case ItemKind.file:
@@ -126,6 +144,23 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
       case ItemKind.link:
         break;
     }
+  }
+
+  /// Video and audio both play through video_player.
+  void _openPlayer() {
+    _filePath = _model.attachmentTempFilePath(widget.itemId, _attachment).then((
+      path,
+    ) async {
+      if (path == null || !mounted) return path;
+      final controller = VideoPlayerController.file(File(path));
+      await controller.initialize();
+      if (!mounted) {
+        unawaited(controller.dispose());
+        return path;
+      }
+      setState(() => _videoController = controller);
+      return path;
+    });
   }
 
   @override
@@ -188,6 +223,29 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
 
   Widget _body(BuildContext context) {
     switch (_attachment.kind) {
+      case ItemKind.audio:
+        return FutureBuilder<String?>(
+          future: _filePath,
+          builder: (context, snapshot) {
+            final controller = _videoController;
+            if (controller == null || !controller.value.isInitialized) {
+              if (snapshot.connectionState == ConnectionState.done) {
+                if (snapshot.hasError) {
+                  return Center(child: Text(_errorMessage(snapshot.error)));
+                }
+                if (snapshot.data == null) {
+                  return const Center(child: Text('Audio unavailable'));
+                }
+              }
+              return const Center(child: CircularProgressIndicator());
+            }
+            return FutureBuilder<AudioWave?>(
+              future: _wave,
+              builder: (context, wave) =>
+                  AudioPlayerView(controller: controller, wave: wave.data),
+            );
+          },
+        );
       case ItemKind.image:
         return FutureBuilder<Uint8List?>(
           future: _imageBytes,

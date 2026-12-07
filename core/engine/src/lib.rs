@@ -3,33 +3,31 @@
 //! The device's private keys are not persisted here; the caller reloads them.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
-use stash_crdt::{
-    ControlError, EnvelopeError, EpochState, HlcClock, ItemLog, MembershipSet, PairingError, RotationError,
-    RotationOutcome, accept_pair_request as crdt_accept_pair_request,
-    apply_catchup_response as crdt_apply_catchup_response, apply_pair_response as crdt_apply_pair_response,
-    apply_rotation, handle_catchup_request as crdt_handle_catchup_request, initiate_rotation, new_item_id,
-    open_log_entry, seal_log_entry, self_signed_join, signed_leave,
-};
-use stash_crypto::{CryptoError, DeviceIdentity};
+use stash_crdt::{EpochState, HlcClock, ItemLog, MembershipSet, RotationOutcome, self_signed_join};
+use stash_crypto::DeviceIdentity;
 use stash_schema::{
-    Attachment, BlobId, DeviceId, DevicePublicIdentity, EpochCatchupRequest, EpochCatchupResponse, EpochRotate,
-    GroupId, ItemId, ItemOp, LogEntry, MAX_INLINE_TEXT, MailboxToken, MembershipOp, PairResponse, RelayUse,
-    SealedBytes, StashItem, Transports, WireEnvelope,
+    BlobId, DeviceId, DevicePublicIdentity, Digest, EpochRotate, IdList, ItemId, ItemOp, LogEntry, MailboxToken,
+    MembershipOp, StashItem, Transports, WireEnvelope,
 };
-use stash_search::{GroupKey, Query, SearchIndex};
-use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, StorageError, StorageKey, TransportsStore};
+use stash_search::SearchIndex;
+use stash_storage::{BlobStore, EpochStore, ItemOpStore, MembershipOpStore, TransportsStore};
 
+pub mod attachments;
 pub mod background;
 pub mod direct;
 pub mod sync;
 
-/// Fixed nonce is safe because every attachment gets a fresh single-use key.
-const ATTACHMENT_NONCE: [u8; 12] = [0u8; 12];
+mod error;
+mod items;
+mod membership;
+mod open;
+mod pairing;
+mod reconciliation;
+mod transports;
+mod wire;
 
-/// Name of the attachment that holds text over `MAX_INLINE_TEXT`.
-const LONG_TEXT_NAME: &str = "note.txt";
+pub use error::{AttachmentError, EditError, EngineError, OpenError};
 
 pub struct Engine {
     identity: DeviceIdentity,
@@ -51,152 +49,24 @@ pub struct Engine {
     transports_store: Option<TransportsStore>,
     /// Devices we've received a valid message from since process start.
     heard_from: HashSet<DeviceId>,
-    /// Left out of a rotation. A removal also shows in `membership`, but
-    /// the rotation can arrive first.
-    excluded: bool,
     /// Items changed by remote ops since the last `take_remote_changes`.
     remote_changes: Vec<ItemId>,
     /// Since the last `take_membership_changes`.
     membership_changes: Vec<MembershipChange>,
-    /// Rotations this device started after a member left on its own, to
+    /// Rotations this device started on its own, see `rotate_if_lowest`, to
     /// broadcast. See `take_rotations`.
     rotations: Vec<EpochRotate>,
     /// Members whose transports changed since the last `take_transports_changes`.
     transports_changes: Vec<DeviceId>,
+    /// Blobs this device has that members asked for, see `take_blob_requests`.
+    blob_requests: Vec<BlobId>,
+    /// Reconciliation messages from members, see `take_reconcile`.
+    reconcile_inbox: Vec<(DeviceId, Reconcile)>,
+    /// See `take_retimes`.
+    retimes: Vec<ItemOp>,
+    /// Every version applied, without an item store, for `stored_versions`.
+    unstored_versions: Vec<StashItem>,
 }
-
-#[derive(Debug)]
-pub enum OpenError {
-    Storage(StorageError),
-    Io(std::io::Error),
-}
-
-impl From<StorageError> for OpenError {
-    fn from(e: StorageError) -> Self {
-        OpenError::Storage(e)
-    }
-}
-
-impl From<std::io::Error> for OpenError {
-    fn from(e: std::io::Error) -> Self {
-        OpenError::Io(e)
-    }
-}
-
-impl std::fmt::Display for OpenError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            OpenError::Storage(e) => write!(f, "item log storage error: {e}"),
-            OpenError::Io(e) => write!(f, "blob storage error: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for OpenError {}
-
-#[derive(Debug)]
-pub enum AttachmentError {
-    NoBlobStore,
-    Io(std::io::Error),
-    /// The ciphertext isn't on this device yet. Fetch it, call
-    /// `Engine::store_attachment_ciphertext`, then retry.
-    BlobMissing,
-    Crypto(CryptoError),
-}
-
-impl From<std::io::Error> for AttachmentError {
-    fn from(e: std::io::Error) -> Self {
-        AttachmentError::Io(e)
-    }
-}
-
-impl From<CryptoError> for AttachmentError {
-    fn from(e: CryptoError) -> Self {
-        AttachmentError::Crypto(e)
-    }
-}
-
-impl std::fmt::Display for AttachmentError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            AttachmentError::NoBlobStore => write!(f, "this engine has no local blob store configured"),
-            AttachmentError::Io(e) => write!(f, "blob I/O error: {e}"),
-            AttachmentError::BlobMissing => write!(f, "referenced blob is not present locally"),
-            AttachmentError::Crypto(e) => write!(f, "attachment crypto error: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for AttachmentError {}
-
-#[derive(Debug)]
-pub enum EditError {
-    NotFound,
-    /// Attachments are fixed once sent, so long text can't move into one.
-    TextTooLong,
-}
-
-impl std::fmt::Display for EditError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            EditError::NotFound => write!(f, "the item no longer exists"),
-            EditError::TextTooLong => write!(
-                f,
-                "text is too long to edit, the limit is {} KB",
-                MAX_INLINE_TEXT / 1024
-            ),
-        }
-    }
-}
-
-impl std::error::Error for EditError {}
-
-#[derive(Debug)]
-pub enum EngineError {
-    NoEpoch,
-    Rotation(RotationError),
-    Envelope(EnvelopeError),
-    Pairing(PairingError),
-    Control(ControlError),
-}
-
-impl From<RotationError> for EngineError {
-    fn from(e: RotationError) -> Self {
-        EngineError::Rotation(e)
-    }
-}
-
-impl From<EnvelopeError> for EngineError {
-    fn from(e: EnvelopeError) -> Self {
-        EngineError::Envelope(e)
-    }
-}
-
-impl From<PairingError> for EngineError {
-    fn from(e: PairingError) -> Self {
-        EngineError::Pairing(e)
-    }
-}
-
-impl From<ControlError> for EngineError {
-    fn from(e: ControlError) -> Self {
-        EngineError::Control(e)
-    }
-}
-
-impl std::fmt::Display for EngineError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            EngineError::NoEpoch => write!(f, "this engine has no current epoch"),
-            EngineError::Rotation(e) => write!(f, "{e}"),
-            EngineError::Envelope(e) => write!(f, "{e}"),
-            EngineError::Pairing(e) => write!(f, "{e}"),
-            EngineError::Control(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-impl std::error::Error for EngineError {}
 
 /// A mailbox envelope and the member it's for.
 pub type SealedFor = (DeviceId, MailboxToken, WireEnvelope);
@@ -217,173 +87,44 @@ pub enum InboundEvent {
     ItemApplied,
     MembershipApplied,
     EpochRotationApplied(RotationOutcome),
-    /// Send `response` back via `seal_for_control`: the requester isn't on
-    /// the current epoch.
-    CatchupRequestReceived(EpochCatchupResponse),
     CatchupResponseApplied,
     TransportsApplied,
+    BlobWanted,
+    /// Kept for `take_reconcile`.
+    Reconcile,
+}
+
+/// A member's part in finding out what this device and it hold differently.
+/// Answered by the caller, see `Engine::answer_digest`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reconcile {
+    Digest(Digest),
+    IdList(IdList),
+    Wanted(Vec<ItemId>),
+}
+
+/// What to send a member whose digest differs from this device's.
+#[derive(Debug, Default)]
+pub struct DigestAnswer {
+    /// For the control channel, which it can open on any epoch: the
+    /// membership history and the current epoch if it's behind, then the id
+    /// lists of the buckets that differ.
+    pub control: Vec<LogEntry>,
+    /// Every group name, if those differ.
+    pub names: Vec<ItemOp>,
 }
 
 impl Engine {
-    fn new_bare(identity: DeviceIdentity) -> Self {
-        let mut membership = MembershipSet::new();
-        membership
-            .apply(&self_signed_join(&identity))
-            .expect("a device's own self-signed join always verifies");
-        let clock = HlcClock::new(&identity.device_id());
-
-        Self {
-            epoch: None,
-            previous_epoch: None,
-            transports: HashMap::new(),
-            identity,
-            membership,
-            items: ItemLog::new(),
-            search: SearchIndex::new(),
-            clock,
-            heard_from: HashSet::new(),
-            excluded: false,
-            remote_changes: Vec::new(),
-            membership_changes: Vec::new(),
-            rotations: Vec::new(),
-            transports_changes: Vec::new(),
-            item_store: None,
-            blob_store: None,
-            membership_store: None,
-            epoch_store: None,
-            transports_store: None,
-        }
-    }
-
-    /// Starts a new single-device stash at epoch 1.
-    pub fn new_genesis(identity: DeviceIdentity) -> Self {
-        let mut engine = Self::new_bare(identity);
-        engine.epoch = Some(EpochState {
-            epoch: 1,
-            secret: stash_crypto::random_secret(),
-        });
-        engine
-    }
-
-    /// A device with no epoch yet, waiting to pair.
-    pub fn new_unpaired(identity: DeviceIdentity) -> Self {
-        Self::new_bare(identity)
-    }
-
-    /// Opens the stores and persists the in-memory self-join and epoch.
-    /// `storage_key` encrypts the item log and epoch store at rest.
-    fn attach_storage(&mut self, data_dir: &Path, storage_key: StorageKey) -> Result<(), OpenError> {
-        let item_store = ItemOpStore::open(data_dir.join("items.sqlite3"), storage_key)?;
-        let membership_store = MembershipOpStore::open(data_dir.join("membership.sqlite3"))?;
-        let epoch_store = EpochStore::open(data_dir.join("epoch.sqlite3"), storage_key)?;
-        let transports_store = TransportsStore::open(data_dir.join("transports.sqlite3"))?;
-        let blob_store = BlobStore::open(data_dir.join("blobs"))?;
-
-        membership_store.append(&self_signed_join(&self.identity))?;
-        if let Some(epoch) = &self.epoch {
-            epoch_store.save(epoch.epoch, &epoch.secret)?;
-        }
-
-        self.item_store = Some(item_store);
-        self.membership_store = Some(membership_store);
-        self.epoch_store = Some(epoch_store);
-        self.transports_store = Some(transports_store);
-        self.blob_store = Some(blob_store);
-        Ok(())
-    }
-
-    pub fn new_genesis_with_storage(
-        identity: DeviceIdentity,
-        data_dir: impl AsRef<Path>,
-        storage_key: StorageKey,
-    ) -> Result<Self, OpenError> {
-        let mut engine = Self::new_genesis(identity);
-        engine.attach_storage(data_dir.as_ref(), storage_key)?;
-        Ok(engine)
-    }
-
-    pub fn new_unpaired_with_storage(
-        identity: DeviceIdentity,
-        data_dir: impl AsRef<Path>,
-        storage_key: StorageKey,
-    ) -> Result<Self, OpenError> {
-        let mut engine = Self::new_unpaired(identity);
-        engine.attach_storage(data_dir.as_ref(), storage_key)?;
-        Ok(engine)
-    }
-
-    /// Resumes a persisted device. A wrong `storage_key` fails with
-    /// `OpenError::Storage` rather than returning bad data.
-    pub fn open(
-        identity: DeviceIdentity,
-        data_dir: impl AsRef<Path>,
-        storage_key: StorageKey,
-    ) -> Result<Self, OpenError> {
-        let data_dir = data_dir.as_ref();
-
-        let item_store = ItemOpStore::open(data_dir.join("items.sqlite3"), storage_key)?;
-        let mut items = ItemLog::new();
-        for op in item_store.all_ops()? {
-            items.apply(op);
-        }
-        let mut search = SearchIndex::new();
-        search.rebuild(
-            items
-                .active_items()
-                .map(|item| (item, item.group_id.and_then(|group| items.group_name(&group)))),
-        );
-
-        let membership_store = MembershipOpStore::open(data_dir.join("membership.sqlite3"))?;
-        let mut membership = MembershipSet::new();
-        for op in membership_store.all_ops()? {
-            if let Err(e) = membership.apply(&op) {
-                log::warn!("failed to replay membership op: {e}");
-            }
-        }
-        // Older stores may lack this device's own join.
-        let _ = membership.apply(&self_signed_join(&identity));
-
-        let epoch_store = EpochStore::open(data_dir.join("epoch.sqlite3"), storage_key)?;
-        let epoch = epoch_store.load()?.map(|(epoch, secret)| EpochState { epoch, secret });
-        let previous_epoch = epoch_store
-            .load_previous()?
-            .map(|(epoch, secret)| EpochState { epoch, secret });
-
-        let transports_store = TransportsStore::open(data_dir.join("transports.sqlite3"))?;
-        let transports = transports_store.all()?.into_iter().collect();
-
-        let blob_store = BlobStore::open(data_dir.join("blobs"))?;
-        let clock = HlcClock::new(&identity.device_id());
-
-        Ok(Self {
-            identity,
-            membership,
-            epoch,
-            previous_epoch,
-            transports,
-            items,
-            search,
-            clock,
-            heard_from: HashSet::new(),
-            excluded: false,
-            remote_changes: Vec::new(),
-            membership_changes: Vec::new(),
-            rotations: Vec::new(),
-            transports_changes: Vec::new(),
-            item_store: Some(item_store),
-            blob_store: Some(blob_store),
-            membership_store: Some(membership_store),
-            epoch_store: Some(epoch_store),
-            transports_store: Some(transports_store),
-        })
-    }
-
     /// Every item mutation goes through here. The index is refreshed from the
     /// log, not from `op`, so an op that loses the LWW merge changes nothing.
     fn apply_item_op(&mut self, op: &ItemOp) {
-        self.items.apply(op.clone());
+        if let stash_crdt::items::Applied::Reconsider(item_id) = self.items.apply(op.clone()) {
+            self.items.reconsider(&item_id, self.stored_versions(&item_id));
+        }
         match op {
-            ItemOp::Add(StashItem { item_id, .. }) | ItemOp::Remove { item_id, .. } => self.reindex(item_id),
+            ItemOp::Add(StashItem { item_id, .. })
+            | ItemOp::Remove { item_id, .. }
+            | ItemOp::Retime { item_id, .. } => self.reindex(item_id),
             // Every member matches the group's name in search.
             ItemOp::NameGroup { group_id, .. } => {
                 let members: Vec<ItemId> = self
@@ -410,8 +151,37 @@ impl Engine {
         }
     }
 
-    fn persist(&self, op: &ItemOp) {
+    /// Every version of `item_id` this device got, including the ones that
+    /// lost: from the item store, or kept in memory without one.
+    fn stored_versions(&self, item_id: &ItemId) -> Vec<StashItem> {
         let Some(store) = &self.item_store else {
+            return self
+                .unstored_versions
+                .iter()
+                .filter(|item| item.item_id == *item_id)
+                .cloned()
+                .collect();
+        };
+        match store.all_ops() {
+            Ok(ops) => ops
+                .into_iter()
+                .filter_map(|op| match op {
+                    ItemOp::Add(item) if item.item_id == *item_id => Some(item),
+                    _ => None,
+                })
+                .collect(),
+            Err(e) => {
+                log::error!("failed to read item versions: {e}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn persist(&mut self, op: &ItemOp) {
+        let Some(store) = &self.item_store else {
+            if let ItemOp::Add(item) = op {
+                self.unstored_versions.push(item.clone());
+            }
             return;
         };
         // Best-effort: in-memory state is already correct.
@@ -473,762 +243,6 @@ impl Engine {
 
     pub fn current_epoch(&self) -> Option<&EpochState> {
         self.epoch.as_ref()
-    }
-
-    // --- Pairing ------------------------------------------------------------
-
-    pub fn pair_request(&self) -> MembershipOp {
-        self.own_join_op()
-    }
-
-    /// Existing device's half. The join still has to be broadcast to the
-    /// rest of the group through normal sync.
-    pub fn accept_pair_request(&mut self, request: &MembershipOp) -> Result<PairResponse, EngineError> {
-        self.apply_membership_op(request)?;
-        let epoch = self.epoch.as_ref().ok_or(EngineError::NoEpoch)?;
-        Ok(crdt_accept_pair_request(
-            &self.identity,
-            epoch,
-            &self.membership,
-            request,
-        )?)
-    }
-
-    /// Encrypts `plaintext` for `recipient` alone, e.g. the relay settings for
-    /// a device joining nearby.
-    pub fn seal_for_device(
-        &self,
-        recipient: &DevicePublicIdentity,
-        plaintext: &[u8],
-    ) -> Result<SealedBytes, EngineError> {
-        let (nonce, ciphertext) = self
-            .identity
-            .wrap_bytes(&recipient.x25519_public, plaintext)
-            .map_err(PairingError::Crypto)?;
-        Ok(SealedBytes { nonce, ciphertext })
-    }
-
-    /// Opens what `sender` sealed with `seal_for_device`. Success also shows
-    /// it came from `sender`.
-    pub fn open_from_device(
-        &self,
-        sender: &DevicePublicIdentity,
-        sealed: &SealedBytes,
-    ) -> Result<Vec<u8>, EngineError> {
-        Ok(self
-            .identity
-            .unwrap_bytes(&sender.x25519_public, &sealed.nonce, &sealed.ciphertext)
-            .map_err(PairingError::Crypto)?)
-    }
-
-    /// Signs for the frames of a LAN connection, see `direct::serve`.
-    pub fn sign_direct_ack(&self, frames: &[Vec<u8>]) -> [u8; 64] {
-        self.identity.sign(&stash_schema::direct_ack_signing_bytes(frames))
-    }
-
-    /// An active member's signing key, to check what it signs.
-    pub fn member_key(&self, device_id: &DeviceId) -> Option<[u8; 32]> {
-        self.membership.get(device_id).map(|d| d.ed25519_public)
-    }
-
-    /// Whether `apply_pair_response` would accept `response`, without applying it.
-    pub fn check_pair_response(&self, response: &PairResponse) -> Result<(), EngineError> {
-        crdt_apply_pair_response(&self.identity, response)?;
-        Ok(())
-    }
-
-    /// New device's half: adopts the responder's members and its epoch.
-    pub fn apply_pair_response(&mut self, response: &PairResponse) -> Result<(), EngineError> {
-        let (sender_join, epoch_state) = crdt_apply_pair_response(&self.identity, response)?;
-        self.apply_membership_op(&sender_join)?;
-        for op in &response.members {
-            // Includes our own join. One bad op shouldn't cost the others.
-            if let Err(e) = self.apply_membership_op(op) {
-                log::warn!("skipped a membership op from the pair response: {e}");
-            }
-        }
-        self.set_epoch(epoch_state);
-        Ok(())
-    }
-
-    // --- Membership -----------------------------------------------------
-
-    /// An op this device already has changes nothing and isn't stored again.
-    pub fn apply_membership_op(&mut self, op: &MembershipOp) -> Result<(), RotationError> {
-        let known = match op {
-            MembershipOp::Join { device, .. } => self.is_active_member(&device.device_id),
-            // Its remover may have been removed since, which would fail the check.
-            MembershipOp::Leave { device_id, .. } if self.membership.is_removed(device_id) => return Ok(()),
-            MembershipOp::Leave { .. } => false,
-        };
-        self.membership.apply(op)?;
-        if !known {
-            self.persist_membership_op(op);
-        }
-        Ok(())
-    }
-
-    /// Every op that built this device's view of the group, in an order that
-    /// applies, to catch up a member that may have missed some.
-    pub fn membership_history(&self) -> Vec<MembershipOp> {
-        self.membership.history()
-    }
-
-    /// Since process start. Used to notice a freshly paired device announcing itself.
-    pub fn heard_from(&self, device_id: &DeviceId) -> bool {
-        self.heard_from.contains(device_id)
-    }
-
-    pub fn is_active_member(&self, device_id: &DeviceId) -> bool {
-        self.membership.is_active(device_id)
-    }
-
-    pub fn active_members(&self) -> impl Iterator<Item = &DevicePublicIdentity> {
-        self.membership.active_members()
-    }
-
-    /// Another member removed this device. It can't rejoin with this identity.
-    pub fn is_removed(&self) -> bool {
-        self.excluded || self.membership.is_removed(&self.identity.device_id())
-    }
-
-    /// Returns the `Leave` and `EpochRotate` to broadcast (technical.md §9.2).
-    pub fn remove_device(&mut self, target: DeviceId) -> Result<(MembershipOp, EpochRotate), RotationError> {
-        let next_epoch = self.epoch.as_ref().map_or(1, |e| e.epoch + 1);
-        let leave = signed_leave(&self.identity, target);
-        self.membership.apply(&leave)?;
-        self.persist_membership_op(&leave);
-        let (rotate, new_epoch) = initiate_rotation(&self.identity, &self.membership, target, next_epoch)?;
-        self.set_epoch(new_epoch);
-        Ok((leave, rotate))
-    }
-
-    /// This device's own `Leave`, to send before wiping. Not applied here:
-    /// the device is about to be reset, and a leave that couldn't be sent
-    /// must leave it a member.
-    pub fn leave_op(&self) -> MembershipOp {
-        signed_leave(&self.identity, self.identity.device_id())
-    }
-
-    /// A device that left on its own can't rotate the epoch it leaves: the
-    /// others would drop the rotation along with its sender. The remaining
-    /// member with the lowest id does it instead, so only one rotates.
-    fn rotate_after_leave(&mut self, left: DeviceId) -> Result<(), RotationError> {
-        let me = self.identity.device_id();
-        let lowest = self.membership.active_members().map(|d| d.device_id).min();
-        let Some(current) = self.epoch.as_ref().map(|e| e.epoch) else {
-            return Ok(());
-        };
-        if lowest != Some(me) {
-            return Ok(());
-        }
-        let (rotate, new_epoch) = initiate_rotation(&self.identity, &self.membership, left, current + 1)?;
-        self.membership_changes.push(MembershipChange::Epoch(new_epoch.epoch));
-        self.set_epoch(new_epoch);
-        self.rotations.push(rotate);
-        Ok(())
-    }
-
-    /// Rotations from `rotate_after_leave` since the last call. Broadcast
-    /// them like `remove_device`'s.
-    pub fn take_rotations(&mut self) -> Vec<EpochRotate> {
-        std::mem::take(&mut self.rotations)
-    }
-
-    /// Rotations arrive twice (mailbox and control channel) and in any order,
-    /// so one that isn't newer than the current epoch is ignored (technical.md §9.3).
-    pub fn apply_epoch_rotation(&mut self, rotate: &EpochRotate) -> Result<RotationOutcome, RotationError> {
-        if !self.is_newer_epoch(rotate.epoch) {
-            return Ok(RotationOutcome::Stale);
-        }
-        let outcome = apply_rotation(&self.identity, &self.membership, rotate)?;
-        match &outcome {
-            RotationOutcome::Included(state) => {
-                self.set_epoch(state.clone());
-            }
-            RotationOutcome::Excluded => self.excluded = true,
-            RotationOutcome::Stale => {}
-        }
-        Ok(outcome)
-    }
-
-    fn is_newer_epoch(&self, epoch: u64) -> bool {
-        self.epoch.as_ref().is_none_or(|current| epoch > current.epoch)
-    }
-
-    /// technical.md §9.4. `known_epoch` is 0 when this device has none.
-    pub fn request_catchup(&self) -> EpochCatchupRequest {
-        EpochCatchupRequest {
-            requester: self.identity.device_id(),
-            known_epoch: self.epoch.as_ref().map(|e| e.epoch).unwrap_or(0),
-        }
-    }
-
-    /// The current epoch wrapped for `device_id`, unasked, for a member that
-    /// may have missed a rotation. It ignores one that isn't newer.
-    pub fn catchup_response_for(&self, device_id: DeviceId) -> Result<EpochCatchupResponse, RotationError> {
-        self.handle_catchup_request(&EpochCatchupRequest {
-            requester: device_id,
-            known_epoch: 0,
-        })
-    }
-
-    pub fn handle_catchup_request(&self, request: &EpochCatchupRequest) -> Result<EpochCatchupResponse, RotationError> {
-        let current = self.epoch.as_ref().ok_or(RotationError::NotActiveMember)?;
-        crdt_handle_catchup_request(&self.identity, &self.membership, current, request)
-    }
-
-    pub fn apply_catchup_response(
-        &mut self,
-        responder_x25519_public: &[u8; 32],
-        response: &EpochCatchupResponse,
-    ) -> Result<(), RotationError> {
-        // Several peers may answer, and a late answer can trail a rotation.
-        if !self.is_newer_epoch(response.epoch) {
-            return Ok(());
-        }
-        let state = crdt_apply_catchup_response(&self.identity, responder_x25519_public, response)?;
-        self.set_epoch(state);
-        Ok(())
-    }
-
-    // --- Item log ---------------------------------------------------------
-
-    /// Applies and returns the op, to broadcast. `attachments` come from
-    /// `store_attachment`. Text over `MAX_INLINE_TEXT` becomes an attachment
-    /// itself, which needs a blob store.
-    pub fn add_item(
-        &mut self,
-        now_ms: u64,
-        text: impl Into<String>,
-        attachments: Vec<Attachment>,
-        group_id: Option<GroupId>,
-    ) -> Result<ItemOp, AttachmentError> {
-        self.add_item_expiring(now_ms, text, attachments, group_id, None)
-    }
-
-    /// Like `add_item`. With `expires_at`, every device drops the item once
-    /// that wall-clock time has passed, see `purge_expired`.
-    pub fn add_item_expiring(
-        &mut self,
-        now_ms: u64,
-        text: impl Into<String>,
-        mut attachments: Vec<Attachment>,
-        group_id: Option<GroupId>,
-        expires_at: Option<u64>,
-    ) -> Result<ItemOp, AttachmentError> {
-        let mut text = text.into();
-        if text.len() > MAX_INLINE_TEXT {
-            let long_text = self.store_attachment(LONG_TEXT_NAME, "text/plain", text.as_bytes(), None)?;
-            attachments.insert(0, long_text);
-            text = String::new();
-        }
-        let ts = self.clock.next(now_ms);
-        let op = ItemOp::Add(StashItem {
-            item_id: new_item_id(),
-            created_at: ts,
-            modified_at: ts,
-            text,
-            attachments,
-            group_id,
-            expires_at,
-        });
-        self.apply_item_op(&op);
-        Ok(op)
-    }
-
-    /// Removes every item whose `expires_at` has passed, on this device only:
-    /// each device does the same on its own, so nothing is broadcast. Besides
-    /// the usual removal, their blobs and stored ops are deleted. Returns the
-    /// removed items, so the caller can clear what it cached.
-    pub fn purge_expired(&mut self, now_ms: u64) -> Vec<StashItem> {
-        let expired: Vec<StashItem> = self
-            .items
-            .active_items()
-            .filter(|item| item.is_expired(now_ms))
-            .cloned()
-            .collect();
-        if expired.is_empty() {
-            return expired;
-        }
-        for item in &expired {
-            let tombstone_at = self.clock.next(now_ms);
-            self.apply_item_op(&ItemOp::Remove {
-                item_id: item.item_id,
-                tombstone_at,
-            });
-        }
-        if let Some(store) = &self.item_store {
-            let ids: HashSet<ItemId> = expired.iter().map(|item| item.item_id).collect();
-            if let Err(e) = store.forget_items(&ids) {
-                log::warn!("failed to forget expired items: {e}");
-            }
-        }
-        if let Some(blobs) = &self.blob_store {
-            for attachment in expired.iter().flat_map(|item| &item.attachments) {
-                if let Err(e) = blobs.delete(&attachment.blob_id) {
-                    log::warn!("failed to delete expired blob: {e}");
-                }
-            }
-        }
-        expired
-    }
-
-    /// Replaces the text; attachments are fixed. An edit is a re-`Add` with a newer timestamp.
-    pub fn edit_item(&mut self, now_ms: u64, item_id: ItemId, text: impl Into<String>) -> Result<ItemOp, EditError> {
-        let text = text.into();
-        if text.len() > MAX_INLINE_TEXT {
-            return Err(EditError::TextTooLong);
-        }
-        let current = self.items.get(&item_id).ok_or(EditError::NotFound)?.clone();
-        let ts = self.clock.next(now_ms);
-        let op = ItemOp::Add(StashItem {
-            modified_at: ts,
-            text,
-            ..current
-        });
-        self.apply_item_op(&op);
-        Ok(op)
-    }
-
-    /// Moves an item into a group, or out of any with `None`. Like an edit, a re-`Add` with a newer timestamp.
-    pub fn set_item_group(
-        &mut self,
-        now_ms: u64,
-        item_id: ItemId,
-        group_id: Option<GroupId>,
-    ) -> Result<ItemOp, EditError> {
-        let current = self.items.get(&item_id).ok_or(EditError::NotFound)?.clone();
-        let ts = self.clock.next(now_ms);
-        let op = ItemOp::Add(StashItem {
-            modified_at: ts,
-            group_id,
-            ..current
-        });
-        self.apply_item_op(&op);
-        Ok(op)
-    }
-
-    /// Moves items into a group, or out of theirs with `None`. Items already
-    /// there and unknown items are skipped. A group this leaves with a single
-    /// item dissolves, so that item is moved out too. Returns every op made.
-    pub fn set_items_group(&mut self, now_ms: u64, item_ids: &[ItemId], group_id: Option<GroupId>) -> Vec<ItemOp> {
-        let mut ops = Vec::new();
-        let mut left = HashSet::new();
-        for item_id in item_ids {
-            let Some(old) = self.items.get(item_id).map(|item| item.group_id) else {
-                continue;
-            };
-            if old == group_id {
-                continue;
-            }
-            left.extend(old);
-            ops.extend(self.set_item_group(now_ms, *item_id, group_id).ok());
-        }
-        for group in left {
-            ops.extend(self.dissolve_if_lone(now_ms, group));
-        }
-        ops
-    }
-
-    /// Removes items, dissolving any group this leaves with a single item.
-    /// Returns every op made.
-    pub fn remove_items(&mut self, now_ms: u64, item_ids: &[ItemId]) -> Vec<ItemOp> {
-        let left: HashSet<GroupId> = item_ids
-            .iter()
-            .filter_map(|id| self.items.get(id).and_then(|item| item.group_id))
-            .collect();
-        let mut ops: Vec<ItemOp> = item_ids.iter().map(|id| self.remove_item(now_ms, *id)).collect();
-        for group in left {
-            ops.extend(self.dissolve_if_lone(now_ms, group));
-        }
-        ops
-    }
-
-    /// A group of one is no group: moves its last item out.
-    fn dissolve_if_lone(&mut self, now_ms: u64, group_id: GroupId) -> Option<ItemOp> {
-        let members: Vec<ItemId> = self
-            .items
-            .active_items()
-            .filter(|item| item.group_id == Some(group_id))
-            .map(|item| item.item_id)
-            .take(2)
-            .collect();
-        match members[..] {
-            [last] => self.set_item_group(now_ms, last, None).ok(),
-            _ => None,
-        }
-    }
-
-    pub fn remove_item(&mut self, now_ms: u64, item_id: ItemId) -> ItemOp {
-        let tombstone_at = self.clock.next(now_ms);
-        let op = ItemOp::Remove { item_id, tombstone_at };
-        self.apply_item_op(&op);
-        op
-    }
-
-    /// Last write wins. An empty name clears it.
-    pub fn name_group(&mut self, now_ms: u64, group_id: GroupId, name: impl Into<String>) -> ItemOp {
-        let op = ItemOp::NameGroup {
-            group_id,
-            name: name.into(),
-            named_at: self.clock.next(now_ms),
-        };
-        self.apply_item_op(&op);
-        op
-    }
-
-    /// `None` if the group has no name.
-    pub fn group_name(&self, group_id: &GroupId) -> Option<&str> {
-        self.items.group_name(group_id)
-    }
-
-    /// Every group name as its op, for resending to other devices.
-    pub fn group_name_ops(&self) -> impl Iterator<Item = ItemOp> + '_ {
-        self.items.group_name_ops()
-    }
-
-    pub fn remove_ops(&self) -> impl Iterator<Item = ItemOp> + '_ {
-        self.items.remove_ops()
-    }
-
-    /// Encrypts `plaintext` under a fresh key into the blob store, for `add_item`.
-    pub fn store_attachment(
-        &self,
-        name: impl Into<String>,
-        mime_type: impl Into<String>,
-        plaintext: &[u8],
-        preview: Option<Vec<u8>>,
-    ) -> Result<Attachment, AttachmentError> {
-        let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
-        let blob_key = stash_crypto::random_secret();
-        let ciphertext = stash_crypto::aead_seal(&blob_key, &ATTACHMENT_NONCE, plaintext)?;
-        let blob_id = blob_store.put(&ciphertext)?;
-        Ok(Attachment {
-            name: name.into(),
-            mime_type: mime_type.into(),
-            size_bytes: plaintext.len() as u64,
-            blob_id,
-            blob_key,
-            preview,
-        })
-    }
-
-    /// `None` if the item is gone or has no such attachment.
-    pub fn attachment(&self, item_id: &ItemId, blob_id: &BlobId) -> Option<&Attachment> {
-        self.items
-            .get(item_id)?
-            .attachments
-            .iter()
-            .find(|attachment| attachment.blob_id == *blob_id)
-    }
-
-    /// `BlobMissing` until the ciphertext is fetched, see `store_attachment_ciphertext`.
-    pub fn attachment_plaintext(&self, attachment: &Attachment) -> Result<Vec<u8>, AttachmentError> {
-        let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
-        let ciphertext = blob_store
-            .get(&attachment.blob_id)?
-            .ok_or(AttachmentError::BlobMissing)?;
-        Ok(stash_crypto::aead_open(
-            &attachment.blob_key,
-            &ATTACHMENT_NONCE,
-            &ciphertext,
-        )?)
-    }
-
-    pub fn item(&self, item_id: &ItemId) -> Option<&StashItem> {
-        self.items.get(item_id)
-    }
-
-    /// Raw ciphertext, for uploading to the relay.
-    pub fn attachment_ciphertext(&self, blob_id: &BlobId) -> Result<Option<Vec<u8>>, AttachmentError> {
-        let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
-        Ok(blob_store.get(blob_id)?)
-    }
-
-    /// Stores fetched ciphertext. The store is content-addressed, so wrong
-    /// bytes land under a different `blob_id` and are never served for this one.
-    pub fn store_attachment_ciphertext(&self, ciphertext: &[u8]) -> Result<BlobId, AttachmentError> {
-        let blob_store = self.blob_store.as_ref().ok_or(AttachmentError::NoBlobStore)?;
-        Ok(blob_store.put(ciphertext)?)
-    }
-
-    /// Observes the op's timestamp first so later local events sort after it.
-    /// An `Add` that has already expired is dropped, so a stale peer can't bring it back.
-    pub fn apply_remote_item_op(&mut self, now_ms: u64, op: ItemOp) {
-        let remote_ts = match &op {
-            ItemOp::Add(item) => item.modified_at,
-            ItemOp::Remove { tombstone_at, .. } => *tombstone_at,
-            ItemOp::NameGroup { named_at, .. } => *named_at,
-        };
-        self.clock.observe(now_ms, remote_ts);
-        if matches!(&op, ItemOp::Add(item) if item.is_expired(now_ms)) {
-            return;
-        }
-        match &op {
-            ItemOp::Add(StashItem { item_id, .. }) | ItemOp::Remove { item_id, .. } => {
-                self.remote_changes.push(*item_id)
-            }
-            // Every member shows the group's name.
-            ItemOp::NameGroup { group_id, .. } => self.remote_changes.extend(
-                self.items
-                    .active_items()
-                    .filter(|item| item.group_id == Some(*group_id))
-                    .map(|item| item.item_id),
-            ),
-        }
-        self.apply_item_op(&op);
-    }
-
-    /// Items that remote ops added, changed or removed since the last call,
-    /// each once. Callers tell the UI about them.
-    pub fn take_remote_changes(&mut self) -> Vec<ItemId> {
-        let mut seen = HashSet::new();
-        let mut changes = std::mem::take(&mut self.remote_changes);
-        changes.retain(|id| seen.insert(*id));
-        changes
-    }
-
-    /// What `device_id` last announced. `None` if it never did, say on an older version.
-    pub fn member_transports(&self, device_id: &DeviceId) -> Option<Transports> {
-        self.transports.get(device_id).copied()
-    }
-
-    pub fn take_transports_changes(&mut self) -> Vec<DeviceId> {
-        std::mem::take(&mut self.transports_changes)
-    }
-
-    /// This device's transports to announce. A change is stamped after any
-    /// announced before, even if the clock went back since: members keep the
-    /// newest. Unchanged, it keeps its stamp.
-    pub fn stamp_own_transports(&mut self, lan: bool, relay: RelayUse, now_ms: u64) -> Transports {
-        let own = self.device_id();
-        let last = self.transports.get(&own).copied();
-        if let Some(last) = last.filter(|last| (last.lan, last.relay) == (lan, relay)) {
-            return last;
-        }
-        let last = last.map_or(0, |t| t.updated_ms);
-        let transports = Transports {
-            lan,
-            relay,
-            updated_ms: now_ms.max(last + 1),
-        };
-        self.transports.insert(own, transports);
-        if let Some(store) = &self.transports_store
-            && let Err(e) = store.save(&own, &transports)
-        {
-            log::error!("failed to persist this device's transports: {e}");
-        }
-        transports
-    }
-
-    fn apply_transports(&mut self, sender_id: DeviceId, transports: Transports) {
-        // Late, from a device removed since: nothing to answer or hold for it.
-        if !self.is_active_member(&sender_id) {
-            return;
-        }
-        let newer = self
-            .transports
-            .get(&sender_id)
-            .is_none_or(|known| transports.updated_ms > known.updated_ms);
-        if !newer {
-            return;
-        }
-        let changed = self
-            .transports
-            .insert(sender_id, transports)
-            .is_none_or(|known| (known.lan, known.relay) != (transports.lan, transports.relay));
-        if changed {
-            self.transports_changes.push(sender_id);
-        }
-        if let Some(store) = &self.transports_store
-            && let Err(e) = store.save(&sender_id, &transports)
-        {
-            log::error!("failed to persist a member's transports: {e}");
-        }
-    }
-
-    /// Members that remote ops added or removed, and epochs they moved to,
-    /// since the last call, in order. Callers tell the UI about them.
-    pub fn take_membership_changes(&mut self) -> Vec<MembershipChange> {
-        std::mem::take(&mut self.membership_changes)
-    }
-
-    pub fn active_items(&self) -> impl Iterator<Item = &StashItem> {
-        self.items.active_items()
-    }
-
-    pub fn get_item(&self, item_id: &ItemId) -> Option<&StashItem> {
-        self.items.get(item_id)
-    }
-
-    /// Groups come back in display order.
-    pub fn query_items(&self, query: &Query) -> Vec<(GroupKey, Vec<&StashItem>)> {
-        self.search
-            .query(query)
-            .into_iter()
-            .map(|group| {
-                (
-                    group.key,
-                    group.items.iter().filter_map(|id| self.items.get(id)).collect(),
-                )
-            })
-            .collect()
-    }
-
-    pub fn compact_tombstones(&mut self, now_ms: u64, window_ms: u64) {
-        self.items.compact_tombstones(now_ms, window_ms);
-    }
-
-    // --- Wire (seal/open) --------------------------------------------------
-
-    /// Changes with every epoch (technical.md §9.2).
-    pub fn own_mailbox_token(&self) -> Result<MailboxToken, EngineError> {
-        let epoch = self.epoch.as_ref().ok_or(EngineError::NoEpoch)?;
-        Ok(epoch.mailbox_token(&self.identity.device_id()))
-    }
-
-    pub fn seal_for(&self, recipient: DeviceId, entry: &LogEntry) -> Result<(MailboxToken, WireEnvelope), EngineError> {
-        let epoch = self.epoch.as_ref().ok_or(EngineError::NoEpoch)?;
-        let token = epoch.mailbox_token(&recipient);
-        let envelope = seal_log_entry(&self.identity, epoch, token, entry)?;
-        Ok((token, envelope))
-    }
-
-    /// Mailboxes are per-device, so a broadcast is one envelope per member.
-    /// Each comes with its recipient, so it can go over the LAN instead.
-    pub fn seal_for_all_members(&self, entry: &LogEntry) -> Result<Vec<SealedFor>, EngineError> {
-        let me = self.identity.device_id();
-        self.membership
-            .active_members()
-            .filter(|member| member.device_id != me)
-            .map(|member| {
-                let (token, envelope) = self.seal_for(member.device_id, entry)?;
-                Ok((member.device_id, token, envelope))
-            })
-            .collect()
-    }
-
-    /// Requires a current epoch. Stale devices recover via `open_from_control`.
-    pub fn open_from_mailbox(&mut self, now_ms: u64, envelope: &WireEnvelope) -> Result<InboundEvent, EngineError> {
-        let epoch = self.epoch.clone().ok_or(EngineError::NoEpoch)?;
-        let sender_id = envelope.sender_id;
-        let entry = open_log_entry(&epoch, &self.membership, envelope)?;
-        self.heard_from.insert(sender_id);
-        self.dispatch_log_entry(now_ms, sender_id, entry)
-    }
-
-    /// Stable across epochs; works without one.
-    pub fn own_control_token(&self) -> stash_schema::ControlToken {
-        stash_crdt::control_token(&self.identity.device_id())
-    }
-
-    /// Doesn't depend on any epoch secret, so works when ours is missing or stale.
-    pub fn seal_for_control(
-        &self,
-        recipient: DeviceId,
-        entry: &LogEntry,
-    ) -> Result<stash_schema::ControlEnvelope, EngineError> {
-        Ok(stash_crdt::seal_control_entry(
-            &self.identity,
-            &self.membership,
-            recipient,
-            entry,
-        )?)
-    }
-
-    /// Used to double-deliver `EpochRotate` as a durable breadcrumb.
-    pub fn seal_for_control_all_members(&self, entry: &LogEntry) -> Result<Vec<ControlFor>, EngineError> {
-        let me = self.identity.device_id();
-        self.membership
-            .active_members()
-            .filter(|member| member.device_id != me)
-            .map(|member| Ok((member.device_id, self.seal_for_control(member.device_id, entry)?)))
-            .collect()
-    }
-
-    /// Works with no current epoch; this is how a stale device recovers one.
-    pub fn open_from_control(
-        &mut self,
-        now_ms: u64,
-        envelope: &stash_schema::ControlEnvelope,
-    ) -> Result<InboundEvent, EngineError> {
-        let sender_id = envelope.sender_id;
-        let entry = stash_crdt::open_control_entry(&self.identity, &self.membership, envelope)?;
-        self.heard_from.insert(sender_id);
-        self.dispatch_log_entry(now_ms, sender_id, entry)
-    }
-
-    fn dispatch_log_entry(
-        &mut self,
-        now_ms: u64,
-        sender_id: DeviceId,
-        entry: LogEntry,
-    ) -> Result<InboundEvent, EngineError> {
-        match entry {
-            LogEntry::Item(op) => {
-                self.apply_remote_item_op(now_ms, op);
-                Ok(InboundEvent::ItemApplied)
-            }
-            LogEntry::Membership(op) => {
-                let (device_id, left_on_its_own) = match &op {
-                    MembershipOp::Join { device, .. } => (device.device_id, false),
-                    MembershipOp::Leave {
-                        device_id, removed_by, ..
-                    } => (*device_id, device_id == removed_by),
-                };
-                // Replayed by a catch-up, say. The removal stands.
-                if matches!(op, MembershipOp::Join { .. }) && self.membership.is_removed(&device_id) {
-                    return Ok(InboundEvent::MembershipApplied);
-                }
-                // Ops arrive more than once, so only a change in standing counts.
-                let was_active = self.is_active_member(&device_id);
-                self.apply_membership_op(&op)?;
-                match (was_active, self.is_active_member(&device_id)) {
-                    (false, true) => self.membership_changes.push(MembershipChange::Joined(device_id)),
-                    // This device's own removal shows as `is_removed`.
-                    (true, false) if device_id != self.device_id() => {
-                        self.membership_changes.push(MembershipChange::Left(device_id));
-                        if left_on_its_own {
-                            self.rotate_after_leave(device_id)?;
-                        }
-                    }
-                    _ => {}
-                }
-                Ok(InboundEvent::MembershipApplied)
-            }
-            LogEntry::EpochRotate(rotate) => {
-                let outcome = self.apply_epoch_rotation(&rotate)?;
-                if let RotationOutcome::Included(state) = &outcome {
-                    self.membership_changes.push(MembershipChange::Epoch(state.epoch));
-                }
-                Ok(InboundEvent::EpochRotationApplied(outcome))
-            }
-            LogEntry::EpochCatchupRequest(request) => {
-                let response = self.handle_catchup_request(&request)?;
-                Ok(InboundEvent::CatchupRequestReceived(response))
-            }
-            LogEntry::EpochCatchupResponse(response) => {
-                let sender_x25519 = self
-                    .membership
-                    .get(&sender_id)
-                    .map(|d| d.x25519_public)
-                    .ok_or(RotationError::NotActiveMember)?;
-                let before = self.current_epoch().map(|e| e.epoch);
-                self.apply_catchup_response(&sender_x25519, &response)?;
-                let after = self.current_epoch().map(|e| e.epoch);
-                if after != before
-                    && let Some(epoch) = after
-                {
-                    self.membership_changes.push(MembershipChange::Epoch(epoch));
-                }
-                Ok(InboundEvent::CatchupResponseApplied)
-            }
-            LogEntry::Transports(transports) => {
-                self.apply_transports(sender_id, transports);
-                Ok(InboundEvent::TransportsApplied)
-            }
-        }
     }
 }
 

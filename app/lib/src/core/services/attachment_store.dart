@@ -8,15 +8,17 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import '../../rust_api.dart';
+import '../utils/audio_wave.dart';
 import '../utils/byte_lru.dart';
 import '../utils/safe_file_name.dart';
 import '../utils/svg.dart';
 import '../utils/task_queue.dart';
 
-/// Whether this attachment gets a thumbnail at all.
+/// Whether this attachment gets a thumbnail at all. Audio's is an
+/// [AudioWave], not an image.
 bool hasThumbnail(AttachmentView attachment) => switch (attachment.kind) {
   ItemKind.image || ItemKind.pdf => true,
-  ItemKind.video => !kIsWeb,
+  ItemKind.video || ItemKind.audio => !kIsWeb,
   _ => false,
 };
 
@@ -65,6 +67,12 @@ class AttachmentStore {
   }
 
   /// For a removed item's attachments.
+  /// Where each of the item's attachments can be fetched from, by blob id.
+  Future<Map<String, AttachmentLocation>> locations(String itemId) async => {
+    for (final view in await _handle().itemAttachmentLocations(id: itemId))
+      view.blobId: view.location,
+  };
+
   void forget(Iterable<AttachmentView> attachments) {
     for (final attachment in attachments) {
       final key = attachment.blobId;
@@ -87,12 +95,38 @@ class AttachmentStore {
     return bytes;
   }
 
-  /// Not cached.
-  Future<Uint8List?> _fetch(String itemId, AttachmentView attachment) async {
+  /// Not cached. If no nearby device and not the relay has it, this throws,
+  /// after asking the other devices to upload it if [request].
+  Future<Uint8List?> _fetch(
+    String itemId,
+    AttachmentView attachment, {
+    bool request = true,
+  }) async {
     try {
       return await _handle().itemGetAttachment(
         id: itemId,
         blobId: attachment.blobId,
+        requestIfMissing: request,
+      );
+    } finally {
+      onDownloadFinished(itemId);
+    }
+  }
+
+  /// Decrypts the attachment into a file at [path], a chunk at a time. False
+  /// if the item or attachment is gone. See [_fetch] for [request].
+  Future<bool> writeTo(
+    String itemId,
+    AttachmentView attachment,
+    String path, {
+    bool request = true,
+  }) async {
+    try {
+      return await _handle().itemAttachmentToFile(
+        id: itemId,
+        blobId: attachment.blobId,
+        path: path,
+        requestIfMissing: request,
       );
     } finally {
       onDownloadFinished(itemId);
@@ -106,7 +140,8 @@ class AttachmentStore {
   static const _thumbnailWidth = 400;
 
   /// From the cache, or generated in [_thumbnailJobs], which decrypts the
-  /// whole attachment. Null if it has none or can't make one, and, without
+  /// whole attachment. Never asks another device to upload it: a thumbnail
+  /// isn't worth pulling a large file to the relay. Null if it has none or can't make one, and, without
   /// generating, if [cancelled] by its turn.
   Future<Uint8List?> thumbnail(
     String itemId,
@@ -120,6 +155,7 @@ class AttachmentStore {
       final bytes = switch (attachment.kind) {
         ItemKind.image => await _imageThumbnail(itemId, attachment),
         ItemKind.video => await _videoThumbnail(itemId, attachment),
+        ItemKind.audio => await _audioWave(itemId, attachment),
         _ => await _pdfThumbnail(itemId, attachment),
       };
       if (bytes != null) await _cacheThumbnail(attachment, bytes);
@@ -159,7 +195,8 @@ class AttachmentStore {
     AttachmentView attachment,
   ) async {
     final full =
-        _attachments[attachment.blobId] ?? await _fetch(itemId, attachment);
+        _attachments[attachment.blobId] ??
+        await _fetch(itemId, attachment, request: false);
     if (full == null) return null;
     if (!isSvg(attachment.mimeType)) return _downscale(full, _thumbnailWidth);
     final image = await rasterizeSvg(full, _thumbnailWidth);
@@ -175,7 +212,7 @@ class AttachmentStore {
     String itemId,
     AttachmentView attachment,
   ) async {
-    final path = await tempFilePath(itemId, attachment);
+    final path = await tempFilePath(itemId, attachment, request: false);
     if (path == null) return null;
     PdfDocument? document;
     try {
@@ -205,11 +242,38 @@ class AttachmentStore {
   }
 
   /// Decrypts the whole video, since the protocol can't fetch a partial slice.
+  /// Bars in an audio card's waveform.
+  static const _waveBars = 48;
+
+  /// An encoded [AudioWave]. Kept even without bars, e.g. for Opus, which
+  /// can't be decoded, so the duration shows and it isn't retried.
+  Future<Uint8List?> _audioWave(
+    String itemId,
+    AttachmentView attachment,
+  ) async {
+    final path = await tempFilePath(itemId, attachment, request: false);
+    if (path == null) return null;
+    try {
+      final summary = await audioSummary(path: path, bars: _waveBars);
+      final ms = summary.durationMs;
+      return AudioWave(
+        duration: ms == null ? null : Duration(milliseconds: ms),
+        peaks: summary.peaks,
+      ).encode();
+    } on ApiError catch (e) {
+      // Unreadable, so it shows as plain audio rather than retrying.
+      debugPrint('audioWave: ${e.message}');
+      return AudioWave(duration: null, peaks: Uint8List(0)).encode();
+    } finally {
+      releaseTempFile(path);
+    }
+  }
+
   Future<Uint8List?> _videoThumbnail(
     String itemId,
     AttachmentView attachment,
   ) async {
-    final path = await tempFilePath(itemId, attachment);
+    final path = await tempFilePath(itemId, attachment, request: false);
     if (path == null) return null;
     try {
       return await FcNativeVideoThumbnail().saveThumbnailToBytes(
@@ -252,8 +316,12 @@ class AttachmentStore {
 
   /// Named after the original file. Plaintext on disk: callers must pass the
   /// path to [releaseTempFile]. The bytes aren't kept in memory, since the
-  /// file already holds them.
-  Future<String?> tempFilePath(String itemId, AttachmentView attachment) async {
+  /// file already holds them. See [_fetch] for [request].
+  Future<String?> tempFilePath(
+    String itemId,
+    AttachmentView attachment, {
+    bool request = true,
+  }) async {
     final dir = await getTemporaryDirectory();
     final name =
         '$_tempFilePrefix${safeFileName(attachment.blobId)}_${safeFileName(attachment.name)}';
@@ -264,13 +332,12 @@ class AttachmentStore {
       if (await file.exists() && await file.length() == attachment.sizeBytes) {
         return file.path;
       }
-      final bytes =
-          _attachments[attachment.blobId] ?? await _fetch(itemId, attachment);
-      if (bytes == null) {
+      // Rust decrypts straight into it, a chunk at a time, so a large one
+      // isn't held in memory.
+      if (!await writeTo(itemId, attachment, file.path, request: request)) {
         releaseTempFile(file.path);
         return null;
       }
-      await file.writeAsBytes(bytes, flush: true);
     } catch (_) {
       releaseTempFile(file.path);
       rethrow;
