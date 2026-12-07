@@ -30,35 +30,67 @@ pub fn open_update_manifest(manifest: String, signature: String, public_key: Str
 }
 
 /// Whether this build can install updates itself: the portable Windows
-/// build, laid out as `stash_update` describes, in a folder it can write to.
+/// build, laid out as `stash_update` describes, or the macOS bundle, each in
+/// a folder it can write to.
 #[frb(sync)]
 pub fn can_install_update() -> bool {
-    cfg!(windows) && layout().is_some_and(|l| l.is_writable())
+    if cfg!(windows) {
+        return layout().is_some_and(|l| l.is_writable());
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = bundle() {
+        return bundle.is_writable();
+    }
+    false
 }
 
-/// Checks the downloaded zip against the manifest's `sha256` and `size`,
-/// installs it next to the running version and makes it current. Returns
-/// the launcher, which the caller starts before quitting: it counts the new
-/// version's first start, so a version that never starts gets rolled back.
-pub fn install_update(package: String, sha256: String, size: u64) -> Result<String, ApiError> {
+/// Checks the downloaded zip against the manifest's `sha256` and `size` and
+/// installs it. Returns the command to start before quitting: the launcher
+/// on Windows, which counts the new version's first start, the helper on
+/// macOS, which waits for this process to exit. Both roll back a version
+/// that never starts.
+pub fn install_update(package: String, sha256: String, size: u64) -> Result<Vec<String>, ApiError> {
+    let package = std::path::Path::new(&package);
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = bundle() {
+        let restart =
+            stash_update::bundle::install(package, &sha256, size, &bundle, std::process::id()).map_err(err)?;
+        let mut command = vec![restart.program.to_string_lossy().into_owned()];
+        command.extend(restart.args);
+        return Ok(command);
+    }
     let layout = layout().ok_or_else(|| err("this build isn't laid out for updates"))?;
-    stash_update::install(std::path::Path::new(&package), &sha256, size, &layout).map_err(err)?;
-    Ok(layout.root.join(stash_update::EXE).to_string_lossy().into_owned())
+    stash_update::install(package, &sha256, size, &layout).map_err(err)?;
+    Ok(vec![
+        layout.root.join(stash_update::EXE).to_string_lossy().into_owned(),
+        // Makes the new process wait for this one to exit instead of handing
+        // over to it as a second instance.
+        "--after-update".into(),
+    ])
 }
 
 /// Records that this version started properly, which lets it remove the
 /// version it replaced. Call once the app is up and running, not before:
-/// until then, the launcher can still go back to the previous version.
+/// until then, the update can still be rolled back.
 pub fn confirm_update_started() {
     if cfg!(windows)
         && let Some(layout) = layout()
     {
         stash_update::confirm_started(&layout);
     }
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = bundle() {
+        stash_update::bundle::confirm_started(&bundle);
+    }
 }
 
 fn layout() -> Option<stash_update::Layout> {
     stash_update::Layout::of(&std::env::current_exe().ok()?)
+}
+
+#[cfg(target_os = "macos")]
+fn bundle() -> Option<stash_update::bundle::Bundle> {
+    stash_update::bundle::Bundle::of(&std::env::current_exe().ok()?)
 }
 
 #[cfg(test)]

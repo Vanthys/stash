@@ -2748,6 +2748,7 @@ dependencies = [
 name = "stash-update"
 version = "0.2.0"
 dependencies = [
+ "libc",
  "sha2",
  "tempfile",
  "zip",

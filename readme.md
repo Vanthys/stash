@@ -54,6 +54,7 @@ Prerequisites:
 - Flutter (stable) with `flutter` and `dart` on your `PATH`
 - A C compiler: thumbnails use libwebp, built from source
 - `flutter_rust_bridge_codegen` **2.13.0**, matching the pinned runtime: `cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked` (codegen also installs `cargo-expand` on first run)
+- macOS only: Xcode and CocoaPods (`brew install cocoapods`), which Flutter uses for the plugins
 - Linux only: libmpv for video and audio playback (`sudo apt install libmpv-dev`), also needed at runtime
 - Android only: an Android NDK, `cargo install cargo-ndk`, and `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android`
 
@@ -83,6 +84,10 @@ Official builds check for updates on a stable or dev channel: `<update url>/<cha
 `just` loads `.env` (gitignored, see `.env.example`), and `just build-app`, `just run` and `just package` build the update URL and public key from it into the app. Builds without them never check. `just package <windows|linux|android>` builds and packages one platform the way CI does, without publishing it. `cargo run -p stash-release -- keygen` made the key pair once; the seed is the `STASH_RELEASE_KEY` secret of the `release` environment. Keep it backed up: installed apps only accept updates signed with it.
 
 The Windows build is a portable zip with no installer: unzip it anywhere you can write to, like `%LOCALAPPDATA%\Programs`, and start `Stash\stash.exe`, a small launcher that starts the current version from its `app-<build>` folder. The app installs updates itself next to the running version and restarts into them; the old version stays until the new one has run for a while, and the launcher goes back to it if the new one doesn't start. In a folder it can't write to, like `Program Files`, the app downloads updates in the browser instead. It adds itself to the Start menu, which Settings → Desktop can turn off; to remove Stash, turn that off and delete the folder.
+
+The macOS build (Apple Silicon) is signed with our own certificate, not an Apple Developer ID, so macOS doesn't know it. Unzip it, move `stash.app` to Applications and open it; macOS blocks it the first time, so open it again from System Settings → Privacy & Security → "Open Anyway". From then on it installs updates itself and restarts into them, and puts the old version back if the new one doesn't start. Run from where it was downloaded, macOS starts it from a read-only copy, and it downloads updates in the browser instead.
+
+CI builds it on a macOS runner and signs the bundle with a self-signed code-signing certificate, "Stash Code Signing", from the `release` environment's `MACOS_CERTIFICATE` secret (a `.p12`, made once with openssl). Keep that certificate backed up with the release key: updates signed with another one lose access to the Keychain items of earlier ones. `just package macos` signs with the certificate named in `STASH_MACOS_SIGN_IDENTITY`, which must be in the Mac's keychain.
 
 Releases: release-please keeps a release PR open on `dev`. Merging it tags the release and opens the `dev` → `main` PR; see [docs/technical.md](docs/technical.md) on versioning.
 

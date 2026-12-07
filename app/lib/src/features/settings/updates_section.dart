@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -123,6 +124,14 @@ Future<void> showUpdateDialog(BuildContext context, UpdateInfo update) {
                       : _CollapsibleNotes(release, collapsed: installing),
                 ),
               ),
+              if (!updates.canInstall &&
+                  defaultTargetPlatform == TargetPlatform.macOS) ...[
+                const SizedBox(height: 16),
+                const Text(
+                  'To install updates from here, move Stash to Applications '
+                  'and open it from there.',
+                ),
+              ],
               if (installing) ...[
                 const SizedBox(height: 16),
                 LinearProgressIndicator(value: updates.installProgress),
@@ -204,18 +213,22 @@ String _installStatus(double? progress, int size) => progress == null
     ? 'Installing…'
     : 'Downloading… ${formatBytes((progress * size).round())} of ${formatBytes(size)}';
 
-/// Starts the new build through the launcher, which counts the start, and
-/// quits this one. The launcher passes `--after-update` on, which makes the
-/// new process wait for this one to exit instead of handing over to it as a
-/// second instance.
+/// Starts what the install returned and quits this build: on Windows the
+/// launcher, which counts the new version's start, on macOS the helper,
+/// which waits for this process to exit. Both roll back a version that
+/// never starts.
 Future<void> _installAndRestart(
   BuildContext context,
   UpdateChecker updates,
 ) async {
   final window = context.read<WindowChrome>();
-  final exe = await updates.install();
-  if (exe == null) return;
-  await Process.start(exe, ['--after-update'], mode: ProcessStartMode.detached);
+  final command = await updates.install();
+  if (command == null || command.isEmpty) return;
+  await Process.start(
+    command.first,
+    command.sublist(1),
+    mode: ProcessStartMode.detached,
+  );
   await window.quit();
 }
 

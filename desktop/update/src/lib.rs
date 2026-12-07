@@ -1,4 +1,8 @@
-//! Updates for the portable Windows build, which has no installer. Its zip
+//! Updates the desktop builds install themselves. The macOS bundle has its
+//! own module, [`bundle`]; the rest of this file is the portable Windows
+//! build.
+//!
+//! The portable Windows build has no installer. Its zip
 //! holds one folder laid out as:
 //!
 //! ```text
@@ -26,12 +30,18 @@ use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod bundle;
+
 pub type Result<T> = std::result::Result<T, String>;
 
 /// The file in the root naming the version folder to start.
 pub const CURRENT: &str = "current";
 /// The file in the root naming the version that ran before `current`.
 pub const PREVIOUS: &str = "previous";
+/// The macOS bundle's update helper, next to the app's exe in
+/// `Contents/MacOS` (see [`bundle`]).
+pub const HELPER: &str = "stash-update-helper";
 /// In each version folder: the launcher that version was built with, which
 /// replaces the one in the root once that version starts properly.
 /// Updates otherwise never touch the root's launcher.
@@ -46,7 +56,7 @@ const STARTED: &str = ".stash-started";
 /// In a version folder: one byte per launcher start before [`STARTED`].
 const ATTEMPTS: &str = ".stash-attempts";
 const VERSION_PREFIX: &str = "app-";
-const TEMP_PREFIX: &str = ".stash-update-";
+pub(crate) const TEMP_PREFIX: &str = ".stash-update-";
 
 /// Where a running build sits, when it sits in the portable layout.
 #[derive(Debug, Clone, PartialEq)]
@@ -238,7 +248,7 @@ pub fn verify(package: &Path, sha256: &str, size: u64) -> Result<()> {
     Ok(())
 }
 
-fn mark_owned(dir: &Path) -> Result<()> {
+pub(crate) fn mark_owned(dir: &Path) -> Result<()> {
     let mut file = File::create(dir.join(OWNED)).map_err(|e| format!("{}: {e}", dir.display()))?;
     file.write_all(b"Made by Stash's updater, which may remove this folder.\n")
         .and_then(|()| file.sync_all())
@@ -297,7 +307,7 @@ fn extract_version(package: &Path, out: &Path) -> Result<String> {
 
 /// A zip entry's path as plain folder and file names, or none if it has
 /// `..`, a root, a drive or a backslash that could be read as either.
-fn safe_parts(name: &str) -> Option<Vec<String>> {
+pub(crate) fn safe_parts(name: &str) -> Option<Vec<String>> {
     if name.contains('\\') || name.contains(':') {
         return None;
     }

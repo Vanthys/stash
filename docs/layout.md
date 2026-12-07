@@ -47,7 +47,7 @@ stash/
 ├── desktop/
 │   ├── tray/                        # stash-tray: desktop tray icon via tray-icon; knows nothing about stash
 │   ├── launcher/                    # stash-launcher: the portable Windows build's stash.exe; starts the current version
-│   └── update/                      # stash-update: installs a portable build's update next to the running version
+│   └── update/                      # stash-update: installs updates: the portable Windows build's next to the running version, the macOS bundle's by swapping it (bundle.rs, stash-update-helper)
 │
 ├── bridge/                          # Rust <-> Dart FFI boundary: type conversion over Session, nothing else
 │   ├── Cargo.toml                   # Depends on stash-session, stash-tray, stash-update & flutter_rust_bridge

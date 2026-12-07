@@ -235,7 +235,7 @@ void main() {
           sha256,
           size,
         ));
-        return r'C:\Stash\stash.exe';
+        return [r'C:\Stash\stash.exe', '--after-update'];
       },
       client: MockClient((request) async {
         if (request.url.path.endsWith('latest.json')) {
@@ -251,7 +251,7 @@ void main() {
       await checker.check();
       expect(checker.canInstall, isTrue);
       final exe = await checker.install();
-      expect(exe, r'C:\Stash\stash.exe');
+      expect(exe, [r'C:\Stash\stash.exe', '--after-update']);
       expect(installed.single, ('1024', 'ab', 1024));
       expect(checker.installError, isNull);
       expect(checker.installing, isFalse);
@@ -277,7 +277,7 @@ void main() {
         openManifest: _open,
         installedBuild: () async => 10,
         canInstallHere: () => true,
-        installPackage: (_, _, _) async => 'unused',
+        installPackage: (_, _, _) async => ['unused'],
         timeout: const Duration(milliseconds: 50),
         client: MockClient.streaming((request, _) async {
           if (request.url.path.endsWith('latest.json')) {
