@@ -10,7 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../rust_api.dart' as rust;
 import '../utils/describe_error.dart';
 
-// Set by official builds from app/update.json (`--dart-define-from-file`).
+// Set by official builds (`--dart-define`, from .env or CI's variables).
 // Without them the app never checks.
 const _buildUrl = String.fromEnvironment('STASH_UPDATE_URL');
 const _buildKey = String.fromEnvironment('STASH_UPDATE_KEY');
@@ -42,7 +42,7 @@ class UpdateInfo {
     this.olderThan = const [],
   });
 
-  /// `url` is relative to the update server's root.
+  /// `url` is absolute, or relative to the update URL.
   factory UpdateInfo.fromJson(Map<String, dynamic> json, Uri root) =>
       UpdateInfo(
         version: json['version'] as String,

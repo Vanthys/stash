@@ -42,6 +42,10 @@ pub const PREVIOUS: &str = "previous";
 /// The macOS bundle's update helper, next to the app's exe in
 /// `Contents/MacOS` (see [`bundle`]).
 pub const HELPER: &str = "stash-update-helper";
+/// In each version folder: the launcher that version was built with, which
+/// replaces the one in the root once that version starts properly.
+/// Updates otherwise never touch the root's launcher.
+pub const LAUNCHER_COPY: &str = "stash-launcher.exe";
 /// The exe name, of both the launcher and each version's Flutter build.
 pub const EXE: &str = "stash.exe";
 /// In each folder the updater made, shipped in each version folder of the
@@ -194,6 +198,7 @@ pub fn confirm_started(layout: &Layout) {
         }
     }
     let _ = fs::remove_file(root.join(PREVIOUS));
+    refresh_launcher(root, &running);
     let Ok(entries) = fs::read_dir(root) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -201,6 +206,19 @@ pub fn confirm_started(layout: &Layout) {
             let _ = fs::remove_dir_all(path);
         }
     }
+}
+
+/// Puts the running version's launcher in the root if it differs, with one
+/// rename, so shortcuts and pins to it keep their path. Best effort: the
+/// launcher only runs for a moment when Stash starts.
+fn refresh_launcher(root: &Path, running: &Path) {
+    let Ok(new) = fs::read(running.join(LAUNCHER_COPY)) else {
+        return;
+    };
+    if fs::read(root.join(EXE)).is_ok_and(|old| old == new) {
+        return;
+    }
+    let _ = write_atomically(root, EXE, new);
 }
 
 /// The package must have the size and SHA-256 the signed manifest gives.
@@ -305,12 +323,12 @@ pub(crate) fn safe_parts(name: &str) -> Option<Vec<String>> {
 
 /// Writes a file in `root` through a flushed temporary file and one rename,
 /// so it holds either the old text or the new, never neither.
-fn write_atomically(root: &Path, file_name: &str, text: &str) -> Result<()> {
+fn write_atomically(root: &Path, file_name: &str, text: impl AsRef<[u8]>) -> Result<()> {
     let mut file = tempfile::Builder::new()
         .prefix(TEMP_PREFIX)
         .tempfile_in(root)
         .map_err(|e| format!("writing {file_name}: {e}"))?;
-    file.write_all(text.as_bytes())
+    file.write_all(text.as_ref())
         .and_then(|()| file.as_file().sync_all())
         .map_err(|e| format!("writing {file_name}: {e}"))?;
     file.persist(root.join(file_name))
@@ -441,6 +459,28 @@ mod tests {
         assert!(!exists(root.path(), "app-10"));
         assert!(!exists(root.path(), "previous"));
         assert_eq!(version_to_start(root.path()).unwrap(), root.path().join("app-20"));
+    }
+
+    #[test]
+    fn a_new_version_brings_its_launcher_once_it_has_started() {
+        let (root, layout) = installed();
+        install_build(20, &layout).unwrap();
+        write(root.path(), "app-20/stash-launcher.exe", "new launcher");
+
+        // Not while the old version runs, which may still go back to.
+        confirm_started(&layout);
+        assert_eq!(read(root.path(), "stash.exe"), "launcher");
+
+        confirm_started(&Layout::of(&root.path().join("app-20/stash.exe")).unwrap());
+        assert_eq!(read(root.path(), "stash.exe"), "new launcher");
+        assert_eq!(read(root.path(), "current"), "app-20");
+    }
+
+    #[test]
+    fn a_version_without_a_launcher_copy_keeps_the_launcher() {
+        let (root, layout) = installed();
+        confirm_started(&layout);
+        assert_eq!(read(root.path(), "stash.exe"), "launcher");
     }
 
     #[test]

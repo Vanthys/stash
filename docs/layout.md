@@ -79,7 +79,7 @@ stash/
 │       ├── blobs.rs                 # 7-day TTL blob store & ACK handler
 │       └── main.rs                  # Config from env, `derive-token` subcommand
 │
-├── tools/release/                   # `stash-release`: signs the update manifests the app checks
+├── tools/release/                   # `stash-release`: packages builds and signs the update manifests (CI)
 │
 └── app/                             # Flutter frontend
     ├── pubspec.yaml

@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- Uploaded by `stash-release publish`, with the release key filled in.
+<!-- Written by `stash-release site`, with the release key filled in.
      Lists the newest build per channel from latest.json, after checking its
      signature, so it never needs regenerating. -->
 <html lang="en">
@@ -10,11 +10,13 @@
 <style>body { font-family: sans-serif; max-width: 40em; margin: 2em auto; padding: 0 1em; }</style>
 <h1>Stash</h1>
 <div id="list">Loading…</div>
-<p><a href="files/">All files</a></p>
+<p><a id="all">All releases</a></p>
 <p>Windows: unzip anywhere you can write to, like <code>%LOCALAPPDATA%\Programs</code>, and start <code>Stash\stash.exe</code>. It installs its own updates.</p>
 <p>macOS (Apple Silicon): unzip, move <code>stash.app</code> to Applications and open it. macOS blocks it the first time; open it again from System Settings → Privacy &amp; Security → "Open Anyway". It installs its own updates.</p>
 <script>
 const releaseKey = "STASH_UPDATE_KEY_PLACEHOLDER";
+const releases = "STASH_RELEASES_PLACEHOLDER";
+document.getElementById("all").href = releases;
 const names = { "windows-x64": "Windows", "linux-x64": "Linux", "android": "Android", "macos": "macOS" };
 
 const base64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
@@ -36,8 +38,9 @@ async function load(channel) {
   return parsed.platforms ?? {};
 }
 
-/// Only package names under files/ on this server.
-const safeUrl = url => typeof url === "string" && /^files\/[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(url) ? url : null;
+/// Only files of this project's GitHub releases.
+const safeUrl = url => typeof url === "string" && url.startsWith(`${releases}/download/`)
+  && /^[A-Za-z0-9][A-Za-z0-9._+-]*\/[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(url.slice(releases.length + 10)) ? url : null;
 
 function element(tag, text) {
   const e = document.createElement(tag);

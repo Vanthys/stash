@@ -1,0 +1,273 @@
+# Builds the app for every platform and publishes it as an update:
+# - each push to dev: a dev build, in the rolling `dev-builds` prerelease;
+# - each app-v* tag (release-please, see release.yml): a stable build, in
+#   that tag's release.
+# The signed manifests the app checks live on the gh-pages branch, served by
+# GitHub Pages at vars.STASH_UPDATE_URL: <channel>/latest.json.
+#
+# Secrets are in the `release` environment, which only dev and app-v* tags
+# can use: STASH_RELEASE_KEY (seed from `stash-release keygen`),
+# ANDROID_KEYSTORE (base64 of the .jks), ANDROID_KEY_ALIAS,
+# ANDROID_STORE_PASSWORD, ANDROID_KEY_PASSWORD, MACOS_CERTIFICATE (base64 of
+# the self-signed code-signing .p12), MACOS_CERTIFICATE_PASSWORD.
+# Repository variables: STASH_UPDATE_URL, STASH_UPDATE_KEY.
+name: App builds
+
+on:
+  push:
+    branches: [dev]
+    tags: ['app-v*']
+  workflow_dispatch:
+
+concurrency:
+  group: app-builds-${{ github.ref_type == 'tag' && 'stable' || 'dev' }}
+  # A newer dev push replaces a dev build that hasn't finished; stable
+  # builds always finish.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  STASH_UPDATE_URL: ${{ vars.STASH_UPDATE_URL }}
+  STASH_UPDATE_KEY: ${{ vars.STASH_UPDATE_KEY }}
+  # The certificate's name. Keep it, and the certificate: updates signed with
+  # another lose access to the Keychain items of earlier ones.
+  STASH_MACOS_SIGN_IDENTITY: Stash Code Signing
+
+jobs:
+  setup:
+    name: Codegen and build number
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.build.outputs.channel }}
+      build: ${{ steps.build.outputs.build }}
+      tag: ${{ steps.build.outputs.tag }}
+    steps:
+      - id: build
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_REF_NAME" = dev ]; then
+            echo "channel=dev" >> "$GITHUB_OUTPUT"
+            echo "tag=dev-builds" >> "$GITHUB_OUTPUT"
+          else
+            echo "builds come from dev or an app-v* tag, not $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          # Only goes up. Above the build numbers of earlier self-hosted builds.
+          echo "build=$((GITHUB_RUN_NUMBER + 1000))" >> "$GITHUB_OUTPUT"
+
+      - name: settings present
+        run: |
+          if [ -z "$STASH_UPDATE_URL" ] || [ -z "$STASH_UPDATE_KEY" ]; then
+            echo "set the repository variables STASH_UPDATE_URL and STASH_UPDATE_KEY" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.6
+          channel: stable
+          cache: false
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-expand,flutter_rust_bridge_codegen@2.13.0
+
+      - name: codegen
+        run: just codegen
+        env:
+          RUST_LOG: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: codegen-output
+          path: |
+            bridge/src/frb_generated.rs
+            app/lib/src/rust/
+          retention-days: 1
+
+  package:
+    name: Package (${{ matrix.platform }})
+    needs: setup
+    runs-on: ${{ matrix.os }}
+    environment: release
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { platform: windows, os: windows-latest }
+          - { platform: linux, os: ubuntu-latest }
+          - { platform: android, os: ubuntu-latest }
+          - { platform: macos, os: macos-latest }
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: codegen-output
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'android' && 'aarch64-linux-android' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform }}
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.6
+          channel: stable
+          cache: false
+
+      - name: Linux build dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
+            libstdc++-12-dev libmpv-dev libsecret-1-dev libjsoncpp-dev
+
+      - uses: actions/setup-java@v5
+        if: matrix.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: taiki-e/install-action@v2
+        if: matrix.platform == 'android'
+        with:
+          tool: cargo-ndk
+
+      - name: Android signing key
+        if: matrix.platform == 'android'
+        shell: bash
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          keystore="$RUNNER_TEMP/stash-release.jks"
+          echo "$KEYSTORE" | base64 -d > "$keystore"
+          {
+            echo "storeFile=$keystore"
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > app/android/key.properties
+
+      # A keychain of its own for this job, with our self-signed certificate,
+      # trusted for code signing so codesign takes it.
+      - name: macOS signing certificate
+        if: matrix.platform == 'macos'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(openssl rand -hex 16)
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-certificate -c "$STASH_MACOS_SIGN_IDENTITY" -p "$keychain" > "$RUNNER_TEMP/signing.pem"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/signing.pem"
+          security find-identity -v -p codesigning "$keychain"
+
+      - name: package
+        shell: bash
+        run: cargo run -q --release -p stash-release -- package ${{ matrix.platform }} --build ${{ needs.setup.outputs.build }} --out dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.platform }}
+          path: dist/
+          retention-days: 3
+
+  publish:
+    name: Publish (${{ needs.setup.outputs.channel }})
+    needs: [setup, package]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    # One manifest update at a time, across channels: both write gh-pages.
+    concurrency:
+      group: update-site
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CHANNEL: ${{ needs.setup.outputs.channel }}
+      BUILD: ${{ needs.setup.outputs.build }}
+      TAG: ${{ needs.setup.outputs.tag }}
+    steps:
+      # The full history and tags: `site` takes the notes from them.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+
+      # Files first, then the manifest that links to them.
+      - name: upload the packages
+        run: |
+          if [ "$CHANNEL" = dev ] && ! gh release view dev-builds >/dev/null 2>&1; then
+            gh release create dev-builds --prerelease --latest=false --target dev \
+              --title "Dev builds" \
+              --notes "The newest dev builds, replaced by each push to dev. Dev builds update themselves; the update page lists the current ones."
+          fi
+          gh release upload "$TAG" dist/* --clobber
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: sign the manifest
+        env:
+          STASH_RELEASE_KEY: ${{ secrets.STASH_RELEASE_KEY }}
+        run: |
+          if git fetch -q origin gh-pages; then
+            git worktree add site origin/gh-pages
+          else
+            git worktree add --orphan -b gh-pages site
+          fi
+          cargo run -q --release -p stash-release -- site site --channel "$CHANNEL" --build "$BUILD" \
+            --packages dist --releases "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" --tag "$TAG"
+
+      - name: publish the manifest
+        working-directory: site
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "$CHANNEL build $BUILD"
+          git push origin HEAD:gh-pages
+
+      # Keeps the three newest dev builds; older ones are no longer in any
+      # manifest.
+      - name: prune old dev builds
+        if: env.CHANNEL == 'dev'
+        run: |
+          gh release view dev-builds --json assets -q '.assets[].name' \
+            | sed -n 's/^stash-[^-]*-\([0-9]*\)-.*/\1 &/p' \
+            | sort -k1,1nr \
+            | awk '{ if (!($1 in seen)) { seen[$1]; n++ } if (n > 3) print $2 }' \
+            | while read -r name; do gh release delete-asset dev-builds "$name" -y; done

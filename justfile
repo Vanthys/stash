@@ -4,7 +4,7 @@ set windows-shell := ["pwsh", "-NoLogo", "-Command"]
 
 frb_version := "2.13.0"
 
-# Publishing settings and the update server's URL and key, see .env.example.
+# The update URL and key, see .env.example.
 set dotenv-load
 
 # Official builds get the update server's URL and public key from .env.
@@ -125,10 +125,10 @@ run device="" mode="debug": _ensure-codegen
 build-app target: _ensure-codegen
     cd app && flutter build {{target}} --release --build-number $(git rev-list --count HEAD) {{update_defines}}
 
-# Build and publish to the update server (settings in .env): `just publish windows`, `just publish android stable`,
-# `just publish linux dev --rollback` to publish older code than before
-publish platform channel="dev" *flags: _ensure-codegen
-    cargo run -q --release -p stash-release -- publish {{platform}} --channel {{channel}} {{flags}}
+# Build and package one platform as CI does, into app/build/packages: `just package windows`.
+# Needs the update URL and key in .env. CI publishes the builds (.github/workflows/app-builds.yml).
+package platform: _ensure-codegen
+    cargo run -q --release -p stash-release -- package {{platform}} --build $(git rev-list --count HEAD)
 
 # Run the standalone relay server
 run-server:
