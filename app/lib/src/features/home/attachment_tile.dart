@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/services/stash_service.dart';
 import '../../core/ui/item_kind.dart';

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The relay URL and passphrase, the passphrase hidden until shown.
 class RelayFields extends StatefulWidget {

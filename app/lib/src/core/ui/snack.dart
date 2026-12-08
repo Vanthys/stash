@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 extension ShowSnack on BuildContext {
   /// Shows [message] in a snackbar. Does nothing once the widget is gone.

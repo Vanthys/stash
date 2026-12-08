@@ -17,6 +17,7 @@ OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 cmov
 ctutils
 utf8_iter
+utf_types
 zeroize
 zeroize_derive
 
@@ -727,6 +728,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
 windows-link
+windows-link
+windows-sys
 windows-sys
 windows-sys
 windows-targets
@@ -4245,6 +4248,7 @@ atomic-waker
 atomic
 autocfg
 backtrace
+base64
 base64
 bitflags
 blocking
@@ -8032,7 +8036,6 @@ anyhow
 async-trait
 blake3
 constant_time_eq
-constant_time_eq
 dart-sys
 fdeflate
 fiat-crypto
@@ -8251,6 +8254,7 @@ curve25519-dalek
 
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are
