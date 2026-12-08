@@ -1,0 +1,98 @@
+# Uploads packages to a release and adds them to the channel's signed
+# manifest on gh-pages. Needs the repository checked out with its full
+# history and tags (`site` takes the notes from them), and Rust.
+#
+# Other jobs may publish at the same time: the manifest is updated per
+# platform, so a rejected push just starts again from the new gh-pages.
+name: Publish
+description: Upload packages and update the channel's manifest
+inputs:
+  channel:
+    description: dev or stable
+    required: true
+  build:
+    description: Build number
+    required: true
+  tag:
+    description: Release to upload to
+    required: true
+  packages:
+    description: Folder with the packages to publish
+    required: true
+  release-key:
+    description: STASH_RELEASE_KEY
+    required: true
+  token:
+    description: Token that can write releases and gh-pages
+    required: true
+runs:
+  using: composite
+  steps:
+    # Files first, then the manifest that links to them.
+    - name: upload the packages
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        CHANNEL: ${{ inputs.channel }}
+        TAG: ${{ inputs.tag }}
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        if [ "$CHANNEL" = dev ] && ! gh release view dev-builds >/dev/null 2>&1; then
+          # Another platform may create it first.
+          gh release create dev-builds --prerelease --latest=false --target dev \
+            --title "Dev builds" \
+            --notes "The newest dev builds, replaced by each push to dev. Dev builds update themselves; the update page lists the current ones." \
+            || gh release view dev-builds >/dev/null
+        fi
+        gh release upload "$TAG" "$PACKAGES"/* --clobber
+
+    - name: update the manifest
+      shell: bash
+      env:
+        STASH_RELEASE_KEY: ${{ inputs.release-key }}
+        CHANNEL: ${{ inputs.channel }}
+        BUILD: ${{ inputs.build }}
+        TAG: ${{ inputs.tag }}
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        packages=$(cd "$PACKAGES" && pwd)
+        for attempt in 1 2 3 4 5 6; do
+          git worktree remove --force site 2>/dev/null || true
+          if git fetch -q origin gh-pages; then
+            git worktree add -q --detach site FETCH_HEAD
+          else
+            git worktree add -q --orphan -b gh-pages site
+          fi
+          cargo run -q --release -p stash-release -- site site --channel "$CHANNEL" --build "$BUILD" \
+            --packages "$packages" --releases "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" --tag "$TAG"
+          git -C site add -A
+          git -C site -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "$CHANNEL build $BUILD: $(ls "$packages" | paste -sd ' ' -)"
+          if git -C site push -q origin HEAD:gh-pages; then
+            exit 0
+          fi
+          echo "gh-pages moved, trying again" >&2
+          sleep $((attempt * 5))
+        done
+        echo "could not update gh-pages" >&2
+        exit 1
+
+    # Keeps the three newest dev builds, and any older one the manifest still
+    # links to: a platform whose newer builds haven't finished.
+    - name: prune old dev builds
+      if: inputs.channel == 'dev'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        keep=$(jq -r .manifest site/dev/latest.json | base64 -d | jq -r '.platforms[].url' | sed 's#.*/##')
+        gh release view dev-builds --json assets -q '.assets[].name' \
+          | sed -n 's/^stash-[^-]*-\([0-9]*\)-.*/\1 &/p' \
+          | sort -k1,1nr \
+          | awk '{ if (!($1 in seen)) { seen[$1]; n++ } if (n > 3) print $2 }' \
+          | while read -r name; do
+              printf '%s\n' "$keep" | grep -qxF "$name" && continue
+              # Another platform may have deleted it already.
+              gh release delete-asset dev-builds "$name" -y || true
+            done
