@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:video_player_media_kit/video_player_media_kit.dart';
@@ -92,7 +92,12 @@ class StashApp extends StatelessWidget {
               systemScheme: system?.dark,
             ),
             themeMode: themeSettings.effectiveThemeMode,
-            builder: (context, child) => WindowFrame(child: child!),
+            // Gives flutter_markdown_plus, still on package:flutter/material.dart, our theme.
+            // Drop once it moves to material_ui.
+            builder: (context, child) => WindowFrame(
+              // ignore: deprecated_member_use
+              child: MaterialUiCompatibilityBridge(child: child!),
+            ),
             home: const _Root(),
           );
         },

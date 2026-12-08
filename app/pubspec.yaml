@@ -6,7 +6,7 @@ publish_to: 'none'
 version: 0.3.0 # x-release-please-version
 
 environment:
-  sdk: ^3.13.2
+  sdk: ^3.14.0
 
 dependencies:
   flutter:
@@ -56,6 +56,7 @@ dependencies:
   package_info_plus: ^10.2.2
   pdfrx: ^2.6.5
   flutter_svg: ^2.3.2
+  material_ui: ^1.13.0
 
 dev_dependencies:
   flutter_test:

@@ -1,5 +1,5 @@
 // "Synced" means a broadcast succeeded, not that every device received it.
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/services/stash_service.dart';
 

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Asks whether to go ahead, with Cancel and [confirmLabel]. False if
 /// cancelled or dismissed. [destructive] makes the confirm button red.

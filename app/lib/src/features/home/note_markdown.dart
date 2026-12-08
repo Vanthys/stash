@@ -1,6 +1,9 @@
 // Markdown with TeX math. `$` follows Pandoc's strict rules so "$5 and $10"
 // stays text; invalid TeX falls back to its source.
-import 'package:flutter/material.dart';
+// flutter_markdown_plus still takes the old ThemeData; MaterialUiCompatibilityBridge in main.dart provides it.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart' as legacy show Theme, ThemeData;
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:markdown/markdown.dart' as md;
@@ -20,9 +23,10 @@ class NoteMarkdown extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final legacyTheme = legacy.Theme.of(context);
     final sheet = compact
-        ? _compactStyleSheet(theme)
-        : MarkdownStyleSheet.fromTheme(theme);
+        ? _compactStyleSheet(legacyTheme)
+        : MarkdownStyleSheet.fromTheme(legacyTheme);
     return MarkdownBody(
       data: data,
       selectable: !compact,
@@ -50,7 +54,7 @@ class NoteMarkdown extends StatelessWidget {
     if (uri != null) launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
-  static MarkdownStyleSheet _compactStyleSheet(ThemeData theme) {
+  static MarkdownStyleSheet _compactStyleSheet(legacy.ThemeData theme) {
     final base = MarkdownStyleSheet.fromTheme(theme);
     TextStyle? heading(TextStyle? style, double size) => style?.copyWith(
       fontSize: size,
@@ -104,7 +108,7 @@ class NoteMarkdownSliver extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final sheet = MarkdownStyleSheet.fromTheme(Theme.of(context));
+    final sheet = MarkdownStyleSheet.fromTheme(legacy.Theme.of(context));
     return _BlockList(
       data: data,
       selectable: true,

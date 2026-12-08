@@ -1,6 +1,6 @@
 // Re-broadcasts all items for devices that joined after they were sent.
 // The relay mailbox is a short-lived ring buffer, not a backlog.
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';

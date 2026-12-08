@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stash/src/core/utils/audio_wave.dart';
 import 'package:stash/src/features/home/audio_wave_view.dart';
