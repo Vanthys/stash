@@ -86,7 +86,8 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.token }}
       run: |
-        keep=$(jq -r .manifest site/dev/latest.json | base64 -d | jq -r '.platforms[].url' | sed 's#.*/##')
+        # jq ends lines with CRLF on Windows, which base64 and grep -x don't take.
+        keep=$(jq -r .manifest site/dev/latest.json | tr -d '\r' | base64 -d | jq -r '.platforms[].url' | tr -d '\r' | sed 's#.*/##')
         gh release view dev-builds --json assets -q '.assets[].name' \
           | sed -n 's/^stash-[^-]*-\([0-9]*\)-.*/\1 &/p' \
           | sort -k1,1nr \
