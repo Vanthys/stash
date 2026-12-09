@@ -9,8 +9,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
-import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/ui/actions.dart';
 import '../../rust/api.dart' show typstMathToLatex;
 
 const _inlineTag = 'math-inline';
@@ -91,6 +91,7 @@ class NoteMarkdown extends StatelessWidget {
     final builder = _Builder(
       _Styles.of(Theme.of(context), compact: compact),
       typst: _usesTypst(nodes),
+      onLink: (link) => openLink(context, link.toString()),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -114,6 +115,7 @@ class NoteMarkdownSliver extends StatelessWidget {
     final builder = _Builder(
       _Styles.of(Theme.of(context), compact: false),
       typst: _usesTypst(nodes),
+      onLink: (link) => openLink(context, link.toString()),
     );
     return SliverList.builder(
       itemCount: nodes.length,
@@ -206,7 +208,10 @@ class _Builder {
   /// The note writes its math in Typst.
   final bool typst;
 
-  _Builder(this.styles, {required this.typst});
+  /// Opens a tapped link.
+  final void Function(Uri link) onLink;
+
+  _Builder(this.styles, {required this.typst, required this.onLink});
 
   bool get _selectable => !styles.compact;
 
@@ -493,8 +498,7 @@ class _Builder {
   }) {
     TapGestureRecognizer? recognizer() {
       if (link == null || !_selectable) return null;
-      final tap = TapGestureRecognizer()
-        ..onTap = () => launchUrl(link, mode: LaunchMode.externalApplication);
+      final tap = TapGestureRecognizer()..onTap = () => onLink(link);
       recognizers.add(tap);
       return tap;
     }
