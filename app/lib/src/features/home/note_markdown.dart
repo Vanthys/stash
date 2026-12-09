@@ -1,6 +1,7 @@
-// Markdown with TeX math, rendered from the `markdown` AST into plain text
+// Markdown with math, rendered from the `markdown` AST into plain text
 // widgets, so one SelectionArea selects across blocks. `$` follows Pandoc's
-// strict rules so "$5 and $10" stays text; invalid TeX falls back to its source.
+// strict rules so "$5 and $10" stays text. Math is LaTeX or Typst, decided per
+// note; formulas that don't parse fall back to their source.
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -10,15 +11,71 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../rust/api.dart' show typstMathToLatex;
+
 const _inlineTag = 'math-inline';
 const _blockTag = 'math-block';
 
 List<md.Node> _parse(String data) => md.Document(
   extensionSet: md.ExtensionSet.gitHubFlavored,
-  blockSyntaxes: [_MathBlockSyntax()],
+  blockSyntaxes: [_MathBlockSyntax(), _TypstDisplaySyntax()],
   inlineSyntaxes: [_MathInlineSyntax()],
   encodeHtml: false,
 ).parse(data);
+
+/// Typst math to LaTeX, `null` if it doesn't parse. The bridge in the app;
+/// widget tests, which run without it, swap it.
+@visibleForTesting
+String? Function(String typst) typstToLatex = (typst) =>
+    typstMathToLatex(typst: typst);
+
+final _translations = <String, String?>{};
+
+String? _latexFor(String typst) {
+  if (_translations.length > 1000) _translations.clear();
+  return _translations.putIfAbsent(typst, () => typstToLatex(typst));
+}
+
+/// A LaTeX command (`\frac`) or a braced attachment (`x_{12}`): Typst has
+/// neither, so a note with either writes LaTeX.
+final _latexMarker = RegExp(r'\\[A-Za-z]|[_^]\{');
+
+/// Whether a note writes its math in Typst. Notes without LaTeX commands or
+/// braced attachments do; the simple formulas both share render the same.
+bool noteUsesTypstMath(String data) => _usesTypst(_parse(data));
+
+bool _usesTypst(List<md.Node> nodes) {
+  var math = false;
+  var latex = false;
+  void visit(md.Node node) {
+    if (latex || node is! md.Element) return;
+    if (node.tag == _inlineTag || node.tag == _blockTag) {
+      math = true;
+      if (node.attributes['typst'] != 'true' &&
+          _latexMarker.hasMatch(node.textContent)) {
+        latex = true;
+      }
+      return;
+    }
+    node.children?.forEach(visit);
+  }
+
+  nodes.forEach(visit);
+  return math && !latex;
+}
+
+/// While set, formulas copy as LaTeX instead of as written.
+var _copyAsLatex = false;
+
+/// Runs [copy], a copy action of a selection, with formulas copied as LaTeX.
+void copyMathAsLatex(VoidCallback copy) {
+  _copyAsLatex = true;
+  try {
+    copy();
+  } finally {
+    _copyAsLatex = false;
+  }
+}
 
 /// A note in a box. [compact] is the card preview: no selection or links, and
 /// images aren't fetched so the grid makes no network requests.
@@ -30,12 +87,16 @@ class NoteMarkdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final builder = _Builder(_Styles.of(Theme.of(context), compact: compact));
+    final nodes = _parse(data);
+    final builder = _Builder(
+      _Styles.of(Theme.of(context), compact: compact),
+      typst: _usesTypst(nodes),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       spacing: builder.styles.blockSpacing,
-      children: builder.blocks(_parse(data)),
+      children: builder.blocks(nodes),
     );
   }
 }
@@ -49,8 +110,11 @@ class NoteMarkdownSliver extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final builder = _Builder(_Styles.of(Theme.of(context), compact: false));
     final nodes = _parse(data);
+    final builder = _Builder(
+      _Styles.of(Theme.of(context), compact: false),
+      typst: _usesTypst(nodes),
+    );
     return SliverList.builder(
       itemCount: nodes.length,
       itemBuilder: (context, i) {
@@ -139,7 +203,10 @@ bool _isBlock(md.Node node) =>
 class _Builder {
   final _Styles styles;
 
-  _Builder(this.styles);
+  /// The note writes its math in Typst.
+  final bool typst;
+
+  _Builder(this.styles, {required this.typst});
 
   bool get _selectable => !styles.compact;
 
@@ -180,6 +247,12 @@ class _Builder {
       case 'table':
         return _table(node);
       case _blockTag:
+        // `$ x $` on its own is Typst display math; in a LaTeX note it's text.
+        if (node.attributes['typst'] == 'true' && !typst) {
+          return _leaf(
+            _text([md.Text(node.attributes['source']!)], styles.body),
+          );
+        }
         return _leaf(_blockMath(node));
       default:
         return children.any(_isBlock)
@@ -364,10 +437,15 @@ class _Builder {
           );
   }
 
+  /// The formula's LaTeX, translated from Typst in a Typst note. `null` if it
+  /// doesn't translate.
+  String? _latex(String tex) => typst ? _latexFor(tex) : tex;
+
   Widget _blockMath(md.Element element) {
     final source = element.attributes['source']!;
+    final latex = _latex(element.textContent);
     final formula = _math(
-      element.textContent,
+      latex,
       display: true,
       style: styles.body,
       source: source,
@@ -377,6 +455,7 @@ class _Builder {
       child: Center(
         child: _MathSelection(
           source: source,
+          latex: latex == null ? null : '\$\$$latex\$\$',
           child: styles.compact
               ? FittedBox(fit: BoxFit.scaleDown, child: formula)
               : SingleChildScrollView(
@@ -462,13 +541,15 @@ class _Builder {
           );
         case _inlineTag:
           final source = node.attributes['source']!;
+          final latex = _latex(node.textContent);
           result.add(
             WidgetSpan(
               alignment: PlaceholderAlignment.middle,
               child: _MathSelection(
                 source: source,
+                latex: latex == null ? null : '\$$latex\$',
                 child: _math(
-                  node.textContent,
+                  latex,
                   display: node.attributes['display'] == 'true',
                   style: style,
                   source: source,
@@ -608,11 +689,12 @@ class _LineSelectionDelegate extends StaticSelectionContainerDelegate {
 }
 
 Widget _math(
-  String tex, {
+  String? tex, {
   required bool display,
   required TextStyle? style,
   required String source,
 }) {
+  if (tex == null) return Text(source, style: style);
   return Math.tex(
     tex,
     mathStyle: display ? MathStyle.display : MathStyle.text,
@@ -621,17 +703,20 @@ Widget _math(
   );
 }
 
-/// A formula that selects as a whole and copies as its source.
+/// A formula that selects as a whole and copies as its source, or as [latex]
+/// under [copyMathAsLatex].
 class _MathSelection extends SingleChildRenderObjectWidget {
   final String source;
+  final String? latex;
 
-  _MathSelection({required this.source, required Widget child})
+  _MathSelection({required this.source, this.latex, required Widget child})
     : super(child: SelectionContainer.disabled(child: child));
 
   @override
   _RenderMathSelection createRenderObject(BuildContext context) =>
       _RenderMathSelection(
         source: source,
+        latex: latex,
         registrar: SelectionContainer.maybeOf(context),
         color: _selectionColor(context),
       );
@@ -643,6 +728,7 @@ class _MathSelection extends SingleChildRenderObjectWidget {
   ) {
     renderObject
       ..source = source
+      ..latex = latex
       ..registrar = SelectionContainer.maybeOf(context)
       ..color = _selectionColor(context);
   }
@@ -656,6 +742,7 @@ class _RenderMathSelection extends RenderProxyBox
     with Selectable, SelectionRegistrant {
   _RenderMathSelection({
     required this.source,
+    required this.latex,
     required SelectionRegistrar? registrar,
     required this._color,
   }) {
@@ -663,6 +750,7 @@ class _RenderMathSelection extends RenderProxyBox
   }
 
   String source;
+  String? latex;
 
   Color _color;
   set color(Color value) {
@@ -697,8 +785,11 @@ class _RenderMathSelection extends RenderProxyBox
   List<Rect> get boundingBoxes => [Offset.zero & size];
 
   @override
-  SelectedContent? getSelectedContent() =>
-      _geometry.hasSelection ? SelectedContent(plainText: source) : null;
+  SelectedContent? getSelectedContent() => _geometry.hasSelection
+      ? SelectedContent(
+          plainText: _copyAsLatex && latex != null ? latex! : source,
+        )
+      : null;
 
   @override
   SelectedContentRange? getSelection() => _geometry.hasSelection
@@ -915,5 +1006,48 @@ class _MathBlockSyntax extends md.BlockSyntax {
     var tex = source.trim();
     tex = tex.substring(2, tex.length - close.length).trim();
     return md.Element.text(_blockTag, tex)..attributes['source'] = source;
+  }
+}
+
+/// Typst display math: a paragraph that opens with `$` and a space or line
+/// end and closes with ` $`, as in `$ x^2 $`. Prices like "$ 12 or $ 15"
+/// don't close that way.
+class _TypstDisplaySyntax extends md.BlockSyntax {
+  static final _open = RegExp(r'^ {0,3}\$(\s|$)');
+
+  @override
+  RegExp get pattern => _open;
+
+  @override
+  bool canParse(md.BlockParser parser) => _lineCount(parser) != null;
+
+  int? _lineCount(md.BlockParser parser) {
+    if (!_open.hasMatch(parser.current.content)) return null;
+    for (var ahead = 0; ; ahead++) {
+      final line = ahead == 0 ? parser.current : parser.peek(ahead);
+      if (line == null || line.content.trim().isEmpty) return null;
+      final text = line.content.trimRight();
+      final closes = RegExp(r'\s\$$').hasMatch(text) && text.trim() != r'$';
+      if (closes || (ahead > 0 && text.trim() == r'$')) {
+        return ahead + 1;
+      }
+    }
+  }
+
+  @override
+  md.Node? parse(md.BlockParser parser) {
+    final count = _lineCount(parser)!;
+    final lines = <String>[];
+    for (var i = 0; i < count; i++) {
+      lines.add(parser.current.content);
+      parser.advance();
+    }
+    final source = lines.join('\n');
+    final trimmed = source.trim();
+    final body = trimmed.substring(1, trimmed.length - 1).trim();
+    if (body.isEmpty) return md.Element.text('p', source);
+    return md.Element.text(_blockTag, body)
+      ..attributes['source'] = source
+      ..attributes['typst'] = 'true';
   }
 }

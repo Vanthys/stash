@@ -1,0 +1,11 @@
+[package]
+name = "stash-typst-math"
+description = "Typst math to LaTeX, for rendering notes written in Typst math."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+typst-syntax = "0.15.1"
+codex = "0.3.0"

@@ -313,6 +313,11 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
           Expanded(
             // One selection area, so a selection runs across the note's blocks.
             child: SelectionArea(
+              contextMenuBuilder: (context, region) => _selectionMenu(
+                region,
+                typstMath:
+                    item.kind != ItemKind.link && noteUsesTypstMath(item.text),
+              ),
               child: CustomScrollView(
                 slivers: [
                   const SliverToBoxAdapter(child: SizedBox(height: 8)),
@@ -338,6 +343,31 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
           ),
         ],
       ),
+    );
+  }
+
+  /// The usual selection menu, plus "Copy as LaTeX" in a note with Typst math.
+  static Widget _selectionMenu(
+    SelectableRegionState region, {
+    required bool typstMath,
+  }) {
+    final items = [...region.contextMenuButtonItems];
+    final copy = items.indexWhere(
+      (item) => item.type == ContextMenuButtonType.copy,
+    );
+    if (typstMath && copy != -1 && items[copy].onPressed != null) {
+      final onCopy = items[copy].onPressed!;
+      items.insert(
+        copy + 1,
+        ContextMenuButtonItem(
+          label: 'Copy as LaTeX',
+          onPressed: () => copyMathAsLatex(onCopy),
+        ),
+      );
+    }
+    return AdaptiveTextSelectionToolbar.buttonItems(
+      anchors: region.contextMenuAnchors,
+      buttonItems: items,
     );
   }
 
