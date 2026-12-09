@@ -1,4 +1,5 @@
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// A text controller that styles a note's source as it's typed: larger
@@ -46,7 +47,7 @@ enum SourceKind {
 
   /// A fenced or indented code block, from its first line to its last. The
   /// field paints its background across the full width; see
-  /// [NoteSourceBlocks].
+  /// [NoteSourceField].
   codeBlock,
   math,
   link,
@@ -532,23 +533,25 @@ TextStyle? _style(List<SourceMark> active, bool composing, _Palette palette) {
   );
 }
 
-/// Paints the background of code blocks behind the text field in [child],
-/// across its full width, as a span's background covers only the glyphs.
-class NoteSourceBlocks extends StatefulWidget {
+/// Wraps the text field editing a note's source, in [child]: paints code
+/// block backgrounds across its full width, as a span's background covers
+/// only the glyphs, and makes Tab and Shift+Tab indent list items. Give the
+/// field [ListContinuation] too, so Enter continues lists.
+class NoteSourceField extends StatefulWidget {
   final NoteSourceController controller;
   final Widget child;
 
-  const NoteSourceBlocks({
+  const NoteSourceField({
     super.key,
     required this.controller,
     required this.child,
   });
 
   @override
-  State<NoteSourceBlocks> createState() => _NoteSourceBlocksState();
+  State<NoteSourceField> createState() => _NoteSourceFieldState();
 }
 
-class _NoteSourceBlocksState extends State<NoteSourceBlocks> {
+class _NoteSourceFieldState extends State<NoteSourceField> {
   final _paintKey = GlobalKey();
   final _scrolled = ValueNotifier(0);
 
@@ -573,7 +576,20 @@ class _NoteSourceBlocksState extends State<NoteSourceBlocks> {
           Theme.of(context).colorScheme.surfaceContainerHighest,
           Listenable.merge([widget.controller, _scrolled]),
         ),
-        child: widget.child,
+        child: Shortcuts(
+          shortcuts: const {
+            SingleActivator(LogicalKeyboardKey.tab): _IndentIntent(
+              deeper: true,
+            ),
+            SingleActivator(LogicalKeyboardKey.tab, shift: true): _IndentIntent(
+              deeper: false,
+            ),
+          },
+          child: Actions(
+            actions: {_IndentIntent: _IndentAction(widget.controller)},
+            child: widget.child,
+          ),
+        ),
       ),
     );
   }
@@ -655,4 +671,174 @@ class _BlockPainter extends CustomPainter {
   @override
   bool shouldRepaint(_BlockPainter old) =>
       old.controller != controller || old.color != color;
+}
+
+/// A list item's start: quote markers and indentation, the bullet or
+/// number, the space after it and a task box.
+final _itemPrefix = RegExp(
+  r'^([ \t]*(?:>[ \t]?)*[ \t]*)(?:([-*+])|(\d{1,9})([.)]))([ \t]+)(\[[ xX]\][ \t]+)?',
+);
+final _quotePrefix = RegExp(r'^[ \t]*(?:>[ \t]?)+');
+
+/// Continues a list or quote when Enter is pressed in one: the new line
+/// starts with the next bullet, number or `>`. Enter in an empty item ends
+/// the list instead, as in most editors. Not inside code blocks.
+class ListContinuation extends TextInputFormatter {
+  const ListContinuation();
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue old,
+    TextEditingValue value,
+  ) {
+    final selection = old.selection;
+    if (!selection.isValid ||
+        !selection.isCollapsed ||
+        (old.composing.isValid && !old.composing.isCollapsed)) {
+      return value;
+    }
+    final caret = selection.start;
+    final text = old.text;
+    // Only a single line break typed at the caret.
+    if (value.text.length != text.length + 1 ||
+        value.text != '${text.substring(0, caret)}\n${text.substring(caret)}') {
+      return value;
+    }
+    final lineStart = caret == 0 ? 0 : text.lastIndexOf('\n', caret - 1) + 1;
+    var lineEnd = text.indexOf('\n', caret);
+    if (lineEnd < 0) lineEnd = text.length;
+    final line = text.substring(lineStart, lineEnd);
+
+    String? next;
+    int prefixLength;
+    final item = _itemPrefix.firstMatch(line);
+    if (item != null) {
+      prefixLength = item.end;
+      final number = item[3];
+      next =
+          item[1]! +
+          (number == null ? item[2]! : '${int.parse(number) + 1}${item[4]}') +
+          item[5]! +
+          (item[6] == null ? '' : '[ ] ');
+    } else {
+      final quote = _quotePrefix.firstMatch(line);
+      if (quote == null) return value;
+      prefixLength = quote.end;
+      next = quote[0]!;
+    }
+    // A break inside the marker itself stays a plain break.
+    if (caret < lineStart + prefixLength) return value;
+    final inCode = scanNoteSource(text).any(
+      (m) =>
+          m.kind == SourceKind.codeBlock && m.start <= caret && caret <= m.end,
+    );
+    if (inCode) return value;
+
+    if (line.substring(prefixLength).trim().isEmpty) {
+      // An empty item: drop its marker and end the list there.
+      final keep = item == null ? '' : _quotePrefix.stringMatch(item[1]!) ?? '';
+      return TextEditingValue(
+        text: text.replaceRange(lineStart, lineEnd, keep),
+        selection: TextSelection.collapsed(offset: lineStart + keep.length),
+      );
+    }
+    final inserted = '\n$next';
+    return TextEditingValue(
+      text: text.replaceRange(caret, caret, inserted),
+      selection: TextSelection.collapsed(offset: caret + inserted.length),
+    );
+  }
+}
+
+/// [value] with every list item in its selection indented one level, or
+/// outdented for [deeper] false. Null if the selection has no list item, so
+/// Tab keeps its usual meaning there.
+TextEditingValue? indentListItems(
+  TextEditingValue value, {
+  required bool deeper,
+}) {
+  final selection = value.selection;
+  if (!selection.isValid) return null;
+  final text = value.text;
+  final first = selection.start == 0
+      ? 0
+      : text.lastIndexOf('\n', selection.start - 1) + 1;
+  final edits = <(int, int, String)>[]; // offset, removed, inserted
+  var lineStart = first;
+  while (true) {
+    var lineEnd = text.indexOf('\n', lineStart);
+    if (lineEnd < 0) lineEnd = text.length;
+    final item = _itemPrefix.firstMatch(text.substring(lineStart, lineEnd));
+    if (item != null) {
+      // Deep enough to nest under an item of the same kind above.
+      final unit = item[3] == null ? 2 : item[3]!.length + 2;
+      final at = lineStart + (_quotePrefix.stringMatch(item[1]!) ?? '').length;
+      if (deeper) {
+        edits.add((at, 0, ' ' * unit));
+      } else {
+        var spaces = 0;
+        while (spaces < unit &&
+            at + spaces < lineEnd &&
+            text[at + spaces] == ' ') {
+          spaces++;
+        }
+        if (spaces > 0) edits.add((at, spaces, ''));
+      }
+    }
+    if (lineEnd >= selection.end || lineEnd >= text.length) break;
+    lineStart = lineEnd + 1;
+  }
+  if (edits.isEmpty) {
+    final anyItem = _itemPrefix.hasMatch(
+      text.substring(first, _lineEndAt(text, selection.end)),
+    );
+    return anyItem ? value : null;
+  }
+  var result = text;
+  var base = selection.baseOffset;
+  var extent = selection.extentOffset;
+  int shift(int offset, int at, int removed, int added) {
+    if (offset <= at) return offset;
+    if (offset < at + removed) return at;
+    return offset - removed + added;
+  }
+
+  for (final (at, removed, inserted) in edits.reversed) {
+    result = result.replaceRange(at, at + removed, inserted);
+    base = shift(base, at, removed, inserted.length);
+    extent = shift(extent, at, removed, inserted.length);
+  }
+  return TextEditingValue(
+    text: result,
+    selection: TextSelection(baseOffset: base, extentOffset: extent),
+  );
+}
+
+int _lineEndAt(String text, int offset) {
+  final end = text.indexOf('\n', offset);
+  return end < 0 ? text.length : end;
+}
+
+class _IndentIntent extends Intent {
+  final bool deeper;
+
+  const _IndentIntent({required this.deeper});
+}
+
+class _IndentAction extends Action<_IndentIntent> {
+  final TextEditingController controller;
+
+  _IndentAction(this.controller);
+
+  // Disabled outside lists, so Tab moves the focus there as usual.
+  @override
+  bool isEnabled(_IndentIntent intent) =>
+      indentListItems(controller.value, deeper: intent.deeper) != null;
+
+  @override
+  Object? invoke(_IndentIntent intent) {
+    final indented = indentListItems(controller.value, deeper: intent.deeper);
+    if (indented != null) controller.value = indented;
+    return null;
+  }
 }

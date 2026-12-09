@@ -118,7 +118,7 @@ void main() {
           home: Scaffold(
             body: SizedBox(
               width: 400,
-              child: NoteSourceBlocks(
+              child: NoteSourceField(
                 controller: controller,
                 child: TextField(controller: controller, maxLines: null),
               ),
@@ -129,7 +129,7 @@ void main() {
       final painter = tester.renderObject(
         find
             .descendant(
-              of: find.byType(NoteSourceBlocks),
+              of: find.byType(NoteSourceField),
               matching: find.byType(CustomPaint),
             )
             .first,
@@ -137,7 +137,7 @@ void main() {
       final editable = tester.allRenderObjects
           .whereType<RenderEditable>()
           .first;
-      final origin = tester.getTopLeft(find.byType(NoteSourceBlocks));
+      final origin = tester.getTopLeft(find.byType(NoteSourceField));
       double top(int offset) =>
           editable
               .localToGlobal(

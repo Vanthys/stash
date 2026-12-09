@@ -120,10 +120,11 @@ class _ComposeSheetState extends State<_ComposeSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  NoteSourceBlocks(
+                  NoteSourceField(
                     controller: _textController,
                     child: TextField(
                       controller: _textController,
+                      inputFormatters: const [ListContinuation()],
                       minLines: 3,
                       maxLines: 8,
                       autofocus: true,

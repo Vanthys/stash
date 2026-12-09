@@ -209,10 +209,11 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
         body: Padding(
           padding: const EdgeInsets.all(16),
           child: _NoteTextScale(
-            child: NoteSourceBlocks(
+            child: NoteSourceField(
               controller: _editController!,
               child: TextField(
                 controller: _editController,
+                inputFormatters: const [ListContinuation()],
                 autofocus: true,
                 enabled: !_saving,
                 expands: true,
