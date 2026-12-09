@@ -92,12 +92,7 @@ class StashApp extends StatelessWidget {
               systemScheme: system?.dark,
             ),
             themeMode: themeSettings.effectiveThemeMode,
-            // Gives flutter_markdown_plus, still on package:flutter/material.dart, our theme.
-            // Drop once it moves to material_ui.
-            builder: (context, child) => WindowFrame(
-              // ignore: deprecated_member_use
-              child: MaterialUiCompatibilityBridge(child: child!),
-            ),
+            builder: (context, child) => WindowFrame(child: child!),
             home: const _Root(),
           );
         },

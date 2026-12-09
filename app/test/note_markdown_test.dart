@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +22,7 @@ int _formulas(WidgetTester tester) => find.byType(Math).evaluate().length;
 
 void main() {
   _largeNoteTests();
+  _copyTests();
   testWidgets('inline and display math render', (tester) async {
     await _pump(
       tester,
@@ -112,6 +114,83 @@ void main() {
   );
 }
 
+/// Selects the whole note with Ctrl+A, copies it with Ctrl+C and returns the
+/// clipboard text.
+Future<String?> _copyAll(WidgetTester tester, String data) async {
+  String? clipboard;
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    SystemChannels.platform,
+    (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboard = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    },
+  );
+  addTearDown(
+    () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      null,
+    ),
+  );
+  final focus = FocusNode();
+  addTearDown(focus.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: SelectionArea(
+          focusNode: focus,
+          child: CustomScrollView(slivers: [NoteMarkdownSliver(data: data)]),
+        ),
+      ),
+    ),
+  );
+  focus.requestFocus();
+  await tester.pump();
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pump();
+  return clipboard;
+}
+
+void _copyTests() {
+  testWidgets('a selection copies across blocks, one line each', (
+    tester,
+  ) async {
+    expect(
+      await _copyAll(tester, '# Title\n\nFirst paragraph.\n\nSecond one.'),
+      'Title\nFirst paragraph.\nSecond one.\n',
+    );
+  });
+
+  testWidgets('math copies as its source', (tester) async {
+    expect(
+      await _copyAll(tester, 'Inline \$x^2\$ here.\n\n\$\$\n\\int f\n\$\$'),
+      'Inline \$x^2\$ here.\n\$\$\n\\int f\n\$\$\n',
+    );
+  });
+
+  testWidgets('list items copy with their markers', (tester) async {
+    expect(
+      await _copyAll(tester, '- one\n- two\n\n1. first'),
+      '• one\n• two\n1. first\n',
+    );
+  });
+
+  testWidgets('tasks, tables and code blocks render', (tester) async {
+    await _pump(
+      tester,
+      '- [x] done\n- [ ] open\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\n```\ncode here\n```',
+    );
+    expect(find.byIcon(Icons.check_box_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.check_box_outline_blank), findsOneWidget);
+    expect(find.byType(Table), findsOneWidget);
+    expect(find.text('code here'), findsOneWidget);
+  });
+}
+
 void _largeNoteTests() {
   group('notePreview', () {
     test('short text is untouched', () {
@@ -155,8 +234,11 @@ void _largeNoteTests() {
       find.textContaining('Paragraph 299 ', findRichText: true),
       findsNothing,
     );
-    await tester.drag(find.byType(CustomScrollView), const Offset(0, -100000));
-    await tester.pump();
+    await tester.scrollUntilVisible(
+      find.textContaining('Paragraph 299 ', findRichText: true),
+      2000,
+      scrollable: find.byType(Scrollable),
+    );
     expect(
       find.textContaining('Paragraph 299 ', findRichText: true),
       findsOneWidget,
