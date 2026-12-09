@@ -92,8 +92,7 @@ val releaseKey: Map<String, String>? = rootProject.file("key.properties")
 
 android {
     namespace = "com.vanthys.stash"
-    // receive_sharing_intent 1.9 needs 37; Flutter defaults to 36.
-    compileSdk = 37
+    compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
