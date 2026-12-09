@@ -2,8 +2,10 @@ package com.vanthys.stash
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
+import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -18,8 +20,23 @@ class MainActivity : FlutterActivity() {
     // without it Android drops the multicast packets mDNS uses.
     private var multicastLock: WifiManager.MulticastLock? = null
 
+    private var shares: ShareReceiver? = null
+
+    // Whether the launch intent is a new share: not when Android restores the
+    // activity or it's reopened from recents, which deliver the old intent.
+    private var launchedWithNewIntent = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        launchedWithNewIntent = savedInstanceState == null &&
+            (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+        super.onCreate(savedInstanceState)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        shares = ShareReceiver(this, flutterEngine.dartExecutor.binaryMessenger).also {
+            if (launchedWithNewIntent) it.receive(intent)
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "stash/app_icon")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -49,6 +66,12 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        shares?.receive(intent)
     }
 
     override fun onDestroy() {
