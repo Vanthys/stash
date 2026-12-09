@@ -36,7 +36,7 @@ fn fractions_drop_grouping_parentheses() {
 fn attachments() {
     check("x^2", "x^{2}");
     check("x_(i+1)^n", "x_{i+1}^{n}");
-    check("f'(x)", r"f'\left(x\right)");
+    check("f'(x)", "f'(x)");
     check("sum_(i=1)^n i", r"\sum _{i=1}^{n} i");
     check("lim_(x -> 0) f", r"\lim _{x \to  0} f");
 }
@@ -49,10 +49,17 @@ fn roots() {
 
 #[test]
 fn delimiters_scale() {
-    check("(a + b)", r"\left(a + b\right)");
-    check("{x}", r"\left\{x\right\}");
-    check("abs(x)", r"\left|x\right|");
-    check("norm(v)", r"\left\|v\right\|");
+    // Plain brackets around a line's height, so `f(x)` has no gap.
+    check("(a + b)", "(a + b)");
+    check("{x}", r"\{x\}");
+    check("abs(x)", "|x|");
+    check("norm(v)", r"\|v\|");
+    check("(x <- y)", r"(x \leftarrow y)");
+    // Growing ones around tall content, or when `lr` asks.
+    check("(a/b)", r"\left(\frac {a}{b}\right)");
+    check("abs(1/x)", r"\left|\frac {1}{x}\right|");
+    check("[sum_i x_i]", r"\left[\sum _{i} x_{i}\right]");
+    check("lr((a))", r"\left(a\right)");
 }
 
 #[test]
@@ -65,7 +72,7 @@ fn matrices_vectors_and_cases() {
     );
     check(
         r#"f(x) = cases(1 "if" x > 0, 0 "else")"#,
-        r"f\left(x\right) = \begin{cases}1 \text{if} x > 0 \\ 0 \text{else}\end{cases}",
+        r"f(x) = \begin{cases}1 \text{ if } x > 0 \\ 0 \text{ else}\end{cases}",
     );
 }
 
@@ -76,12 +83,14 @@ fn accents_styles_and_operators() {
     check("bb(R)", r"\mathbb {R}");
     check("cal(A)", r"\mathcal {A}");
     check("sin x + cos(y)", r"\sin x + \cos (y)");
-    check(r#"op("rank") A"#, r"\operatorname{\text{rank}} A");
+    check(r#"op("rank") A"#, r"\operatorname{rank} A");
 }
 
 #[test]
 fn text_and_alignment() {
-    check(r#"x "and" y"#, r"x \text{and} y");
+    // A quoted word stands apart from letters, not from `=`.
+    check(r#"x "and" y"#, r"x \text{ and } y");
+    check(r#""speed" = d/t"#, r"\text{speed} = \frac {d}{t}");
     check(r"a &= b \ &= c", r"\begin{aligned}a & = b \\ & = c\end{aligned}");
     check(r"\$ 5", r"\$ 5");
 }

@@ -26,9 +26,7 @@ pub fn to_latex(typst: &str) -> Result<String, String> {
     if aligned {
         out.push(r"\begin{aligned}");
     }
-    for expr in math.exprs() {
-        out.expr(expr)?;
-    }
+    out.row(math.exprs())?;
     if aligned {
         out.push(r"\end{aligned}");
     }
@@ -38,6 +36,8 @@ pub fn to_latex(typst: &str) -> Result<String, String> {
 #[derive(Default)]
 struct Writer {
     buf: String,
+    /// Set by `lr(…)`: the next brackets grow even around short content.
+    stretch: bool,
 }
 
 type Result2 = Result<(), String>;
@@ -80,11 +80,7 @@ impl Writer {
     fn group(&mut self, expr: Expr) -> Result2 {
         self.push("{");
         match expr {
-            Expr::Math(math) if math.was_deparenthesized() => {
-                for inner in math.exprs() {
-                    self.expr(inner)?;
-                }
-            }
+            Expr::Math(math) if math.was_deparenthesized() => self.row(math.exprs())?,
             _ => self.expr(expr)?,
         }
         self.push("}");
@@ -97,12 +93,8 @@ impl Writer {
             Expr::Linebreak(_) => self.push(r" \\ "),
             Expr::Escape(escape) => self.char(escape.get()),
             Expr::Text(text) => self.text(text.get()),
-            Expr::Str(string) => self.text_mode(&string.get()),
-            Expr::Math(math) => {
-                for inner in math.exprs() {
-                    self.expr(inner)?;
-                }
-            }
+            Expr::Str(string) => self.text_mode(&string.get(), false, false),
+            Expr::Math(math) => self.row(math.exprs())?,
             Expr::MathText(text) => match text.get() {
                 ast::MathTextKind::Number(n) => self.push(n),
                 ast::MathTextKind::Grapheme(g) => self.text(g),
@@ -142,13 +134,9 @@ impl Writer {
                 }
             }
             Expr::MathDelimited(delimited) => {
-                self.push(r"\left");
-                self.delimiter(delimited.open())?;
-                for inner in delimited.body().exprs() {
-                    self.expr(inner)?;
-                }
-                self.push(r"\right");
-                self.delimiter(delimited.close())?;
+                let open = delimiter(delimited.open());
+                let close = delimiter(delimited.close());
+                self.delimited(&open, &close, |w| w.row(delimited.body().exprs()))?;
             }
             Expr::MathCall(call) => self.call(call)?,
             other => {
@@ -167,25 +155,39 @@ impl Writer {
         }
     }
 
-    fn delimiter(&mut self, expr: Expr) -> Result2 {
-        let text = expr.to_untyped().full_text();
-        let text = match text.as_str() {
-            "" => ".",
-            "{" => r"\{",
-            "}" => r"\}",
-            "⟨" | "angle.l" => r"\langle ",
-            "⟩" | "angle.r" => r"\rangle ",
-            "‖" | "||" => r"\| ",
-            "⌊" => r"\lfloor ",
-            "⌋" => r"\rfloor ",
-            "⌈" => r"\lceil ",
-            "⌉" => r"\rceil ",
-            "⟦" | "[|" => r"[\![",
-            "⟧" | "|]" => r"]\!]",
-            other => other,
+    /// A row of math. Typst sets a quoted word apart from the letters next
+    /// to it, as in `x "if" x > 0`; LaTeX needs those spaces written out.
+    fn row<'a>(&mut self, exprs: impl Iterator<Item = Expr<'a>>) -> Result2 {
+        let exprs: Vec<Expr> = exprs.collect();
+        let neighbour = |e: &&Expr| !matches!(e, Expr::Space(_));
+        for (i, expr) in exprs.iter().enumerate() {
+            match expr {
+                Expr::Str(string) if string.get().chars().count() > 1 => {
+                    let before = exprs[..i].iter().rev().find(neighbour).is_some_and(word_like);
+                    let after = exprs[i + 1..].iter().find(neighbour).is_some_and(word_like);
+                    self.text_mode(&string.get(), before, after);
+                }
+                _ => self.expr(*expr)?,
+            }
         }
-        .to_string();
-        self.push(&text);
+        Ok(())
+    }
+
+    /// `body` between `open` and `close`. Typst grows brackets to fit what
+    /// they hold; LaTeX's `\left`/`\right` would also space them away from a
+    /// function name, as in `f (x)`, so they're used only around tall content
+    /// or when `lr` asks.
+    fn delimited(&mut self, open: &str, close: &str, body: impl FnOnce(&mut Self) -> Result2) -> Result2 {
+        let stretch = std::mem::take(&mut self.stretch);
+        let mark = self.buf.len();
+        body(self)?;
+        let inner = self.buf.split_off(mark);
+        if stretch || is_tall(&inner) {
+            let or_none = |d: &str| if d.is_empty() { ".".to_string() } else { d.to_string() };
+            write!(self.buf, r"\left{}{inner}\right{}", or_none(open), or_none(close)).unwrap();
+        } else {
+            write!(self.buf, "{open}{inner}{close}").unwrap();
+        }
         Ok(())
     }
 
@@ -261,9 +263,13 @@ impl Writer {
         }
     }
 
-    /// `"quoted"` text in Typst math: upright, as in `\text{…}`.
-    fn text_mode(&mut self, text: &str) {
+    /// `"quoted"` text in Typst math: upright, as in `\text{…}`, with a space
+    /// on the sides given.
+    fn text_mode(&mut self, text: &str, space_before: bool, space_after: bool) {
         self.push(r"\text{");
+        if space_before {
+            self.push(" ");
+        }
         for c in text.chars() {
             match c {
                 '{' | '}' | '#' | '%' | '&' | '$' | '_' => {
@@ -275,6 +281,9 @@ impl Writer {
                 '^' => self.push(r"\textasciicircum{}"),
                 c => self.buf.push(c),
             }
+        }
+        if space_after {
+            self.push(" ");
         }
         self.push("}");
     }
@@ -306,19 +315,32 @@ impl Writer {
                 self.group(args.pos(0)?)?;
                 self.group(args.pos(1)?)?;
             }
-            "abs" => self.wrap(r"\left|", r"\right|", args.pos(0)?)?,
-            "norm" => self.wrap(r"\left\|", r"\right\|", args.pos(0)?)?,
-            "floor" => self.wrap(r"\left\lfloor ", r"\right\rfloor ", args.pos(0)?)?,
-            "ceil" => self.wrap(r"\left\lceil ", r"\right\rceil ", args.pos(0)?)?,
-            "round" => self.wrap(r"\left\lfloor ", r"\right\rceil ", args.pos(0)?)?,
-            "lr" | "limits" | "scripts" => self.expr(args.pos(0)?)?,
+            "abs" => self.wrap("|", "|", args.pos(0)?)?,
+            "norm" => self.wrap(r"\|", r"\|", args.pos(0)?)?,
+            "floor" => self.wrap(r"\lfloor ", r"\rfloor ", args.pos(0)?)?,
+            "ceil" => self.wrap(r"\lceil ", r"\rceil ", args.pos(0)?)?,
+            "round" => self.wrap(r"\lfloor ", r"\rceil ", args.pos(0)?)?,
+            "lr" => {
+                self.stretch = true;
+                let result = self.expr(args.pos(0)?);
+                self.stretch = false;
+                result?;
+            }
+            "limits" | "scripts" => self.expr(args.pos(0)?)?,
             "display" => self.style("displaystyle", args.pos(0)?)?,
             "inline" => self.style("textstyle", args.pos(0)?)?,
             "script" => self.style("scriptstyle", args.pos(0)?)?,
             "sscript" => self.style("scriptscriptstyle", args.pos(0)?)?,
             "op" => {
-                self.push(r"\operatorname");
-                self.group(args.pos(0)?)?;
+                let name = args.pos(0)?;
+                if let Some(text) = quoted(name) {
+                    self.push(r"\operatorname{");
+                    self.text(&text);
+                    self.push("}");
+                } else {
+                    self.push(r"\operatorname");
+                    self.group(name)?;
+                }
             }
             "vec" => {
                 let delim = args.named("delim").unwrap_or_else(|| "(".into());
@@ -379,10 +401,7 @@ impl Writer {
     }
 
     fn wrap(&mut self, open: &str, close: &str, expr: Expr) -> Result2 {
-        self.push(open);
-        self.expr(expr)?;
-        self.push(close);
-        Ok(())
+        self.delimited(open, close, |w| w.expr(expr))
     }
 
     fn style(&mut self, command: &str, expr: Expr) -> Result2 {
@@ -417,6 +436,85 @@ impl Writer {
         }
         write!(self.buf, r"\end{{{env}}}").unwrap();
         Ok(())
+    }
+}
+
+/// LaTeX for a Typst bracket, or nothing for a missing one.
+fn delimiter(expr: Expr) -> String {
+    let text = expr.to_untyped().full_text();
+    match text.as_str() {
+        "{" => r"\{",
+        "}" => r"\}",
+        "⟨" | "angle.l" => r"\langle ",
+        "⟩" | "angle.r" => r"\rangle ",
+        "‖" | "||" => r"\| ",
+        "⌊" => r"\lfloor ",
+        "⌋" => r"\rfloor ",
+        "⌈" => r"\lceil ",
+        "⌉" => r"\rceil ",
+        "⟦" | "[|" => r"[\![",
+        "⟧" | "|]" => r"]\!]",
+        other => other,
+    }
+    .to_string()
+}
+
+/// Commands that make content taller than a line, so brackets around it grow.
+const TALL: &[&str] = &[
+    "frac",
+    "binom",
+    "begin",
+    "sum",
+    "prod",
+    "coprod",
+    "int",
+    "iint",
+    "iiint",
+    "oint",
+    "bigcup",
+    "bigcap",
+    "bigoplus",
+    "bigotimes",
+    "bigvee",
+    "bigwedge",
+    "overbrace",
+    "underbrace",
+    "left",
+    "displaystyle",
+];
+
+fn is_tall(latex: &str) -> bool {
+    latex.split('\\').skip(1).any(|rest| {
+        let name: String = rest.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+        TALL.contains(&name.as_str())
+    })
+}
+
+/// Whether a quoted word next to `expr` gets a space between them: not next
+/// to an operator or a relation, which bring their own spacing.
+fn word_like(expr: &Expr) -> bool {
+    match expr {
+        Expr::MathShorthand(_) | Expr::MathAlignPoint(_) | Expr::Linebreak(_) => false,
+        Expr::MathText(text) => match text.get() {
+            ast::MathTextKind::Number(_) => true,
+            ast::MathTextKind::Grapheme(g) => g.chars().all(char::is_alphanumeric),
+        },
+        _ => true,
+    }
+}
+
+/// The text of `"quoted"`, also when Typst wraps it as an argument.
+fn quoted(expr: Expr) -> Option<String> {
+    match expr {
+        Expr::Str(string) => Some(string.get().to_string()),
+        Expr::Math(math) => {
+            let mut items = math.exprs().filter(|e| !matches!(e, Expr::Space(_)));
+            match (items.next(), items.next()) {
+                (Some(only), None) => quoted(only),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
