@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
+import '../home/note_source.dart';
 
 /// Whether a compose sheet is showing, so the tray and paste don't stack a
 /// second one.
@@ -44,7 +45,7 @@ const _ttlPresets = [
 ];
 
 class _ComposeSheetState extends State<_ComposeSheet> {
-  late final _textController = TextEditingController(text: widget.initialText);
+  late final _textController = NoteSourceController(text: widget.initialText);
   final List<PlatformFile> _files = [];
 
   /// Each file as its own item in one group, instead of one item with all files.
@@ -119,14 +120,17 @@ class _ComposeSheetState extends State<_ComposeSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  TextField(
+                  NoteSourceBlocks(
                     controller: _textController,
-                    minLines: 3,
-                    maxLines: 8,
-                    autofocus: true,
-                    decoration: const InputDecoration(
-                      hintText: 'Write a note or paste a link...',
-                      border: OutlineInputBorder(),
+                    child: TextField(
+                      controller: _textController,
+                      minLines: 3,
+                      maxLines: 8,
+                      autofocus: true,
+                      decoration: const InputDecoration(
+                        hintText: 'Write a note or paste a link...',
+                        border: OutlineInputBorder(),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 12),

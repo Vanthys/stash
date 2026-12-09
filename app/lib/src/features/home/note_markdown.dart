@@ -325,6 +325,8 @@ class _Builder {
       checked = box.attributes.containsKey('checked');
       children = children.skip(1).toList();
     }
+    // `1.  Bird` leaves the extra space on the text; the marker spaces it.
+    children = _trimStart(children);
     final markerWidget = checked == null
         ? Text('$marker ', style: styles.body.copyWith(color: styles.muted))
         : Icon(
@@ -342,6 +344,22 @@ class _Builder {
         Expanded(child: _column(_mixed(children))),
       ],
     );
+  }
+
+  static List<md.Node> _trimStart(List<md.Node> nodes) {
+    switch (nodes.firstOrNull) {
+      case md.Text(:final text) when text.startsWith(RegExp(r'\s')):
+        return [md.Text(text.trimLeft()), ...nodes.skip(1)];
+      case md.Element(tag: 'p', :final children?) && final p:
+        final trimmed = _trimStart(children);
+        if (identical(trimmed, children)) return nodes;
+        return [
+          md.Element('p', trimmed)..attributes.addAll(p.attributes),
+          ...nodes.skip(1),
+        ];
+      default:
+        return nodes;
+    }
   }
 
   Widget _codeBlock(String source) {

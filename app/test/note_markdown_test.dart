@@ -27,6 +27,14 @@ void main() {
   _largeNoteTests();
   _copyTests();
   _typstTests();
+
+  testWidgets('list items drop the padding after their number', (tester) async {
+    await _pump(tester, '1.  Bird\n2.  McHale\n\n- [ ]  task');
+    final texts = tester
+        .widgetList<RichText>(find.byType(RichText))
+        .map((t) => t.text.toPlainText());
+    expect(texts, containsAll(['Bird', 'McHale', 'task']));
+  });
   testWidgets('inline and display math render', (tester) async {
     await _pump(
       tester,

@@ -15,6 +15,7 @@ import 'burn_badge.dart';
 import 'item_status.dart';
 import 'link_preview_card.dart';
 import 'note_markdown.dart';
+import 'note_source.dart';
 
 /// An item's text and attachments. The text is editable; attachments are fixed once sent.
 class ItemViewerPage extends StatefulWidget {
@@ -31,7 +32,7 @@ class ItemViewerPage extends StatefulWidget {
 }
 
 class _ItemViewerPageState extends State<ItemViewerPage> {
-  TextEditingController? _editController;
+  NoteSourceController? _editController;
 
   /// Compared on save to detect a concurrent edit from another device.
   String _editBase = '';
@@ -67,7 +68,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
 
   void _startEditing() {
     _editBase = _text;
-    _editController = TextEditingController(text: _editBase)
+    _editController = NoteSourceController(text: _editBase)
       ..addListener(() => setState(() {}));
   }
 
@@ -208,18 +209,21 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
         body: Padding(
           padding: const EdgeInsets.all(16),
           child: _NoteTextScale(
-            child: TextField(
-              controller: _editController,
-              autofocus: true,
-              enabled: !_saving,
-              expands: true,
-              maxLines: null,
-              keyboardType: TextInputType.multiline,
-              textAlignVertical: TextAlignVertical.top,
-              decoration: InputDecoration.collapsed(
-                hintText: item.attachments.isEmpty
-                    ? 'Write a note'
-                    : 'Add a note',
+            child: NoteSourceBlocks(
+              controller: _editController!,
+              child: TextField(
+                controller: _editController,
+                autofocus: true,
+                enabled: !_saving,
+                expands: true,
+                maxLines: null,
+                keyboardType: TextInputType.multiline,
+                textAlignVertical: TextAlignVertical.top,
+                decoration: InputDecoration.collapsed(
+                  hintText: item.attachments.isEmpty
+                      ? 'Write a note'
+                      : 'Add a note',
+                ),
               ),
             ),
           ),
