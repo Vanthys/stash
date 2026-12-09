@@ -7,6 +7,7 @@ import '../../core/ui/confirm.dart';
 import '../../core/ui/snack.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/services/theme_settings.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
 import 'attachment_tile.dart';
@@ -157,7 +158,13 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
       },
       child: _editing
           ? _editorScaffold(item)
-          : _viewerScaffold(context, service, item, _removed),
+          : CallbackShortcuts(
+              bindings: _zoomBindings(),
+              child: Focus(
+                autofocus: true,
+                child: _viewerScaffold(context, service, item, _removed),
+              ),
+            ),
     );
   }
 
@@ -170,6 +177,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
         const SingleActivator(LogicalKeyboardKey.keyS, meta: true): () {
           if (!_saving) _saveEdit();
         },
+        ..._zoomBindings(),
       },
       child: Scaffold(
         appBar: StashAppBar(
@@ -199,23 +207,66 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
         ),
         body: Padding(
           padding: const EdgeInsets.all(16),
-          child: TextField(
-            controller: _editController,
-            autofocus: true,
-            enabled: !_saving,
-            expands: true,
-            maxLines: null,
-            keyboardType: TextInputType.multiline,
-            textAlignVertical: TextAlignVertical.top,
-            decoration: InputDecoration.collapsed(
-              hintText: item.attachments.isEmpty
-                  ? 'Write a note'
-                  : 'Add a note',
+          child: _NoteTextScale(
+            child: TextField(
+              controller: _editController,
+              autofocus: true,
+              enabled: !_saving,
+              expands: true,
+              maxLines: null,
+              keyboardType: TextInputType.multiline,
+              textAlignVertical: TextAlignVertical.top,
+              decoration: InputDecoration.collapsed(
+                hintText: item.attachments.isEmpty
+                    ? 'Write a note'
+                    : 'Add a note',
+              ),
             ),
           ),
         ),
       ),
     );
+  }
+
+  /// Ctrl (Cmd on macOS) with plus, minus and 0 resize the note.
+  Map<ShortcutActivator, VoidCallback> _zoomBindings() {
+    final settings = context.read<ThemeSettings>();
+    void zoomIn() => settings.stepNoteTextScale(1);
+    void zoomOut() => settings.stepNoteTextScale(-1);
+    void reset() => settings.stepNoteTextScale(0);
+    return {
+      for (final mac in [false, true]) ...{
+        SingleActivator(LogicalKeyboardKey.equal, control: !mac, meta: mac):
+            zoomIn,
+        SingleActivator(LogicalKeyboardKey.add, control: !mac, meta: mac):
+            zoomIn,
+        SingleActivator(
+          LogicalKeyboardKey.add,
+          control: !mac,
+          meta: mac,
+          shift: true,
+        ): zoomIn,
+        SingleActivator(
+          LogicalKeyboardKey.equal,
+          control: !mac,
+          meta: mac,
+          shift: true,
+        ): zoomIn,
+        SingleActivator(LogicalKeyboardKey.numpadAdd, control: !mac, meta: mac):
+            zoomIn,
+        SingleActivator(LogicalKeyboardKey.minus, control: !mac, meta: mac):
+            zoomOut,
+        SingleActivator(
+          LogicalKeyboardKey.numpadSubtract,
+          control: !mac,
+          meta: mac,
+        ): zoomOut,
+        SingleActivator(LogicalKeyboardKey.digit0, control: !mac, meta: mac):
+            reset,
+        SingleActivator(LogicalKeyboardKey.numpad0, control: !mac, meta: mac):
+            reset,
+      },
+    };
   }
 
   String _title(ItemView item) {
@@ -313,6 +364,11 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
           Expanded(
             // One selection area, so a selection runs across the note's blocks.
             child: SelectionArea(
+              contextMenuBuilder: (context, region) => _selectionMenu(
+                region,
+                typstMath:
+                    item.kind != ItemKind.link && noteUsesTypstMath(item.text),
+              ),
               child: CustomScrollView(
                 slivers: [
                   const SliverToBoxAdapter(child: SizedBox(height: 8)),
@@ -341,8 +397,35 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
     );
   }
 
+  /// The usual selection menu, plus "Copy as LaTeX" in a note with Typst math.
+  static Widget _selectionMenu(
+    SelectableRegionState region, {
+    required bool typstMath,
+  }) {
+    final items = [...region.contextMenuButtonItems];
+    final copy = items.indexWhere(
+      (item) => item.type == ContextMenuButtonType.copy,
+    );
+    if (typstMath && copy != -1 && items[copy].onPressed != null) {
+      final onCopy = items[copy].onPressed!;
+      items.insert(
+        copy + 1,
+        ContextMenuButtonItem(
+          label: 'Copy as LaTeX',
+          onPressed: () => copyMathAsLatex(onCopy),
+        ),
+      );
+    }
+    return AdaptiveTextSelectionToolbar.buttonItems(
+      anchors: region.contextMenuAnchors,
+      buttonItems: items,
+    );
+  }
+
   Widget _textBody(ItemView item) {
-    if (item.kind != ItemKind.link) return NoteMarkdownSliver(data: item.text);
+    if (item.kind != ItemKind.link) {
+      return _NoteTextScale(child: NoteMarkdownSliver(data: item.text));
+    }
     final uri = Uri.tryParse(item.text.trim());
     return SliverToBoxAdapter(
       child: Column(
@@ -363,6 +446,28 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Scales the text below it by the note size from [ThemeSettings], on top of
+/// the system's text size. Formulas follow, as they size from it too.
+class _NoteTextScale extends StatelessWidget {
+  final Widget child;
+
+  const _NoteTextScale({required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = context.select<ThemeSettings, double>(
+      (settings) => settings.noteTextScale,
+    );
+    if (scale == 1) return child;
+    final media = MediaQuery.of(context);
+    final system = media.textScaler.scale(100) / 100;
+    return MediaQuery(
+      data: media.copyWith(textScaler: TextScaler.linear(system * scale)),
+      child: child,
     );
   }
 }
