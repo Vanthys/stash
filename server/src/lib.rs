@@ -90,25 +90,31 @@ fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
     a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-async fn require_access_token(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let Some(tokens) = &state.access_tokens else {
-        return next.run(req).await;
-    };
-
-    let presented = req
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
+/// The bearer token a request presents, if it's well-formed.
+fn presented_token(headers: &HeaderMap) -> Option<[u8; 32]> {
+    headers
+        .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .and_then(stash_schema::hex::decode)
-        .and_then(|bytes| bytes.try_into().ok());
+        .and_then(|bytes| bytes.try_into().ok())
+}
 
-    match presented {
-        Some(token) if tokens.iter().any(|accepted| constant_time_eq(accepted, &token)) => next.run(req).await,
-        _ => {
-            warn!("rejected request with missing/invalid access token");
-            StatusCode::UNAUTHORIZED.into_response()
-        }
+/// Whether this relay takes `presented`: any request on a public relay, a
+/// matching token on a private one.
+fn accepts(state: &AppState, presented: Option<[u8; 32]>) -> bool {
+    match &state.access_tokens {
+        None => true,
+        Some(tokens) => presented.is_some_and(|token| tokens.iter().any(|accepted| constant_time_eq(accepted, &token))),
+    }
+}
+
+async fn require_access_token(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    if accepts(&state, presented_token(req.headers())) {
+        next.run(req).await
+    } else {
+        warn!("rejected request with missing/invalid access token");
+        StatusCode::UNAUTHORIZED.into_response()
     }
 }
 
@@ -117,13 +123,20 @@ fn fail(context: &str, err: impl std::fmt::Display, status: StatusCode) -> Respo
     status.into_response()
 }
 
-/// Reports the relay and protocol versions and the relay's settings. Routed after
-/// the auth and trace layers, so it needs no token and probes don't flood the log.
-async fn health(State(state): State<AppState>) -> Response {
+/// Reports the relay and protocol versions, the relay's settings and whether it
+/// needs a passphrase. Given a token, also whether the relay takes it, so the
+/// app can check a passphrase before using it. Routed after the auth and trace
+/// layers, so it needs no token and probes don't flood the log.
+async fn health(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let access = match headers.contains_key(header::AUTHORIZATION) {
+        true => format!(r#","access":{}"#, accepts(&state, presented_token(&headers))),
+        false => String::new(),
+    };
     let body = format!(
-        r#"{{"status":"ok","version":"{}","protocol":{},{}}}"#,
+        r#"{{"status":"ok","version":"{}","protocol":{},"private":{}{access},{}}}"#,
         env!("CARGO_PKG_VERSION"),
         stash_schema::PROTOCOL_VERSION,
+        state.access_tokens.is_some(),
         state.config.json_members()
     );
     ([(header::CONTENT_TYPE, "application/json")], body).into_response()
@@ -443,6 +456,58 @@ mod tests {
     async fn a_pull_with_a_partial_token_is_refused() {
         let router = build_router(state_open());
         assert_eq!(post(&router, "/pull", vec![0u8; 33]).await, StatusCode::BAD_REQUEST);
+    }
+
+    async fn health_with(router: &Router, bearer: Option<&str>) -> String {
+        let mut req = Request::builder().uri("/health");
+        if let Some(value) = bearer {
+            req = req.header(header::AUTHORIZATION, value);
+        }
+        let resp = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn health_says_whether_the_relay_is_private() {
+        assert!(
+            health_with(&build_router(state_open()), None)
+                .await
+                .contains(r#""private":false"#)
+        );
+        assert!(
+            health_with(&build_router(state_private([1u8; 32])), None)
+                .await
+                .contains(r#""private":true"#)
+        );
+    }
+
+    #[tokio::test]
+    async fn health_reports_access_only_when_a_token_is_presented() {
+        let router = build_router(state_private([1u8; 32]));
+        assert!(!health_with(&router, None).await.contains("access"));
+        let right = format!("Bearer {}", stash_schema::hex::encode(&[1u8; 32]));
+        let wrong = format!("Bearer {}", stash_schema::hex::encode(&[2u8; 32]));
+        assert!(health_with(&router, Some(&right)).await.contains(r#""access":true"#));
+        assert!(health_with(&router, Some(&wrong)).await.contains(r#""access":false"#));
+        assert!(
+            health_with(&router, Some("Bearer nothex"))
+                .await
+                .contains(r#""access":false"#)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_public_relay_takes_any_token() {
+        let router = build_router(state_open());
+        let token = format!("Bearer {}", stash_schema::hex::encode(&[2u8; 32]));
+        assert!(health_with(&router, Some(&token)).await.contains(r#""access":true"#));
     }
 
     #[tokio::test]

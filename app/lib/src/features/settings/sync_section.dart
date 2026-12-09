@@ -45,6 +45,12 @@ class _RelayStatus extends StatelessWidget {
           : 'Items stay on this device and nothing syncs. Tap to add a relay.';
       background = scheme.surfaceContainerHighest;
       foreground = scheme.onSurface;
+    } else if (service.sync.relayPassphraseRejected) {
+      icon = Icons.key_off_outlined;
+      title = 'Passphrase not accepted';
+      detail = "The relay doesn't accept this device's passphrase. Tap to change it.";
+      background = scheme.errorContainer;
+      foreground = scheme.onErrorContainer;
     } else if (service.sync.syncError != null) {
       icon = Icons.sync_problem_outlined;
       title = "Can't reach the relay";

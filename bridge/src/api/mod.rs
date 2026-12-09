@@ -115,6 +115,16 @@ pub fn protocol_version() -> u32 {
     stash_session::PROTOCOL_VERSION
 }
 
+/// The token a relay passphrase stands for, as hex, to check it against the
+/// relay's `/health` before using it. The derivation is slow, so this runs off
+/// the UI thread.
+pub fn relay_token(passphrase: String) -> String {
+    stash_crypto::derive_relay_token(passphrase.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// A fresh id for `StashHandle::item_add`'s `group_id`.
 pub fn new_group_id() -> String {
     id_string(&stash_session::new_item_id())

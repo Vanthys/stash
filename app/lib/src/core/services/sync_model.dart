@@ -42,6 +42,10 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
   /// Cleared by the next successful poll.
   String? syncError;
 
+  /// The relay refused this device's passphrase. Cleared by the next
+  /// successful poll or a new relay setting.
+  bool relayPassphraseRejected = false;
+
   /// Mobile OSes cut network access for backgrounded apps, so polling then
   /// only produces errors. The loop stops while paused and restarts on resume,
   /// polling once right away.
@@ -116,6 +120,7 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     _quietUntil = null;
     syncing = false;
     syncError = null;
+    relayPassphraseRejected = false;
   }
 
   Future<void> clearStored() async {
@@ -147,8 +152,24 @@ class SyncModel extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// Not a network hiccup, so shown even right after a resume.
+  void onPassphraseRejected() {
+    if (relayPassphraseRejected) return;
+    relayPassphraseRejected = true;
+    syncError = null;
+    AppLog.instance.warning('the relay rejected the passphrase');
+    notifyListeners();
+  }
+
+  void onRelayChanged() {
+    if (!relayPassphraseRejected) return;
+    relayPassphraseRejected = false;
+    notifyListeners();
+  }
+
   void onCompleted(SyncPathView path, SyncSummaryView summary) {
     syncError = null;
+    relayPassphraseRejected = false;
     lastSyncPath = path;
     lastSyncSummary = summary;
     lastSyncAt = DateTime.now();

@@ -224,6 +224,8 @@ pub enum SessionEvent {
     },
     /// A background poll failed.
     SyncError(String),
+    /// The relay refused this device's passphrase, or wants one it didn't get.
+    RelayPassphraseRejected,
     /// A member became reachable on the LAN, or stopped being.
     NearbyChanged,
     /// Another member removed this device. Sent once.

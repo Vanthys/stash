@@ -62,6 +62,67 @@ void main() {
     expect(health?.settings, isNull);
   });
 
+  test('sends the token and reads whether the relay accepts it', () async {
+    String? sent;
+    final client = MockClient((request) async {
+      sent = request.headers['authorization'];
+      return http.Response(
+        jsonEncode({
+          'status': 'ok',
+          'version': '0.3.0',
+          'protocol': 3,
+          'private': true,
+          'access': false,
+        }),
+        200,
+      );
+    });
+    final health = await fetchRelayHealth(
+      'https://relay.example.com',
+      token: 'ab12',
+      client: client,
+    );
+    expect(sent, 'Bearer ab12');
+    expect(health?.private, isTrue);
+    expect(health?.access, isFalse);
+    expect(
+      health?.passphraseProblem(hasPassphrase: true),
+      "The relay doesn't accept this passphrase.",
+    );
+  });
+
+  test('a private relay without a passphrase needs one', () async {
+    final health = await fetchRelayHealth(
+      'https://relay.example.com',
+      client: _relayReplying(
+        200,
+        jsonEncode({
+          'status': 'ok',
+          'version': '0.3.0',
+          'protocol': 3,
+          'private': true,
+        }),
+      ),
+    );
+    expect(
+      health?.passphraseProblem(hasPassphrase: false),
+      'This relay needs a passphrase.',
+    );
+  });
+
+  test('an older relay that reports no access has no problem', () async {
+    final health = await fetchRelayHealth(
+      'https://relay.example.com',
+      token: 'ab12',
+      client: _relayReplying(
+        200,
+        jsonEncode({'status': 'ok', 'version': '0.2.0', 'protocol': 3}),
+      ),
+    );
+    expect(health?.access, isNull);
+    expect(health?.passphraseProblem(hasPassphrase: true), isNull);
+  });
+
   test('retention reads in its largest whole unit', () {
     expect(formatRetention(const Duration(days: 7)), '7 days');
     expect(formatRetention(const Duration(days: 1)), '1 day');

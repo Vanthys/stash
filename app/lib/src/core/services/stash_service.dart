@@ -407,6 +407,8 @@ class StashService extends ChangeNotifier {
         break;
       case StashEvent_SyncError(:final message):
         sync.onError(message);
+      case StashEvent_RelayPassphraseRejected():
+        sync.onPassphraseRejected();
       case StashEvent_SyncCompleted(:final path, :final summary):
         sync.onCompleted(path, summary);
         items.onAttachmentSourcesChanged();
@@ -531,6 +533,7 @@ class StashService extends ChangeNotifier {
     final hadRelay = hasRelay;
     await handle.setRelay(relayUrl: url, relayPassphrase: passphrase);
     await _saveRelay(url, passphrase);
+    sync.onRelayChanged();
     if (url != null && !hadRelay) {
       await sync.setBackgroundSync(true);
     } else if (url == null && sync.backgroundSyncOn) {

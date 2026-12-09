@@ -251,6 +251,8 @@ pub enum StashEvent {
     SyncError {
         message: String,
     },
+    /// The relay refused this device's passphrase, or wants one it didn't get.
+    RelayPassphraseRejected,
     /// Another member removed this device. Sent once; see `StashHandle::is_removed`.
     RemovedFromGroup,
     /// A member became reachable on the network, or stopped being. Reload the devices.
@@ -334,6 +336,7 @@ impl StashEvent {
                 total_bytes: total_bytes as i64,
             },
             SessionEvent::SyncError(message) => Self::SyncError { message },
+            SessionEvent::RelayPassphraseRejected => Self::RelayPassphraseRejected,
             SessionEvent::RemovedFromGroup => Self::RemovedFromGroup,
             SessionEvent::NearbyChanged => Self::NearbyChanged,
             SessionEvent::Nearby(event) => Self::from_nearby(event, me),

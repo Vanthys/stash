@@ -46,6 +46,10 @@ impl Session {
                         session.emit(SessionEvent::SyncError(message));
                         continue;
                     }
+                    SyncTick::PassphraseRejected => {
+                        session.emit(SessionEvent::RelayPassphraseRejected);
+                        continue;
+                    }
                 };
                 if summary.applied > 0 {
                     session.report_inbound().await;

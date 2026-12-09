@@ -116,6 +116,9 @@ class _HomePageState extends State<HomePage> {
       (s) => s.removedFromGroup,
     );
     final syncError = context.select<SyncModel, String?>((s) => s.syncError);
+    final passphraseRejected = context.select<SyncModel, bool>(
+      (s) => s.relayPassphraseRejected,
+    );
     final lanSyncOn = context.select<SyncModel, bool>((s) => s.lanSyncOn);
     final update = context.select<UpdateChecker, UpdateInfo?>(
       (u) => u.showBanner ? u.available : null,
@@ -171,6 +174,19 @@ class _HomePageState extends State<HomePage> {
                         icon: Icons.cloud_off_outlined,
                         text: 'No relay and network sync is off — items stay on this device.',
                         actionLabel: 'Set up relay',
+                        onAction: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                const SettingsPage(focusRelay: true),
+                          ),
+                        ),
+                      )
+                    else if (passphraseRejected)
+                      StatusBanner(
+                        icon: Icons.key_off_outlined,
+                        text: "The relay doesn't accept this device's passphrase, so nothing syncs through it.",
+                        actionLabel: 'Relay settings',
+                        isError: true,
                         onAction: () => Navigator.of(context).push(
                           MaterialPageRoute(
                             builder: (_) =>

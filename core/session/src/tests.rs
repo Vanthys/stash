@@ -1024,18 +1024,18 @@ async fn an_added_item_is_announced_as_an_upsert() {
 }
 
 #[tokio::test]
-async fn background_sync_with_a_wrong_passphrase_emits_a_sync_error() {
+async fn background_sync_with_a_wrong_passphrase_says_the_relay_rejected_it() {
     let (relay_url, _relay_dir) = spawn_test_relay_private("right").await;
     let (session, _dir) = open_session(Start::Genesis, Some(&relay_url), Some("wrong")).await;
 
     let mut events = session.subscribe();
     session.start_sync().await.unwrap();
-    let message = next_event(&mut events, |e| match e {
-        SessionEvent::SyncError(message) => Some(message),
+    next_event(&mut events, |e| match e {
+        SessionEvent::RelayPassphraseRejected => Some(()),
+        SessionEvent::SyncError(message) => panic!("a generic sync error instead: {message}"),
         _ => None,
     })
     .await;
-    assert!(message.contains("401"), "unexpected message: {message}");
     session.stop_sync().await;
 }
 

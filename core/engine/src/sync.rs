@@ -59,6 +59,13 @@ impl std::fmt::Display for SyncError {
 
 impl std::error::Error for SyncError {}
 
+impl SyncError {
+    /// The relay refused this device's passphrase, or wants one it didn't get.
+    pub fn is_passphrase_rejected(&self) -> bool {
+        matches!(self, SyncError::Transport(e) if e.is_passphrase_rejected())
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncSummary {
     pub applied: usize,
