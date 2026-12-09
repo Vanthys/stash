@@ -128,3 +128,13 @@ fn files_kind_is_the_shared_kind_or_file() {
         ItemKind::File
     );
 }
+
+#[test]
+fn relay_token_is_the_hex_the_relay_reads() {
+    let token = relay_token("secret".into());
+    let bytes: Vec<u8> = (0..token.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&token[i..i + 2], 16).unwrap())
+        .collect();
+    assert_eq!(bytes, stash_crypto::derive_relay_token(b"secret"));
+}

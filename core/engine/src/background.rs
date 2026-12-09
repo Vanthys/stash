@@ -25,8 +25,10 @@ fn now_ms() -> u64 {
 pub enum SyncTick {
     MailboxPolled(SyncSummary),
     ControlPolled(SyncSummary),
-    /// Any poll error except `NoRelayConfigured`.
+    /// Any poll error except `NoRelayConfigured` and a rejected passphrase.
     PollFailed(String),
+    /// The relay refused this device's passphrase, or wants one it didn't get.
+    PassphraseRejected,
 }
 
 /// Dropping it stops the spawned tasks.
@@ -57,6 +59,9 @@ impl BackgroundSync {
                         }
                         // Normal when no relay is configured; don't log every tick.
                         Err(SyncError::Transport(TransportError::NoRelayConfigured)) => {}
+                        Err(e) if e.is_passphrase_rejected() => {
+                            let _ = ticks.send(SyncTick::PassphraseRejected);
+                        }
                         Err(e) => {
                             log::debug!("mailbox poll failed: {e}");
                             let _ = ticks.send(SyncTick::PollFailed(e.to_string()));
@@ -67,6 +72,9 @@ impl BackgroundSync {
                             let _ = ticks.send(SyncTick::ControlPolled(summary));
                         }
                         Err(SyncError::Transport(TransportError::NoRelayConfigured)) => {}
+                        Err(e) if e.is_passphrase_rejected() => {
+                            let _ = ticks.send(SyncTick::PassphraseRejected);
+                        }
                         Err(e) => {
                             log::debug!("control-channel poll failed: {e}");
                             let _ = ticks.send(SyncTick::PollFailed(e.to_string()));
