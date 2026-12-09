@@ -733,14 +733,18 @@ class _RenderMathSelection extends RenderProxyBox
       case SelectAllSelectionEvent():
         _start = Offset.zero;
         _end = rect.bottomRight;
-      case SelectWordSelectionEvent(:final globalPosition) ||
-          SelectParagraphSelectionEvent(:final globalPosition):
-        final point = globalToLocal(globalPosition);
-        result = SelectionUtils.getResultBasedOnRect(rect, point);
-        if (result == SelectionResult.end) {
-          _start = Offset.zero;
-          _end = rect.bottomRight;
-        }
+      // A paragraph selected around an inline formula takes it in whole, then
+      // moves on to the text after it.
+      case SelectParagraphSelectionEvent(absorb: true):
+        _start = Offset.zero;
+        _end = rect.bottomRight;
+        result = SelectionResult.next;
+      // Flutter asks a formula for the word at a tap on it or, when nothing
+      // is under the tap, the nearest one, and expects a selection either way.
+      case SelectWordSelectionEvent() || SelectParagraphSelectionEvent():
+        _start = Offset.zero;
+        _end = rect.bottomRight;
+        result = SelectionResult.end;
       case GranularlyExtendSelectionEvent(:final forward, :final isEnd):
         result = _extend(forward: forward, isEnd: isEnd, rect: rect);
       case DirectionallyExtendSelectionEvent(:final direction, :final isEnd):

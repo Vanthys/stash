@@ -1,3 +1,6 @@
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, kPrimaryMouseButton;
+import 'package:flutter/rendering.dart' show SelectedContent;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
@@ -156,6 +159,81 @@ Future<String?> _copyAll(WidgetTester tester, String data) async {
 }
 
 void _copyTests() {
+  testWidgets(
+    'triple-clicking a sentence selects it with its inline formula',
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    (tester) async {
+      SelectedContent? selected;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SelectionArea(
+              onSelectionChanged: (content) => selected = content,
+              child: CustomScrollView(
+                slivers: [
+                  NoteMarkdownSliver(
+                    data: 'Before \$\\alpha\$ after.\n\nNext line.',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      final word =
+          tester.getTopLeft(find.textContaining('Before', findRichText: true)) +
+          const Offset(10, 8);
+      final mouse = await tester.startGesture(
+        word,
+        kind: PointerDeviceKind.mouse,
+        buttons: kPrimaryMouseButton,
+      );
+      for (var click = 1; click < 3; click++) {
+        await mouse.up();
+        await tester.pump(const Duration(milliseconds: 30));
+        await mouse.down(word);
+      }
+      await mouse.up();
+      await tester.pumpAndSettle();
+      expect(selected?.plainText, startsWith('Before \$\\alpha\$ after.'));
+    },
+  );
+
+  // Selecting nothing there tripped an assertion in Flutter's scroll view.
+  testWidgets(
+    'double-clicking beside a display formula selects it',
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    (tester) async {
+      SelectedContent? selected;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SelectionArea(
+              onSelectionChanged: (content) => selected = content,
+              child: CustomScrollView(
+                slivers: [NoteMarkdownSliver(data: '\$\$\n\\int f\n\$\$')],
+              ),
+            ),
+          ),
+        ),
+      );
+      final formula = tester.getRect(find.byType(Math));
+      final beside = Offset(formula.left - 40, formula.center.dy);
+      final mouse = await tester.startGesture(
+        beside,
+        kind: PointerDeviceKind.mouse,
+        buttons: kPrimaryMouseButton,
+      );
+      await mouse.up();
+      await tester.pump(const Duration(milliseconds: 50));
+      await mouse.down(beside);
+      await mouse.up();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(selected?.plainText, startsWith(r'$$'));
+    },
+  );
+
   testWidgets('a selection copies across blocks, one line each', (
     tester,
   ) async {
