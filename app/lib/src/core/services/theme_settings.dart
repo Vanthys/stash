@@ -61,6 +61,7 @@ class ThemeSettings extends ChangeNotifier {
   static const _accentKey = 'stash.accent_color';
   static const _systemColorsKey = 'stash.system_colors';
   static const _iconKey = 'stash.app_icon';
+  static const _noteTextScaleKey = 'stash.note_text_scale';
 
   // Legacy: stored `ThemeMode.index`. Read only for migration.
   static const _legacyThemeModeKey = 'stash.theme_mode';
@@ -78,6 +79,24 @@ class ThemeSettings extends ChangeNotifier {
 
   /// The app icon, or null to follow the accent.
   AccentColor? icon;
+
+  /// How much larger notes show than the rest of the app, when viewed and
+  /// edited. One of [noteTextScales].
+  double noteTextScale = 1;
+
+  /// The sizes Ctrl+plus and Ctrl+minus step through.
+  static const noteTextScales = [
+    0.8,
+    0.9,
+    1.0,
+    1.1,
+    1.25,
+    1.5,
+    1.75,
+    2.0,
+    2.5,
+    3.0,
+  ];
 
   ThemeMode get effectiveThemeMode => amoled ? ThemeMode.dark : themeMode;
 
@@ -131,6 +150,8 @@ class ThemeSettings extends ChangeNotifier {
       accent = AccentColor.values.asNameMap()[accentName] ?? AccentColor.green;
     }
     icon = AccentColor.values.asNameMap()[prefs.getString(_iconKey)];
+    final scale = prefs.getDouble(_noteTextScaleKey);
+    if (scale != null && noteTextScales.contains(scale)) noteTextScale = scale;
     notifyListeners();
     await system.load();
     await _applyIcon();
@@ -173,6 +194,20 @@ class ThemeSettings extends ChangeNotifier {
     await _changeIcon(() => useSystemColors = on);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_systemColorsKey, on);
+  }
+
+  /// Makes notes [steps] sizes larger, or smaller for negative steps; 0
+  /// goes back to the normal size.
+  Future<void> stepNoteTextScale(int steps) async {
+    final current = noteTextScales.indexOf(noteTextScale);
+    final next = steps == 0
+        ? 1.0
+        : noteTextScales[(current + steps).clamp(0, noteTextScales.length - 1)];
+    if (next == noteTextScale) return;
+    noteTextScale = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_noteTextScaleKey, next);
   }
 
   /// Null follows the accent.
