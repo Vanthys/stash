@@ -27,6 +27,32 @@ void main() {
   _largeNoteTests();
   _copyTests();
   _typstTests();
+
+  testWidgets('a link within the note says it can\'t open', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SelectionArea(
+            child: CustomScrollView(
+              slivers: [NoteMarkdownSliver(data: 'See [the block](#block).')],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tapOnText(find.textRange.ofSubstring('the block'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Could not open link'), findsOneWidget);
+  });
+
+  testWidgets('list items drop the padding after their number', (tester) async {
+    await _pump(tester, '1.  Bird\n2.  McHale\n\n- [ ]  task');
+    final texts = tester
+        .widgetList<RichText>(find.byType(RichText))
+        .map((t) => t.text.toPlainText());
+    expect(texts, containsAll(['Bird', 'McHale', 'task']));
+  });
   testWidgets('inline and display math render', (tester) async {
     await _pump(
       tester,
