@@ -53,10 +53,14 @@ class _QrScannerPageState extends State<QrScannerPage> {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          BarcodeScanner(
-            controller: _controller,
-            onDetect: _onDetect,
-            errorBuilder: (context, error) => _PermissionDenied(error: error),
+          // flutter_zxing's controls still read package:flutter/material.dart's theme.
+          // ignore: deprecated_member_use
+          MaterialUiCompatibilityBridge(
+            child: BarcodeScanner(
+              controller: _controller,
+              onDetect: _onDetect,
+              errorBuilder: (context, error) => _PermissionDenied(error: error),
+            ),
           ),
           if (_decodeError != null)
             Align(

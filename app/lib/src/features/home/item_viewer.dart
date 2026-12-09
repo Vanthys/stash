@@ -311,24 +311,29 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
               ],
             ),
           Expanded(
-            child: CustomScrollView(
-              slivers: [
-                const SliverToBoxAdapter(child: SizedBox(height: 8)),
-                if (item.text.isNotEmpty)
-                  SliverPadding(
-                    padding: const EdgeInsets.all(16),
-                    sliver: _textBody(item),
+            // One selection area, so a selection runs across the note's blocks.
+            child: SelectionArea(
+              child: CustomScrollView(
+                slivers: [
+                  const SliverToBoxAdapter(child: SizedBox(height: 8)),
+                  if (item.text.isNotEmpty)
+                    SliverPadding(
+                      padding: const EdgeInsets.all(16),
+                      sliver: _textBody(item),
+                    ),
+                  SliverList.builder(
+                    itemCount: item.attachments.length,
+                    itemBuilder: (context, i) => SelectionContainer.disabled(
+                      child: AttachmentTile(
+                        item: item,
+                        attachment: item.attachments[i],
+                        locations: _locations,
+                      ),
+                    ),
                   ),
-                SliverList.builder(
-                  itemCount: item.attachments.length,
-                  itemBuilder: (context, i) => AttachmentTile(
-                    item: item,
-                    attachment: item.attachments[i],
-                    locations: _locations,
-                  ),
-                ),
-                const SliverToBoxAdapter(child: SizedBox(height: 8)),
-              ],
+                  const SliverToBoxAdapter(child: SizedBox(height: 8)),
+                ],
+              ),
             ),
           ),
         ],
