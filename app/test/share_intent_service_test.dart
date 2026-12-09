@@ -30,15 +30,16 @@ class _FakeAndroid {
   final released = <String>[];
 
   /// What `ShareReceiver.kt` sends when a share has been copied.
-  Future<void> announce() =>
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .handlePlatformMessage(
-            channel.name,
-            const StandardMethodCodec().encodeMethodCall(
-              const MethodCall('available'),
-            ),
-            (_) {},
-          );
+  Future<void> announce() => TestDefaultBinaryMessengerBinding
+      .instance
+      .defaultBinaryMessenger
+      .handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('available'),
+        ),
+        (_) {},
+      );
 }
 
 void main() {
