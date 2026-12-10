@@ -367,8 +367,31 @@ void _copyTests() {
     );
     expect(find.byIcon(Icons.check_box_outlined), findsOneWidget);
     expect(find.byIcon(Icons.check_box_outline_blank), findsOneWidget);
-    expect(find.byType(Table), findsOneWidget);
+    expect(find.text('a'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
     expect(find.text('code here'), findsOneWidget);
+  });
+
+  // flutter_math can't give the width of a root or a stretched delimiter
+  // before layout, which a table sized by its widest cell asked for.
+  testWidgets('a table cell holds a root and stretched delimiters', (
+    tester,
+  ) async {
+    const data =
+        '| a | formula |\n|---|---|\n'
+        r'| root | $\sqrt{x^2 + 1}$ |'
+        '\n'
+        r'| pair | $\left( \frac{a}{b} \right)$ |';
+    for (final compact in [false, true]) {
+      await _pump(tester, data, compact: compact);
+      expect(tester.takeException(), isNull);
+      expect(_formulas(tester), 2);
+    }
+    final root = tester.getRect(find.byType(Math).first);
+    final cellText = tester.getRect(find.text('root'));
+    expect(root.width, greaterThan(20));
+    // The formula's column starts after the first column.
+    expect(root.left, greaterThan(cellText.right));
   });
 }
 

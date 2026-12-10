@@ -392,72 +392,69 @@ class _Builder {
   }
 
   Widget _table(md.Element table) {
-    final rows = <TableRow>[];
+    final rows = <List<Widget>>[];
+    var headerRows = 0;
     for (final section in table.children ?? const <md.Node>[]) {
       if (section is! md.Element) continue;
       final header = section.tag == 'thead';
       for (final row in section.children ?? const <md.Node>[]) {
         if (row is! md.Element || row.tag != 'tr') continue;
-        rows.add(
-          TableRow(
-            decoration: header
-                ? BoxDecoration(color: styles.codeBackground)
-                : null,
-            children: [
-              for (final cell in row.children ?? const <md.Node>[])
-                if (cell is md.Element)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    child: _leaf(
-                      _InlineText(
-                        nodes: cell.children ?? const [],
-                        style: header
-                            ? styles.body.copyWith(fontWeight: FontWeight.w600)
-                            : styles.body,
-                        builder: this,
-                        align: switch (cell.attributes['align']) {
-                          'center' => TextAlign.center,
-                          'right' => TextAlign.right,
-                          _ => TextAlign.left,
-                        },
-                      ),
-                    ),
+        if (header) headerRows++;
+        rows.add([
+          for (final cell in row.children ?? const <md.Node>[])
+            if (cell is md.Element)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: _leaf(
+                  _InlineText(
+                    nodes: cell.children ?? const [],
+                    style: header
+                        ? styles.body.copyWith(fontWeight: FontWeight.w600)
+                        : styles.body,
+                    builder: this,
+                    align: switch (cell.attributes['align']) {
+                      'center' => TextAlign.center,
+                      'right' => TextAlign.right,
+                      _ => TextAlign.left,
+                    },
                   ),
-            ],
-          ),
-        );
+                ),
+              ),
+        ]);
       }
     }
     if (rows.isEmpty) return const SizedBox.shrink();
-    final columns = rows.map((r) => r.children.length).reduce(math.max);
-    for (var i = 0; i < rows.length; i++) {
-      final missing = columns - rows[i].children.length;
-      if (missing > 0) {
-        rows[i] = TableRow(
-          decoration: rows[i].decoration,
-          children: [
-            ...rows[i].children,
-            for (var j = 0; j < missing; j++) const SizedBox.shrink(),
-          ],
-        );
+    final columns = rows.map((r) => r.length).reduce(math.max);
+    for (final row in rows) {
+      while (row.length < columns) {
+        row.add(const SizedBox.shrink());
       }
     }
-    final widget = Table(
-      border: TableBorder.all(color: styles.border),
-      defaultColumnWidth: styles.compact
-          ? const FlexColumnWidth()
-          : const IntrinsicColumnWidth(),
-      children: rows,
+    if (styles.compact) {
+      return Table(
+        border: TableBorder.all(color: styles.border),
+        defaultColumnWidth: const FlexColumnWidth(),
+        children: [
+          for (final (i, row) in rows.indexed)
+            TableRow(
+              decoration: i < headerRows
+                  ? BoxDecoration(color: styles.codeBackground)
+                  : null,
+              children: row,
+            ),
+        ],
+      );
+    }
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: _NaturalTable(
+        columns: columns,
+        headerRows: headerRows,
+        border: styles.border,
+        headerColor: styles.codeBackground,
+        children: [for (final row in rows) ...row],
+      ),
     );
-    return styles.compact
-        ? widget
-        : SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: widget,
-          );
   }
 
   /// The formula's LaTeX, translated from Typst in a Typst note. `null` if it
@@ -708,6 +705,174 @@ class _LineSelectionDelegate extends StaticSelectionContainerDelegate {
         ? SelectedContent(plainText: '${content.plainText}\n')
         : content;
   }
+}
+
+/// A table whose columns are as wide as their widest cell, its [children] in
+/// rows of [columns]. Flutter's [IntrinsicColumnWidth] asks each cell for its
+/// width before layout, which flutter_math can't answer for roots and
+/// stretched delimiters; this lays each cell out at its natural width instead.
+class _NaturalTable extends MultiChildRenderObjectWidget {
+  final int columns;
+
+  /// Leading rows drawn on [headerColor].
+  final int headerRows;
+  final Color border;
+  final Color headerColor;
+
+  const _NaturalTable({
+    required this.columns,
+    required this.headerRows,
+    required this.border,
+    required this.headerColor,
+    required super.children,
+  });
+
+  @override
+  _RenderNaturalTable createRenderObject(BuildContext context) =>
+      _RenderNaturalTable(
+        columns: columns,
+        headerRows: headerRows,
+        border: border,
+        headerColor: headerColor,
+      );
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderNaturalTable renderObject,
+  ) {
+    renderObject
+      ..columns = columns
+      ..headerRows = headerRows
+      ..border = border
+      ..headerColor = headerColor;
+  }
+}
+
+class _NaturalTableParentData extends ContainerBoxParentData<RenderBox> {}
+
+class _RenderNaturalTable extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _NaturalTableParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _NaturalTableParentData> {
+  _RenderNaturalTable({
+    required this._columns,
+    required this._headerRows,
+    required this._border,
+    required this._headerColor,
+  });
+
+  static const _line = 1.0;
+
+  int _columns;
+  set columns(int value) {
+    if (value == _columns) return;
+    _columns = value;
+    markNeedsLayout();
+  }
+
+  int _headerRows;
+  set headerRows(int value) {
+    if (value == _headerRows) return;
+    _headerRows = value;
+    markNeedsPaint();
+  }
+
+  Color _border;
+  set border(Color value) {
+    if (value == _border) return;
+    _border = value;
+    markNeedsPaint();
+  }
+
+  Color _headerColor;
+  set headerColor(Color value) {
+    if (value == _headerColor) return;
+    _headerColor = value;
+    markNeedsPaint();
+  }
+
+  /// Where each column and row starts, after the line before it, then where
+  /// the table ends.
+  var _xs = <double>[];
+  var _ys = <double>[];
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _NaturalTableParentData) {
+      child.parentData = _NaturalTableParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final cells = getChildrenAsList();
+    final rows = (cells.length / _columns).ceil();
+    final widths = List.filled(_columns, 0.0);
+    for (final (i, cell) in cells.indexed) {
+      cell.layout(const BoxConstraints(), parentUsesSize: true);
+      final c = i % _columns;
+      widths[c] = math.max(widths[c], cell.size.width);
+    }
+    final heights = List.filled(rows, 0.0);
+    for (final (i, cell) in cells.indexed) {
+      cell.layout(
+        BoxConstraints.tightFor(width: widths[i % _columns]),
+        parentUsesSize: true,
+      );
+      final r = i ~/ _columns;
+      heights[r] = math.max(heights[r], cell.size.height);
+    }
+    List<double> starts(List<double> lengths) {
+      final result = [_line];
+      for (final length in lengths) {
+        result.add(result.last + length + _line);
+      }
+      return result;
+    }
+
+    _xs = starts(widths);
+    _ys = starts(heights);
+    for (final (i, cell) in cells.indexed) {
+      (cell.parentData! as _NaturalTableParentData).offset = Offset(
+        _xs[i % _columns],
+        _ys[i ~/ _columns],
+      );
+    }
+    size = constraints.constrain(Size(_xs.last, _ys.last));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final canvas = context.canvas;
+    final rows = _ys.length - 1;
+    final headerRows = math.min(_headerRows, rows);
+    if (headerRows > 0) {
+      canvas.drawRect(
+        Rect.fromLTRB(0, 0, _xs.last, _ys[headerRows]).shift(offset),
+        Paint()..color = _headerColor,
+      );
+    }
+    defaultPaint(context, offset);
+    // A line runs just before each column and row, and before the end.
+    final line = Paint()..color = _border;
+    for (final x in _xs) {
+      canvas.drawRect(
+        Rect.fromLTWH(offset.dx + x - _line, offset.dy, _line, _ys.last),
+        line,
+      );
+    }
+    for (final y in _ys) {
+      canvas.drawRect(
+        Rect.fromLTWH(offset.dx, offset.dy + y - _line, _xs.last, _line),
+        line,
+      );
+    }
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
 }
 
 Widget _math(
