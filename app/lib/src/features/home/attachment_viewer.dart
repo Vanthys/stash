@@ -306,6 +306,7 @@ class _AttachmentPage extends StatefulWidget {
   final AttachmentView attachment;
   final bool active;
   final ValueChanged<bool> onZoomed;
+
   /// Moves the gallery by one: -1 back, 1 forward. For a viewer that keeps
   /// the arrow keys for itself.
   final ValueChanged<int> onStep;
