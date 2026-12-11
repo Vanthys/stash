@@ -22,10 +22,7 @@ void openItem(BuildContext context, ItemView item, {bool edit = false}) {
   Navigator.of(context).push(
     MaterialPageRoute(
       builder: (_) => lone
-          ? AttachmentViewerPage(
-              itemId: item.id,
-              attachment: item.attachments.single,
-            )
+          ? AttachmentViewerPage(itemId: item.id, attachments: item.attachments)
           : ItemViewerPage(item: item, startEditing: edit),
     ),
   );
