@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/Vanthys/stash/compare/relay-v0.2.0...relay-v0.2.1) (2026-12-11)
+
+
+### Features
+
+* say when the relay rejects the passphrase ([#215](https://github.com/Vanthys/stash/issues/215)) ([adab59c](https://github.com/Vanthys/stash/commit/adab59c63275e937daf52351988040d14dbfaf89))
+
 ## [0.2.0](https://github.com/Vanthys/stash/compare/relay-v0.1.1...relay-v0.2.0) (2026-12-07)
 
 
