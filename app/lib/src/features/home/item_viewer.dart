@@ -387,7 +387,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
                     itemBuilder: (context, i) => SelectionContainer.disabled(
                       child: AttachmentTile(
                         item: item,
-                        attachment: item.attachments[i],
+                        index: i,
                         locations: _locations,
                       ),
                     ),

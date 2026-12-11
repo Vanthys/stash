@@ -8,14 +8,16 @@ import 'attachment_viewer.dart';
 
 class AttachmentTile extends StatelessWidget {
   final ItemView item;
-  final AttachmentView attachment;
+
+  /// Which of the item's attachments.
+  final int index;
 
   final Future<Map<String, AttachmentLocation>>? locations;
 
   const AttachmentTile({
     super.key,
     required this.item,
-    required this.attachment,
+    required this.index,
     required this.locations,
   });
 
@@ -27,6 +29,8 @@ class AttachmentTile extends StatelessWidget {
         AttachmentLocation.otherDevice => 'Only on another device',
         AttachmentLocation.unknown || null => null,
       };
+
+  AttachmentView get attachment => item.attachments[index];
 
   @override
   Widget build(BuildContext context) {
@@ -53,8 +57,11 @@ class AttachmentTile extends StatelessWidget {
       ),
       onTap: () => Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) =>
-              AttachmentViewerPage(itemId: item.id, attachment: attachment),
+          builder: (_) => AttachmentViewerPage(
+            itemId: item.id,
+            attachments: item.attachments,
+            initialIndex: index,
+          ),
         ),
       ),
     );
