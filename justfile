@@ -117,13 +117,17 @@ clean:
     cd app && flutter clean
 
 # Run the Flutter app: `just run [device] [debug|profile|release]`, e.g. `just run windows release`
+# Debug builds never check for updates, so they don't get the defines.
+# `@` keeps just from printing the URL and key; the echo shows the rest.
 run device="" mode="debug": _ensure-codegen
-    cd app && flutter run {{ if device == "" { "" } else { "-d " + device } }} --{{mode}} {{update_defines}}
+    @echo "flutter run {{ if device == "" { "" } else { "-d " + device } }} --{{mode}}"
+    @cd app && flutter run {{ if device == "" { "" } else { "-d " + device } }} --{{mode}} {{ if mode == "debug" { "" } else { update_defines } }}
 
 # Release build numbered by commit count: `just build-app apk`, `just build-app windows`.
 # Needs the full history; in CI, check out with fetch-depth: 0.
 build-app target: _ensure-codegen
-    cd app && flutter build {{target}} --release --build-number $(git rev-list --count HEAD) {{update_defines}}
+    @echo "flutter build {{target}} --release"
+    @cd app && flutter build {{target}} --release --build-number $(git rev-list --count HEAD) {{update_defines}}
 
 # Build and package one platform as CI does, into app/build/packages: `just package windows`.
 # Needs the update URL and key in .env. CI publishes the builds (.github/workflows/app-builds.yml).
