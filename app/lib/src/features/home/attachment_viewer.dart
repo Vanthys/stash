@@ -18,7 +18,9 @@ import '../../core/utils/describe_error.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/audio_wave.dart';
 import '../../core/utils/svg.dart';
+import '../../core/utils/text_attachment.dart';
 import 'audio_wave_view.dart';
+import 'note_markdown.dart';
 
 /// Mobile has no user-visible filesystem to save into; the share sheet is the save action there.
 bool get _useShareSheet => hostIsMobile;
@@ -332,6 +334,7 @@ class _AttachmentPageState extends State<_AttachmentPage> {
   Future<String?>? _filePath;
   VideoPlayerController? _videoController;
   Future<AudioWave?>? _wave;
+  Future<({String text, bool cut})?>? _text;
   final _zoom = TransformationController();
 
   @override
@@ -357,8 +360,17 @@ class _AttachmentPageState extends State<_AttachmentPage> {
       case ItemKind.file:
       case ItemKind.text:
       case ItemKind.link:
-        break;
+        if (_isText) _openText();
     }
+  }
+
+  bool get _isText => isTextAttachment(_attachment.mimeType, _attachment.name);
+
+  /// Read from the temp file, so a large one is never loaded whole.
+  void _openText() {
+    final path = _model.attachmentTempFilePath(widget.itemId, _attachment);
+    _filePath = path;
+    _text = path.then((path) => path == null ? null : readTextPreview(path));
   }
 
   @override
@@ -539,6 +551,7 @@ class _AttachmentPageState extends State<_AttachmentPage> {
       case ItemKind.file:
       case ItemKind.text:
       case ItemKind.link:
+        if (_isText) return _textBody(context);
         return Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
@@ -560,5 +573,67 @@ class _AttachmentPageState extends State<_AttachmentPage> {
           ),
         );
     }
+  }
+
+  Widget _textBody(BuildContext context) {
+    return FutureBuilder(
+      future: _text,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) {
+          return Center(child: Text(_errorMessage(snapshot.error)));
+        }
+        final preview = snapshot.data;
+        if (preview == null) {
+          return const Center(child: Text('File unavailable'));
+        }
+        final theme = Theme.of(context);
+        return SelectionArea(
+          child: CustomScrollView(
+            slivers: [
+              SliverPadding(
+                // Clear of the side buttons.
+                padding: EdgeInsets.fromLTRB(
+                  isDesktop ? 56 : 16,
+                  16,
+                  isDesktop ? 56 : 16,
+                  0,
+                ),
+                sliver:
+                    isMarkdownAttachment(_attachment.mimeType, _attachment.name)
+                    ? NoteMarkdownSliver(data: preview.text)
+                    : SliverToBoxAdapter(
+                        child: Text(
+                          preview.text,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontFamily: 'monospace',
+                            fontFamilyFallback: const ['Consolas', 'Menlo'],
+                          ),
+                        ),
+                      ),
+              ),
+              SliverPadding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: isDesktop ? 56 : 16,
+                  vertical: 16,
+                ),
+                sliver: SliverToBoxAdapter(
+                  child: preview.cut
+                      ? Text(
+                          'Showing the first ${formatBytes(textPreviewLimit)} '
+                          'of ${formatBytes(_attachment.sizeBytes)}. Save it '
+                          'to see the rest.',
+                          style: theme.textTheme.bodySmall,
+                        )
+                      : null,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 }
