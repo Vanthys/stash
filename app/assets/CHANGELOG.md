@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.2](https://github.com/Vanthys/stash/compare/app-v0.3.1...app-v0.3.2) (2026-12-12)
+
+
+### Features
+
+* show text attachments in the viewer ([#236](https://github.com/Vanthys/stash/issues/236)) ([9b97d56](https://github.com/Vanthys/stash/commit/9b97d5659bc0bc4bdd3c0b4bfaa8d474d6dce804))
+
+
+### Fixes
+
+* keep an attachment's original name when opening or sharing it ([#234](https://github.com/Vanthys/stash/issues/234)) ([69eb5a1](https://github.com/Vanthys/stash/commit/69eb5a162c19515d48ad1ae26aea6bdc20bd5c06))
+
 ## [0.3.1](https://github.com/Vanthys/stash/compare/app-v0.3.0...app-v0.3.1) (2026-12-11)
 
 
