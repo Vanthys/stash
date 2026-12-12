@@ -7,15 +7,41 @@ import 'package:stash/src/core/services/identity_store.dart';
 
 class _MapSecrets implements SecretStore {
   final values = <String, String>{};
+  var reads = 0;
+
+  /// How many of the next calls throw, as when a password prompt is
+  /// dismissed.
+  var failReads = 0;
+  var failWrites = 0;
+  var failDeletes = 0;
 
   @override
-  Future<String?> read(String key) async => values[key];
+  Future<String?> read(String key) async {
+    reads++;
+    if (failReads > 0) {
+      failReads--;
+      throw Exception('read failed');
+    }
+    return values[key];
+  }
 
   @override
-  Future<void> write(String key, String value) async => values[key] = value;
+  Future<void> write(String key, String value) async {
+    if (failWrites > 0) {
+      failWrites--;
+      throw Exception('write failed');
+    }
+    values[key] = value;
+  }
 
   @override
-  Future<void> delete(String key) async => values.remove(key);
+  Future<void> delete(String key) async {
+    if (failDeletes > 0) {
+      failDeletes--;
+      throw Exception('delete failed');
+    }
+    values.remove(key);
+  }
 }
 
 StoredIdentity _identity(int seed) => StoredIdentity(
@@ -156,5 +182,90 @@ void main() {
     expect(await join.read(), isNull);
     expect(await leftover.exists(), isFalse);
     expect(await store.allDeviceNicknames(), isEmpty);
+  });
+
+  group('MacSecretStore', () {
+    late _MapSecrets legacy;
+    MacSecretStore mac() => MacSecretStore(secrets, legacy);
+
+    setUp(() => legacy = _MapSecrets());
+
+    test('moves older items into one and deletes them', () async {
+      legacy.values['stash.storage_key'] = 'key';
+      final store = mac();
+      expect(await store.read('stash.storage_key'), 'key');
+      expect(await store.read('stash.relay_url'), isNull);
+      await pumpEventQueue();
+      expect(secrets.values.keys, [MacSecretStore.itemKey]);
+      expect(legacy.values, isEmpty);
+    });
+
+    test('reads the keychain once', () async {
+      final store = mac();
+      await store.write('a', '1');
+      final before = secrets.reads;
+      for (var i = 0; i < 5; i++) {
+        await store.read('a');
+      }
+      expect(secrets.reads, before);
+    });
+
+    test('keeps writes and deletes across restarts', () async {
+      final store = mac();
+      await Future.wait([store.write('a', '1'), store.write('b', '2')]);
+      await store.delete('a');
+      final again = mac();
+      expect(await again.read('a'), isNull);
+      expect(await again.read('b'), '2');
+    });
+
+    test('tries again after a dismissed prompt', () async {
+      legacy
+        ..values['stash.storage_key'] = 'key'
+        ..failReads = 1;
+      final store = mac();
+      await expectLater(store.read('stash.storage_key'), throwsException);
+      expect(secrets.values, isEmpty);
+      expect(await store.read('stash.storage_key'), 'key');
+    });
+
+    test('a failed save changes nothing and the next one works', () async {
+      final store = mac();
+      await store.write('a', '1');
+      secrets.failWrites = 1;
+      await expectLater(store.write('a', '2'), throwsException);
+      expect(await store.read('a'), '1');
+      expect(await mac().read('a'), '1');
+      await store.write('a', '3');
+      expect(await mac().read('a'), '3');
+    });
+
+    test('an older item that fails to delete goes next launch', () async {
+      legacy
+        ..values['stash.storage_key'] = 'key'
+        ..failDeletes = 1;
+      expect(await mac().read('stash.storage_key'), 'key');
+      await pumpEventQueue();
+      expect(legacy.values, contains('stash.storage_key'));
+      expect(await mac().read('stash.storage_key'), 'key');
+      await pumpEventQueue();
+      expect(legacy.values, isEmpty);
+    });
+
+    test('a reset deletes an older item left over', () async {
+      legacy
+        ..values['stash.storage_key'] = 'key'
+        ..failDeletes = 1;
+      final store = mac();
+      await store.read('stash.storage_key');
+      await pumpEventQueue();
+      expect(legacy.values, contains('stash.storage_key'));
+      await IdentityStore(
+        secrets: store,
+        supportDir: () async => support,
+      ).reset();
+      expect(legacy.values, isEmpty);
+      expect(await mac().read('stash.storage_key'), isNull);
+    });
   });
 }

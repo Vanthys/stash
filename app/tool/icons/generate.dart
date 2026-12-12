@@ -431,6 +431,47 @@ ${[for (final v in others) '${id(v)} ICON "resources/app_icon${_suffix(v)}.ico"'
   }
 }
 
+/// Share targets, on each alias rather than MainActivity: share sheets show
+/// the icon of the component that takes the share, so only the enabled alias
+/// shows, in the chosen icon.
+const _shareFilters =
+    '            <intent-filter>\n'
+    '                <action android:name="android.intent.action.SEND"/>\n'
+    '                <category android:name="android.intent.category.DEFAULT"/>\n'
+    '                <data android:mimeType="text/plain"/>\n'
+    '            </intent-filter>\n'
+    '            <intent-filter>\n'
+    '                <action android:name="android.intent.action.SEND"/>\n'
+    '                <category android:name="android.intent.category.DEFAULT"/>\n'
+    '                <data android:mimeType="image/*"/>\n'
+    '            </intent-filter>\n'
+    '            <intent-filter>\n'
+    '                <action android:name="android.intent.action.SEND_MULTIPLE"/>\n'
+    '                <category android:name="android.intent.category.DEFAULT"/>\n'
+    '                <data android:mimeType="image/*"/>\n'
+    '            </intent-filter>\n'
+    '            <intent-filter>\n'
+    '                <action android:name="android.intent.action.SEND"/>\n'
+    '                <category android:name="android.intent.category.DEFAULT"/>\n'
+    '                <data android:mimeType="video/*"/>\n'
+    '            </intent-filter>\n'
+    '            <intent-filter>\n'
+    '                <action android:name="android.intent.action.SEND_MULTIPLE"/>\n'
+    '                <category android:name="android.intent.category.DEFAULT"/>\n'
+    '                <data android:mimeType="video/*"/>\n'
+    '            </intent-filter>\n'
+    '            <!-- Catch-all last, so the specific filters above win. -->\n'
+    '            <intent-filter>\n'
+    '                <action android:name="android.intent.action.SEND"/>\n'
+    '                <category android:name="android.intent.category.DEFAULT"/>\n'
+    '                <data android:mimeType="*/*"/>\n'
+    '            </intent-filter>\n'
+    '            <intent-filter>\n'
+    '                <action android:name="android.intent.action.SEND_MULTIPLE"/>\n'
+    '                <category android:name="android.intent.category.DEFAULT"/>\n'
+    '                <data android:mimeType="*/*"/>\n'
+    '            </intent-filter>\n';
+
 /// Rewrites the launcher aliases between the markers in AndroidManifest.xml:
 /// one per variant, of which MainActivity.kt keeps exactly one enabled.
 void _writeLauncherAliases() {
@@ -455,6 +496,7 @@ void _writeLauncherAliases() {
           '                <action android:name="android.intent.action.MAIN"/>\n'
           '                <category android:name="android.intent.category.LAUNCHER"/>\n'
           '            </intent-filter>\n'
+          '$_shareFilters'
           '        </activity-alias>',
   ].join('\n');
   _write(

@@ -9,3 +9,5 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+    # Vendored packages, kept as upstream wrote them.
+    - third_party/**

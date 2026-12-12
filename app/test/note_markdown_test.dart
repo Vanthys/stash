@@ -1,4 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, kPrimaryMouseButton;
+import 'package:flutter/rendering.dart' show SelectedContent;
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stash/src/features/home/item_card.dart';
@@ -21,6 +25,34 @@ int _formulas(WidgetTester tester) => find.byType(Math).evaluate().length;
 
 void main() {
   _largeNoteTests();
+  _copyTests();
+  _typstTests();
+
+  testWidgets('a link within the note says it can\'t open', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SelectionArea(
+            child: CustomScrollView(
+              slivers: [NoteMarkdownSliver(data: 'See [the block](#block).')],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tapOnText(find.textRange.ofSubstring('the block'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Could not open link'), findsOneWidget);
+  });
+
+  testWidgets('list items drop the padding after their number', (tester) async {
+    await _pump(tester, '1.  Bird\n2.  McHale\n\n- [ ]  task');
+    final texts = tester
+        .widgetList<RichText>(find.byType(RichText))
+        .map((t) => t.text.toPlainText());
+    expect(texts, containsAll(['Bird', 'McHale', 'task']));
+  });
   testWidgets('inline and display math render', (tester) async {
     await _pump(
       tester,
@@ -112,6 +144,257 @@ void main() {
   );
 }
 
+/// Selects the whole note with Ctrl+A, copies it with Ctrl+C (or the menu's
+/// copy under [copyMathAsLatex]) and returns the clipboard text.
+Future<String?> _copyAll(
+  WidgetTester tester,
+  String data, {
+  bool asLatex = false,
+}) async {
+  String? clipboard;
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    SystemChannels.platform,
+    (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboard = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    },
+  );
+  addTearDown(
+    () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      null,
+    ),
+  );
+  final focus = FocusNode();
+  addTearDown(focus.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: SelectionArea(
+          focusNode: focus,
+          child: CustomScrollView(slivers: [NoteMarkdownSliver(data: data)]),
+        ),
+      ),
+    ),
+  );
+  focus.requestFocus();
+  await tester.pump();
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+  if (!asLatex) await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pump();
+  if (asLatex) {
+    final copy = tester
+        .state<SelectableRegionState>(find.byType(SelectableRegion))
+        .contextMenuButtonItems
+        .firstWhere((item) => item.type == ContextMenuButtonType.copy);
+    copyMathAsLatex(copy.onPressed!);
+    await tester.pump();
+  }
+  return clipboard;
+}
+
+/// Stands in for the bridge: knows a few formulas, fails on `bad`.
+String? _fakeTypst(String typst) => switch (typst) {
+  'a/b' => r'\frac{a}{b}',
+  'x^2' => 'x^{2}',
+  'bad' => null,
+  _ => typst,
+};
+
+void _typstTests() {
+  setUp(() => typstToLatex = _fakeTypst);
+
+  test('a note is Typst unless its math has LaTeX commands or braces', () {
+    expect(noteUsesTypstMath(r'Area $pi r^2$'), isTrue);
+    expect(noteUsesTypstMath(r'Area $\pi r^2$'), isFalse);
+    expect(noteUsesTypstMath(r'Index $x_{12}$'), isFalse);
+    expect(noteUsesTypstMath('No math, just \$5 and \$10.'), isFalse);
+  });
+
+  testWidgets('Typst math renders through the translation', (tester) async {
+    final seen = <String>[];
+    typstToLatex = (typst) {
+      seen.add(typst);
+      return _fakeTypst(typst);
+    };
+    await _pump(tester, r'Half: $a/b$');
+    expect(seen, ['a/b']);
+    expect(_formulas(tester), 1);
+  });
+
+  testWidgets('LaTeX math is not translated', (tester) async {
+    typstToLatex = (typst) => fail('translated $typst');
+    await _pump(tester, r'Half: $\frac{a}{b}$');
+    expect(_formulas(tester), 1);
+  });
+
+  testWidgets('a paragraph of \$ x \$ is Typst display math', (tester) async {
+    await _pump(tester, 'Before\n\n\$ a/b \$\n\nAfter');
+    expect(_formulas(tester), 1);
+  });
+
+  testWidgets('in a LaTeX note, \$ x \$ stays text', (tester) async {
+    await _pump(tester, '\$\\alpha\$\n\n\$ 5 or 10 \$');
+    expect(_formulas(tester), 1);
+    expect(find.textContaining(r'$ 5 or 10 $', findRichText: true), findsOne);
+  });
+
+  testWidgets('a formula that does not translate shows its source', (
+    tester,
+  ) async {
+    await _pump(tester, r'Broken $bad$ here');
+    expect(_formulas(tester), 0);
+    expect(find.text(r'$bad$'), findsOneWidget);
+  });
+
+  testWidgets('Typst math copies as written or as LaTeX', (tester) async {
+    const note = 'Square \$x^2\$.\n\n\$ a/b \$';
+    expect(await _copyAll(tester, note), 'Square \$x^2\$.\n\$ a/b \$\n');
+    expect(
+      await _copyAll(tester, note, asLatex: true),
+      'Square \$x^{2}\$.\n\$\$\\frac{a}{b}\$\$\n',
+    );
+  });
+}
+
+void _copyTests() {
+  testWidgets(
+    'triple-clicking a sentence selects it with its inline formula',
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    (tester) async {
+      SelectedContent? selected;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SelectionArea(
+              onSelectionChanged: (content) => selected = content,
+              child: CustomScrollView(
+                slivers: [
+                  NoteMarkdownSliver(
+                    data: 'Before \$\\alpha\$ after.\n\nNext line.',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      final word =
+          tester.getTopLeft(find.textContaining('Before', findRichText: true)) +
+          const Offset(10, 8);
+      final mouse = await tester.startGesture(
+        word,
+        kind: PointerDeviceKind.mouse,
+        buttons: kPrimaryMouseButton,
+      );
+      for (var click = 1; click < 3; click++) {
+        await mouse.up();
+        await tester.pump(const Duration(milliseconds: 30));
+        await mouse.down(word);
+      }
+      await mouse.up();
+      await tester.pumpAndSettle();
+      expect(selected?.plainText, startsWith('Before \$\\alpha\$ after.'));
+    },
+  );
+
+  // Selecting nothing there tripped an assertion in Flutter's scroll view.
+  testWidgets(
+    'double-clicking beside a display formula selects it',
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    (tester) async {
+      SelectedContent? selected;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SelectionArea(
+              onSelectionChanged: (content) => selected = content,
+              child: CustomScrollView(
+                slivers: [NoteMarkdownSliver(data: '\$\$\n\\int f\n\$\$')],
+              ),
+            ),
+          ),
+        ),
+      );
+      final formula = tester.getRect(find.byType(Math));
+      final beside = Offset(formula.left - 40, formula.center.dy);
+      final mouse = await tester.startGesture(
+        beside,
+        kind: PointerDeviceKind.mouse,
+        buttons: kPrimaryMouseButton,
+      );
+      await mouse.up();
+      await tester.pump(const Duration(milliseconds: 50));
+      await mouse.down(beside);
+      await mouse.up();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(selected?.plainText, startsWith(r'$$'));
+    },
+  );
+
+  testWidgets('a selection copies across blocks, one line each', (
+    tester,
+  ) async {
+    expect(
+      await _copyAll(tester, '# Title\n\nFirst paragraph.\n\nSecond one.'),
+      'Title\nFirst paragraph.\nSecond one.\n',
+    );
+  });
+
+  testWidgets('math copies as its source', (tester) async {
+    expect(
+      await _copyAll(tester, 'Inline \$x^2\$ here.\n\n\$\$\n\\int f\n\$\$'),
+      'Inline \$x^2\$ here.\n\$\$\n\\int f\n\$\$\n',
+    );
+  });
+
+  testWidgets('list items copy with their markers', (tester) async {
+    expect(
+      await _copyAll(tester, '- one\n- two\n\n1. first'),
+      '• one\n• two\n1. first\n',
+    );
+  });
+
+  testWidgets('tasks, tables and code blocks render', (tester) async {
+    await _pump(
+      tester,
+      '- [x] done\n- [ ] open\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\n```\ncode here\n```',
+    );
+    expect(find.byIcon(Icons.check_box_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.check_box_outline_blank), findsOneWidget);
+    expect(find.text('a'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
+    expect(find.text('code here'), findsOneWidget);
+  });
+
+  // flutter_math can't give the width of a root or a stretched delimiter
+  // before layout, which a table sized by its widest cell asked for.
+  testWidgets('a table cell holds a root and stretched delimiters', (
+    tester,
+  ) async {
+    const data =
+        '| a | formula |\n|---|---|\n'
+        r'| root | $\sqrt{x^2 + 1}$ |'
+        '\n'
+        r'| pair | $\left( \frac{a}{b} \right)$ |';
+    for (final compact in [false, true]) {
+      await _pump(tester, data, compact: compact);
+      expect(tester.takeException(), isNull);
+      expect(_formulas(tester), 2);
+    }
+    final root = tester.getRect(find.byType(Math).first);
+    final cellText = tester.getRect(find.text('root'));
+    expect(root.width, greaterThan(20));
+    // The formula's column starts after the first column.
+    expect(root.left, greaterThan(cellText.right));
+  });
+}
+
 void _largeNoteTests() {
   group('notePreview', () {
     test('short text is untouched', () {
@@ -155,8 +438,11 @@ void _largeNoteTests() {
       find.textContaining('Paragraph 299 ', findRichText: true),
       findsNothing,
     );
-    await tester.drag(find.byType(CustomScrollView), const Offset(0, -100000));
-    await tester.pump();
+    await tester.scrollUntilVisible(
+      find.textContaining('Paragraph 299 ', findRichText: true),
+      2000,
+      scrollable: find.byType(Scrollable),
+    );
     expect(
       find.textContaining('Paragraph 299 ', findRichText: true),
       findsOneWidget,

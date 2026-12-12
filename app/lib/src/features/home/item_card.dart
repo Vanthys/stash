@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
@@ -22,10 +22,7 @@ void openItem(BuildContext context, ItemView item, {bool edit = false}) {
   Navigator.of(context).push(
     MaterialPageRoute(
       builder: (_) => lone
-          ? AttachmentViewerPage(
-              itemId: item.id,
-              attachment: item.attachments.single,
-            )
+          ? AttachmentViewerPage(itemId: item.id, attachments: item.attachments)
           : ItemViewerPage(item: item, startEditing: edit),
     ),
   );

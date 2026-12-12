@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
@@ -22,13 +23,23 @@ abstract class SecretStore {
 }
 
 class _Keyring implements SecretStore {
-  const _Keyring();
+  const _Keyring([this._storage = _unnamed]);
 
-  // macOS: the login keychain, which ties access to the app's signature, as
-  // ours is self-signed. The default data protection keychain needs a Team ID
-  // from a paid Apple account.
-  static const _storage = FlutterSecureStorage(
+  final FlutterSecureStorage _storage;
+
+  // macOS: the login keychain, as ours is self-signed. The default data
+  // protection keychain needs a Team ID from a paid Apple account.
+  static const _unnamed = FlutterSecureStorage(
     mOptions: MacOsOptions(usesDataProtectionKeychain: false),
+  );
+
+  /// The name macOS quotes when it asks for the password. The plugin also
+  /// matches items by it, so items saved without one need [_unnamed].
+  static const _named = FlutterSecureStorage(
+    mOptions: MacOsOptions(
+      usesDataProtectionKeychain: false,
+      label: 'Stash secrets',
+    ),
   );
 
   @override
@@ -57,6 +68,124 @@ class _Keyring implements SecretStore {
       e.details == -34018 || e.code.contains('-34018');
 }
 
+/// macOS: every secret in one Keychain item, read once. Without a Team ID,
+/// an item's partition list names the code hash of the build that saved it,
+/// so after each update every item asks for the login password once: one
+/// item asks once.
+@visibleForTesting
+class MacSecretStore implements SecretStore {
+  /// [_item] holds the one item, [_legacy] the item per secret, under
+  /// [_SecretKeys.everySlot], that older versions saved.
+  @visibleForTesting
+  MacSecretStore(this._item, this._legacy);
+
+  MacSecretStore.keychain()
+    : this(const _Keyring(_Keyring._named), const _Keyring());
+
+  final SecretStore _item;
+  final SecretStore _legacy;
+
+  @visibleForTesting
+  static const itemKey = 'stash.secrets';
+
+  Future<_MacSecrets>? _loaded;
+  Future<void> _writes = Future.value();
+
+  /// Cached once read; a failed read, such as a dismissed password prompt,
+  /// is tried again next time. Leftover older items go once it's read.
+  Future<_MacSecrets> _load() => _loaded ??= () async {
+    try {
+      final secrets = await _read();
+      if (secrets.leftovers.isNotEmpty) _update(_deleteLeftovers).ignore();
+      return secrets;
+    } catch (_) {
+      _loaded = null;
+      rethrow;
+    }
+  }();
+
+  Future<_MacSecrets> _read() async {
+    final stored = await _item.read(itemKey);
+    if (stored != null) return _MacSecrets.decode(stored);
+    final values = <String, String>{};
+    for (final key in _SecretKeys.everySlot) {
+      if (await _legacy.read(key) case final value?) values[key] = value;
+    }
+    final secrets = _MacSecrets(values, values.keys.toSet());
+    await _item.write(itemKey, secrets.encode());
+    return secrets;
+  }
+
+  /// Copied into the one item already; one that fails is tried next launch.
+  Future<void> _deleteLeftovers(_MacSecrets secrets) async {
+    for (final key in secrets.leftovers.toList()) {
+      try {
+        await _legacy.delete(key);
+        secrets.leftovers.remove(key);
+      } catch (_) {}
+    }
+  }
+
+  /// Applies [change] to a copy and saves it, one change at a time so none is
+  /// lost. The cache takes the copy only once it's saved.
+  Future<void> _update(Future<void> Function(_MacSecrets secrets) change) {
+    final done = _writes.then((_) async {
+      final current = await _load();
+      final next = current.copy();
+      await change(next);
+      final encoded = next.encode();
+      if (encoded == current.encode()) return;
+      await _item.write(itemKey, encoded);
+      _loaded = Future.value(next);
+    });
+    _writes = done.catchError((_) {});
+    return done;
+  }
+
+  @override
+  Future<String?> read(String key) async {
+    await _writes;
+    return (await _load()).values[key];
+  }
+
+  @override
+  Future<void> write(String key, String value) =>
+      _update((secrets) async => secrets.values[key] = value);
+
+  /// Also deletes an older item of [key] left over, so a reset leaves none.
+  @override
+  Future<void> delete(String key) => _update((secrets) async {
+    if (secrets.leftovers.contains(key)) {
+      await _legacy.delete(key);
+      secrets.leftovers.remove(key);
+    }
+    secrets.values.remove(key);
+  });
+}
+
+/// What [MacSecretStore] keeps in its item.
+class _MacSecrets {
+  _MacSecrets(this.values, this.leftovers);
+
+  factory _MacSecrets.decode(String json) {
+    final map = jsonDecode(json) as Map<String, dynamic>;
+    return _MacSecrets(
+      Map<String, String>.from(map['values'] as Map),
+      Set<String>.from(map['leftovers'] as List),
+    );
+  }
+
+  final Map<String, String> values;
+
+  /// Older items not deleted yet.
+  final Set<String> leftovers;
+
+  _MacSecrets copy() => _MacSecrets({...values}, {...leftovers});
+
+  String encode() =>
+      jsonEncode({'values': values, 'leftovers': leftovers.toList()});
+}
+
 /// The open stash and, while one is in progress, a join attempt, each in a
 /// [StashSlot] of its own. A join only replaces the open stash once it
 /// completes, by switching which slot is active: one preference write, so a
@@ -65,7 +194,9 @@ class IdentityStore {
   IdentityStore({
     SecretStore? secrets,
     Future<Directory> Function()? supportDir,
-  }) : _secrets = secrets ?? const _Keyring(),
+  }) : _secrets =
+           secrets ??
+           (Platform.isMacOS ? MacSecretStore.keychain() : const _Keyring()),
        _supportDir = supportDir ?? getApplicationSupportDirectory;
 
   final SecretStore _secrets;
@@ -187,6 +318,30 @@ class IdentityStore {
   }
 }
 
+/// Where a slot keeps its secrets. The first slot keeps the names older
+/// installs use.
+class _SecretKeys {
+  _SecretKeys(String slot)
+    : _prefix = slot == IdentityStore._slotNames.first
+          ? 'stash.'
+          : 'stash.$slot.';
+
+  final String _prefix;
+
+  String get seed => '${_prefix}identity.ed25519_seed';
+  String get secret => '${_prefix}identity.x25519_secret';
+  String get storageKey => '${_prefix}storage_key';
+  String get relayUrl => '${_prefix}relay_url';
+  String get relayPassphrase => '${_prefix}relay_passphrase';
+
+  List<String> get all => [seed, secret, storageKey, relayUrl, relayPassphrase];
+
+  /// Every slot's.
+  static final everySlot = [
+    for (final name in IdentityStore._slotNames) ..._SecretKeys(name).all,
+  ];
+}
+
 /// One stash's identity, relay settings, local encryption key and files.
 class StashSlot {
   StashSlot._(this._secrets, this._supportDir, this.name);
@@ -197,39 +352,25 @@ class StashSlot {
   /// Also the name of its directory.
   final String name;
 
-  /// The first slot keeps the key names older installs use.
-  String get _prefix =>
-      name == IdentityStore._slotNames.first ? 'stash.' : 'stash.$name.';
-
-  String get _seedKey => '${_prefix}identity.ed25519_seed';
-  String get _secretKey => '${_prefix}identity.x25519_secret';
-  String get _storageKeyKey => '${_prefix}storage_key';
-  String get _relayUrlKey => '${_prefix}relay_url';
-  String get _relayPassphraseKey => '${_prefix}relay_passphrase';
+  _SecretKeys get _keys => _SecretKeys(name);
 
   /// Null when this slot holds no stash.
   Future<StoredIdentity?> read() async {
-    final seedB64 = await _secrets.read(_seedKey);
-    final secretB64 = await _secrets.read(_secretKey);
+    final seedB64 = await _secrets.read(_keys.seed);
+    final secretB64 = await _secrets.read(_keys.secret);
     if (seedB64 == null || secretB64 == null) return null;
     return StoredIdentity(base64Decode(seedB64), base64Decode(secretB64));
   }
 
   Future<void> save(StoredIdentity identity) async {
-    await _secrets.write(_seedKey, base64Encode(identity.ed25519Seed));
-    await _secrets.write(_secretKey, base64Encode(identity.x25519Secret));
+    await _secrets.write(_keys.seed, base64Encode(identity.ed25519Seed));
+    await _secrets.write(_keys.secret, base64Encode(identity.x25519Secret));
   }
 
   /// Wipes secrets, relay config and stash files, but not app preferences.
   /// Secrets go first so a failed file delete still lands on onboarding.
   Future<void> wipe() async {
-    for (final key in [
-      _seedKey,
-      _secretKey,
-      _storageKeyKey,
-      _relayUrlKey,
-      _relayPassphraseKey,
-    ]) {
+    for (final key in _keys.all) {
       await _secrets.delete(key);
     }
     final dir = await _dir();
@@ -246,7 +387,7 @@ class StashSlot {
   }
 
   Future<bool> isOccupied() async =>
-      await _secrets.read(_seedKey) != null || await (await _dir()).exists();
+      await _secrets.read(_keys.seed) != null || await (await _dir()).exists();
 
   static const _stashFiles = [
     'items.sqlite3',
@@ -297,7 +438,7 @@ class StashSlot {
   /// Local-only key for encryption at rest. Throws instead of minting a new
   /// key when data already exists, since that data would become unreadable.
   Future<List<int>> storageKey() async {
-    final existing = await _secrets.read(_storageKeyKey);
+    final existing = await _secrets.read(_keys.storageKey);
     if (existing != null) return base64Decode(existing);
     if (await _hasStashData()) {
       throw StateError(
@@ -308,25 +449,25 @@ class StashSlot {
 
     final rng = Random.secure();
     final key = Uint8List.fromList(List.generate(32, (_) => rng.nextInt(256)));
-    await _secrets.write(_storageKeyKey, base64Encode(key));
+    await _secrets.write(_keys.storageKey, base64Encode(key));
     return key;
   }
 
   /// Null means no relay. No default.
-  Future<String?> relayUrl() => _secrets.read(_relayUrlKey);
+  Future<String?> relayUrl() => _secrets.read(_keys.relayUrl);
 
   Future<void> saveRelayUrl(String? url) {
-    if (url == null || url.isEmpty) return _secrets.delete(_relayUrlKey);
-    return _secrets.write(_relayUrlKey, url);
+    if (url == null || url.isEmpty) return _secrets.delete(_keys.relayUrl);
+    return _secrets.write(_keys.relayUrl, url);
   }
 
   /// Null means a public relay. Kept local, never synced.
-  Future<String?> relayPassphrase() => _secrets.read(_relayPassphraseKey);
+  Future<String?> relayPassphrase() => _secrets.read(_keys.relayPassphrase);
 
   Future<void> saveRelayPassphrase(String? passphrase) {
     if (passphrase == null || passphrase.isEmpty) {
-      return _secrets.delete(_relayPassphraseKey);
+      return _secrets.delete(_keys.relayPassphrase);
     }
-    return _secrets.write(_relayPassphraseKey, passphrase);
+    return _secrets.write(_keys.relayPassphrase, passphrase);
   }
 }

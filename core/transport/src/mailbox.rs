@@ -128,6 +128,11 @@ impl TransportError {
     pub fn is_too_large(&self) -> bool {
         matches!(self, TransportError::Server(413) | TransportError::TooLarge { .. })
     }
+
+    /// The relay refused this device's passphrase, or wants one it didn't get.
+    pub fn is_passphrase_rejected(&self) -> bool {
+        matches!(self, TransportError::Server(401))
+    }
 }
 
 impl From<reqwest::Error> for TransportError {

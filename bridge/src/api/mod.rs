@@ -115,6 +115,16 @@ pub fn protocol_version() -> u32 {
     stash_session::PROTOCOL_VERSION
 }
 
+/// The token a relay passphrase stands for, as hex, to check it against the
+/// relay's `/health` before using it. The derivation is slow, so this runs off
+/// the UI thread.
+pub fn relay_token(passphrase: String) -> String {
+    stash_crypto::derive_relay_token(passphrase.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// A fresh id for `StashHandle::item_add`'s `group_id`.
 pub fn new_group_id() -> String {
     id_string(&stash_session::new_item_id())
@@ -139,6 +149,13 @@ pub fn files_kind(files: Vec<FileMeta>) -> ItemKind {
         .iter()
         .map(|file| stash_session::classify_file(&file.mime_type, &file.name));
     stash_session::shared_kind(kinds).unwrap_or(ItemKind::Text)
+}
+
+/// LaTeX for a formula written in Typst math, for the note renderer. `None`
+/// if it doesn't parse or uses code, so the note shows its source.
+#[frb(sync)]
+pub fn typst_math_to_latex(typst: String) -> Option<String> {
+    stash_typst_math::to_latex(&typst).ok()
 }
 
 /// Owns all state. Dart only sees snapshots and the `StashEvent` stream.

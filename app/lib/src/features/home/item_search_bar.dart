@@ -1,5 +1,5 @@
 // These only edit `StashService.query`; matching, sorting and grouping happen in Rust.
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 

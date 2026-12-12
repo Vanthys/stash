@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A full-width strip above the content: an icon, a line of text, one action
 /// and, with [onClose], a close button.

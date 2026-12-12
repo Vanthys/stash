@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/ui/snack.dart';
@@ -59,7 +59,7 @@ class _RelayPageState extends State<RelayPage> {
       _error = null;
     });
     try {
-      final health = await fetchRelayHealth(url);
+      final health = await checkRelay(url, passphrase: passphrase);
       if (!mounted) return;
       setState(() {
         _health = health;
@@ -108,8 +108,23 @@ class _RelayPageState extends State<RelayPage> {
   String get _statusLine {
     if (_checking) return 'Checking...';
     if (_error != null) return _error!;
+    if (_health?.passphraseProblem(hasPassphrase: _private)
+        case final problem?) {
+      return 'Reachable, but: $problem';
+    }
     if (_health != null || _olderRelay) return 'Reachable';
     return '—';
+  }
+
+  /// Null when there's nothing to say: no passphrase, or a check said so already.
+  String? get _passphraseLine {
+    final health = _health;
+    if (!_private || _checking || _error != null) return null;
+    if (health?.access == true) return 'Accepted';
+    if (health?.access == null) {
+      return "This relay version can't check it";
+    }
+    return null;
   }
 
   @override
@@ -177,6 +192,8 @@ class _RelayPageState extends State<RelayPage> {
                   ),
                   const SizedBox(height: 16),
                   _row('Status', _statusLine),
+                  if (_passphraseLine case final line?)
+                    _row('Passphrase', line),
                   _row('Relay version', _versionLine),
                   _row('Protocol', _protocolLine),
                   if (_health?.settings case final settings?) ...[

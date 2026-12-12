@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/relay_health.dart';
@@ -56,19 +56,28 @@ class _NetworkStepState extends State<NetworkStep> {
       _testResult = null;
     });
     try {
-      final health = await fetchRelayHealth(url);
+      final passphrase = normalizeRelayPassphrase(
+        widget.relayPassphraseController.text,
+      );
+      final health = await checkRelay(url, passphrase: passphrase);
       if (!mounted) return;
+      final problem = health?.passphraseProblem(
+        hasPassphrase: passphrase != null,
+      );
       setState(() {
         if (health == null) {
           _testFailed = false;
           _testResult =
-              'Reachable. It runs an older relay that doesn\'t '
+              "Reachable. It runs an older relay that doesn't "
               'report its version.';
         } else if (ownProtocol != null && health.protocol != ownProtocol) {
           _testFailed = true;
           _testResult =
               'Reachable, but it speaks protocol ${health.protocol} and this '
               "app speaks $ownProtocol, so they can't sync.";
+        } else if (problem != null) {
+          _testFailed = true;
+          _testResult = 'Reachable, but: $problem';
         } else {
           _testFailed = false;
           _testResult = 'Reachable. Relay ${health.version}.';
@@ -123,6 +132,7 @@ class _NetworkStepState extends State<NetworkStep> {
             passphraseController: widget.relayPassphraseController,
             urlHint: 'https://relay.example.com',
             onUrlChanged: (_) => setState(() => _testResult = null),
+            onPassphraseChanged: (_) => setState(() => _testResult = null),
           ),
           const SizedBox(height: 8),
           Row(

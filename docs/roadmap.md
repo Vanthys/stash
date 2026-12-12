@@ -74,7 +74,7 @@ Tracked as [open issues](https://github.com/Vanthys/stash/issues).
   on the existing `hmac`/`sha2`. The `pbkdf2` crate pulled in older major
   versions of both.
 - **`desktop_drop` is vendored without its Android entry**
-  (`app/third_party/desktop_drop/`). Its Gradle setup and
-  `receive_sharing_intent`'s need opposite `android.builtInKotlin` values,
-  and Flutter can't exclude a plugin per platform. See
-  `app/third_party/README.md` for retiring it.
+  (`app/third_party/desktop_drop/`). 0.8.3's Android build doesn't work
+  with our Gradle setup, and 0.9, which does, needs `cross_file` 0.4, which
+  share_plus doesn't allow yet. Flutter can't exclude a plugin per
+  platform. See `app/third_party/README.md` for retiring it.

@@ -5,6 +5,10 @@
 # The signed manifests the app checks live on the gh-pages branch, served by
 # GitHub Pages at vars.STASH_UPDATE_URL: <channel>/latest.json.
 #
+# Dev builds publish each platform as soon as it's built, so a platform that
+# waits for a runner doesn't hold back the others. Stable builds publish all
+# platforms at once, so a protocol change never leaves one behind.
+#
 # Secrets are in the `release` environment, which only dev and app-v* tags
 # can use: STASH_RELEASE_KEY (seed from `stash-release keygen`),
 # ANDROID_KEYSTORE (base64 of the .jks), ANDROID_KEY_ALIAS,
@@ -69,21 +73,38 @@ jobs:
 
       - uses: actions/checkout@v7
 
+      # The generated glue only changes with the bridge's Rust code, the codegen
+      # and the Dart packages; skip codegen when none of them did.
+      - name: cached generated glue
+        id: glue
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            bridge/src/frb_generated.rs
+            app/lib/src/rust/
+          key: codegen-${{ hashFiles('bridge/src/**/*.rs', 'bridge/Cargo.toml', 'flutter_rust_bridge.yaml', 'app/pubspec.lock') }}-frb-2.13.0
+
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ steps.glue.outputs.cache-hit != 'true' }}
 
       - uses: Swatinem/rust-cache@v2
+        if: ${{ steps.glue.outputs.cache-hit != 'true' }}
 
       - uses: subosito/flutter-action@v2
+        if: ${{ steps.glue.outputs.cache-hit != 'true' }}
         with:
-          flutter-version: 3.47.6
+          flutter-version: 3.50.2
           channel: stable
+          # Downloading the SDK is faster than unpacking a cached copy (~15 s vs 90 s).
           cache: false
 
       - uses: taiki-e/install-action@v2
+        if: ${{ steps.glue.outputs.cache-hit != 'true' }}
         with:
           tool: just,cargo-expand,flutter_rust_bridge_codegen@2.13.0
 
       - name: codegen
+        if: ${{ steps.glue.outputs.cache-hit != 'true' }}
         run: just codegen
         env:
           RUST_LOG: error
@@ -101,8 +122,11 @@ jobs:
     needs: setup
     runs-on: ${{ matrix.os }}
     environment: release
+    permissions:
+      contents: write
     strategy:
-      fail-fast: true
+      # Dev platforms publish on their own; a failing one shouldn't cancel the rest.
+      fail-fast: false
       matrix:
         include:
           - { platform: windows, os: windows-latest }
@@ -110,7 +134,10 @@ jobs:
           - { platform: android, os: ubuntu-latest }
           - { platform: macos, os: macos-latest }
     steps:
+      # The full history and tags: publishing takes the notes from them.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v8
         with:
@@ -126,22 +153,31 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: 3.47.6
+          flutter-version: 3.50.2
           channel: stable
+          # Downloading the SDK is faster than unpacking a cached copy (~15 s vs 90 s).
           cache: false
 
+      # Cached: a slow mirror once made this take 18 minutes.
       - name: Linux build dependencies
         if: matrix.platform == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
-            libstdc++-12-dev libmpv-dev libsecret-1-dev libjsoncpp-dev
+        uses: awalsh128/cache-apt-pkgs-action@v2.0.4
+        with:
+          packages: clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libmpv-dev libsecret-1-dev libjsoncpp-dev
+          version: 1
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         if: matrix.platform == 'android'
         with:
           distribution: temurin
           java-version: 17
+
+      # Gradle, its dependencies and build cache. Written by dev builds;
+      # setup-gradle only writes on the default branch by default.
+      - uses: gradle/actions/setup-gradle@v6.4.1
+        if: matrix.platform == 'android'
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/dev' }}
 
       - uses: taiki-e/install-action@v2
         if: matrix.platform == 'android'
@@ -198,22 +234,25 @@ jobs:
           path: dist/
           retention-days: 3
 
+      - name: publish (dev)
+        if: needs.setup.outputs.channel == 'dev'
+        uses: ./.github/actions/publish
+        with:
+          channel: dev
+          build: ${{ needs.setup.outputs.build }}
+          tag: ${{ needs.setup.outputs.tag }}
+          packages: dist
+          release-key: ${{ secrets.STASH_RELEASE_KEY }}
+          token: ${{ github.token }}
+
   publish:
-    name: Publish (${{ needs.setup.outputs.channel }})
+    name: Publish (stable)
     needs: [setup, package]
+    if: needs.setup.outputs.channel == 'stable'
     runs-on: ubuntu-latest
     environment: release
     permissions:
       contents: write
-    # One manifest update at a time, across channels: both write gh-pages.
-    concurrency:
-      group: update-site
-      cancel-in-progress: false
-    env:
-      GH_TOKEN: ${{ github.token }}
-      CHANNEL: ${{ needs.setup.outputs.channel }}
-      BUILD: ${{ needs.setup.outputs.build }}
-      TAG: ${{ needs.setup.outputs.tag }}
     steps:
       # The full history and tags: `site` takes the notes from them.
       - uses: actions/checkout@v7
@@ -226,48 +265,15 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # Files first, then the manifest that links to them.
-      - name: upload the packages
-        run: |
-          if [ "$CHANNEL" = dev ] && ! gh release view dev-builds >/dev/null 2>&1; then
-            gh release create dev-builds --prerelease --latest=false --target dev \
-              --title "Dev builds" \
-              --notes "The newest dev builds, replaced by each push to dev. Dev builds update themselves; the update page lists the current ones."
-          fi
-          gh release upload "$TAG" dist/* --clobber
-
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: sign the manifest
-        env:
-          STASH_RELEASE_KEY: ${{ secrets.STASH_RELEASE_KEY }}
-        run: |
-          if git fetch -q origin gh-pages; then
-            git worktree add site origin/gh-pages
-          else
-            git worktree add --orphan -b gh-pages site
-          fi
-          cargo run -q --release -p stash-release -- site site --channel "$CHANNEL" --build "$BUILD" \
-            --packages dist --releases "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" --tag "$TAG"
-
-      - name: publish the manifest
-        working-directory: site
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -q -m "$CHANNEL build $BUILD"
-          git push origin HEAD:gh-pages
-
-      # Keeps the three newest dev builds; older ones are no longer in any
-      # manifest.
-      - name: prune old dev builds
-        if: env.CHANNEL == 'dev'
-        run: |
-          gh release view dev-builds --json assets -q '.assets[].name' \
-            | sed -n 's/^stash-[^-]*-\([0-9]*\)-.*/\1 &/p' \
-            | sort -k1,1nr \
-            | awk '{ if (!($1 in seen)) { seen[$1]; n++ } if (n > 3) print $2 }' \
-            | while read -r name; do gh release delete-asset dev-builds "$name" -y; done
+      - uses: ./.github/actions/publish
+        with:
+          channel: stable
+          build: ${{ needs.setup.outputs.build }}
+          tag: ${{ needs.setup.outputs.tag }}
+          packages: dist
+          release-key: ${{ secrets.STASH_RELEASE_KEY }}
+          token: ${{ github.token }}

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/motion.dart';
@@ -113,6 +113,30 @@ class _ItemGridState extends State<ItemGrid> {
     _ => throw StateError('unexpected grid entry'),
   };
 
+  static const _gridPadding = 12.0;
+
+  Widget _rowsSliver(List<Object> entries, GridMetrics metrics) {
+    // An expanded group spans as many columns as it has items, up to a full row.
+    final rows = packRows(
+      entries,
+      metrics.columns,
+      (entry) => switch (entry) {
+        ExpandedGroup(:final members) => members.length,
+        _ => 1,
+      },
+    );
+    return SliverList.separated(
+      itemCount: rows.length,
+      separatorBuilder: (context, _) => const SizedBox(height: GridMetrics.gap),
+      itemBuilder: (context, index) => GridRowView(
+        cells: rows[index],
+        metrics: metrics,
+        sizesItself: (entry) => entry is ExpandedGroup,
+        cellBuilder: (entry, span) => _cell(entry, span, metrics),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (widget.stashEmpty) {
@@ -156,53 +180,36 @@ class _ItemGridState extends State<ItemGrid> {
       );
     }
     final headerStyle = Theme.of(context).textTheme.titleSmall;
-    final scroll = CustomScrollView(
-      // So pull-to-refresh works with few items.
-      physics: const AlwaysScrollableScrollPhysics(),
-      slivers: [
-        for (final group in grid) ...[
-          if (group.label.isNotEmpty)
-            SliverToBoxAdapter(
-              key: ValueKey('header:${group.key}'),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                child: Text(
-                  '${group.label} · ${group.itemCount}',
-                  style: headerStyle,
-                ),
-              ),
-            ),
-          SliverPadding(
-            key: ValueKey('grid:${group.key}'),
-            padding: const EdgeInsets.all(12),
-            sliver: SliverLayoutBuilder(
-              builder: (context, constraints) {
-                final metrics = GridMetrics(constraints.crossAxisExtent);
-                // An expanded group spans as many columns as it has items, up to a full row.
-                final rows = packRows(
-                  group.entries,
-                  metrics.columns,
-                  (entry) => switch (entry) {
-                    ExpandedGroup(:final members) => members.length,
-                    _ => 1,
-                  },
-                );
-                return SliverList.separated(
-                  itemCount: rows.length,
-                  separatorBuilder: (context, _) =>
-                      const SizedBox(height: GridMetrics.gap),
-                  itemBuilder: (context, index) => GridRowView(
-                    cells: rows[index],
-                    metrics: metrics,
-                    sizesItself: (entry) => entry is ExpandedGroup,
-                    cellBuilder: (entry, span) => _cell(entry, span, metrics),
+    // Rows are packed once per width. A SliverLayoutBuilder would repack
+    // them, and rebuild every card on screen, on each frame of a scroll.
+    final scroll = LayoutBuilder(
+      builder: (context, box) {
+        final metrics = GridMetrics(box.maxWidth - 2 * _gridPadding);
+        return CustomScrollView(
+          // So pull-to-refresh works with few items.
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            for (final group in grid) ...[
+              if (group.label.isNotEmpty)
+                SliverToBoxAdapter(
+                  key: ValueKey('header:${group.key}'),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                    child: Text(
+                      '${group.label} · ${group.itemCount}',
+                      style: headerStyle,
+                    ),
                   ),
-                );
-              },
-            ),
-          ),
-        ],
-      ],
+                ),
+              SliverPadding(
+                key: ValueKey('grid:${group.key}'),
+                padding: const EdgeInsets.all(_gridPadding),
+                sliver: _rowsSliver(group.entries, metrics),
+              ),
+            ],
+          ],
+        );
+      },
     );
     return UngroupDropArea(child: scroll);
   }

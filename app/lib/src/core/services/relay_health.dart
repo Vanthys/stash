@@ -2,16 +2,37 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../../rust/api.dart' show relayToken;
+
 /// What a relay reports on its unauthenticated `/health` endpoint.
 class RelayHealth {
   const RelayHealth({
     required this.version,
     required this.protocol,
     this.settings,
+    this.private,
+    this.access,
   });
 
   final String version;
   final int protocol;
+
+  /// Whether it needs a passphrase. Null for a relay too old to say.
+  final bool? private;
+
+  /// Whether it takes the passphrase the check sent. Null when none was sent,
+  /// or the relay is too old to say.
+  final bool? access;
+
+  /// What's wrong with the passphrase, for showing. Null when nothing is, or
+  /// the relay is too old to tell.
+  String? passphraseProblem({required bool hasPassphrase}) {
+    if (access == false) return "The relay doesn't accept this passphrase.";
+    if (!hasPassphrase && private == true) {
+      return 'This relay needs a passphrase.';
+    }
+    return null;
+  }
 
   /// Null for a relay too old to report them.
   final RelaySettings? settings;
@@ -74,16 +95,29 @@ String formatRetention(Duration d) {
   return count(secs, 'second');
 }
 
-/// Asks the relay for its versions. Null means it answers 404, so it predates
-/// `/health`. Throws when it can't be reached or answers anything else.
+/// Asks the relay for its versions and, with [passphrase], whether it takes
+/// it. Null means it answers 404, so it predates `/health`. Throws when it
+/// can't be reached or answers anything else.
+Future<RelayHealth?> checkRelay(String relayUrl, {String? passphrase}) async {
+  final token = passphrase == null
+      ? null
+      : await relayToken(passphrase: passphrase);
+  return fetchRelayHealth(relayUrl, token: token);
+}
+
+/// [checkRelay] with the passphrase already turned into the relay's token.
 Future<RelayHealth?> fetchRelayHealth(
   String relayUrl, {
+  String? token,
   http.Client? client,
 }) async {
   final c = client ?? http.Client();
   try {
     final resp = await c
-        .get(Uri.parse('$relayUrl/health'))
+        .get(
+          Uri.parse('$relayUrl/health'),
+          headers: token == null ? null : {'Authorization': 'Bearer $token'},
+        )
         .timeout(const Duration(seconds: 5));
     if (resp.statusCode == 404) return null;
     if (resp.statusCode != 200) {
@@ -94,6 +128,8 @@ Future<RelayHealth?> fetchRelayHealth(
       version: json['version'] as String,
       protocol: json['protocol'] as int,
       settings: RelaySettings.fromJson(json),
+      private: json['private'] as bool?,
+      access: json['access'] as bool?,
     );
   } finally {
     if (client == null) c.close();

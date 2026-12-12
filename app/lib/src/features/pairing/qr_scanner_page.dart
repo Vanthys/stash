@@ -1,5 +1,5 @@
 // Only push this on platforms `flutter_zxing` supports; see `_cameraScanAvailable`.
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_zxing/flutter_zxing.dart';
 
 import '../../core/ui/notice.dart';
@@ -13,15 +13,27 @@ class QrScannerPage extends StatefulWidget {
 }
 
 class _QrScannerPageState extends State<QrScannerPage> {
+  // Pairing codes are dense, so decode the whole frame at full resolution.
+  final _controller = ScannerController(
+    formats: {BarcodeFormat.qrCode},
+    options: const ReaderOptions(),
+    scanWindow: const ScanWindow.full(),
+    resolution: CameraResolution.fullHd,
+  );
+
   // `onDetect` can fire several times before the pop completes.
   bool _handled = false;
   String? _decodeError;
-  Object? _cameraError;
 
-  void _onScan(Code code) {
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onDetect(BarcodeCapture capture) {
     if (_handled) return;
-    final raw = code.text;
-    if (raw == null) return;
+    final raw = capture.barcodes.first.text;
     if (PairEnvelope.tryParse(raw) != null) {
       _handled = true;
       Navigator.of(context).pop(raw);
@@ -41,28 +53,15 @@ class _QrScannerPageState extends State<QrScannerPage> {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          if (_cameraError != null)
-            _PermissionDenied(error: _cameraError!)
-          else
-            ReaderWidget(
-              codeFormat: Format.qrCode,
-              // Pairing codes are dense, so decode the whole frame at full resolution.
-              tryHarder: true,
-              tryInverted: true,
-              cropPercent: 1.0,
-              resolution: ResolutionPreset.veryHigh,
-              scanDelay: const Duration(milliseconds: 250),
-              scanDelaySuccess: const Duration(milliseconds: 250),
-              showGallery: false,
-              showToggleCamera: false,
-              // Unreadable frames are normal while aiming; only report real codes.
-              onScan: _onScan,
-              onControllerCreated: (controller, error) {
-                if (error != null && mounted) {
-                  setState(() => _cameraError = error);
-                }
-              },
+          // flutter_zxing's controls still read package:flutter/material.dart's theme.
+          // ignore: deprecated_member_use
+          MaterialUiCompatibilityBridge(
+            child: BarcodeScanner(
+              controller: _controller,
+              onDetect: _onDetect,
+              errorBuilder: (context, error) => _PermissionDenied(error: error),
             ),
+          ),
           if (_decodeError != null)
             Align(
               alignment: Alignment.bottomCenter,

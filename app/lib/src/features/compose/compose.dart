@@ -1,10 +1,11 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
+import '../home/note_source.dart';
 
 /// Whether a compose sheet is showing, so the tray and paste don't stack a
 /// second one.
@@ -18,6 +19,7 @@ Future<void> showComposeSheet(BuildContext context, {String text = ''}) async {
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       builder: (_) => _ComposeSheet(initialText: text),
     );
   } finally {
@@ -43,7 +45,7 @@ const _ttlPresets = [
 ];
 
 class _ComposeSheetState extends State<_ComposeSheet> {
-  late final _textController = TextEditingController(text: widget.initialText);
+  late final _textController = NoteSourceController(text: widget.initialText);
   final List<PlatformFile> _files = [];
 
   /// Each file as its own item in one group, instead of one item with all files.
@@ -112,80 +114,105 @@ class _ComposeSheetState extends State<_ComposeSheet> {
         children: [
           Text('Add to stash', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 16),
-          TextField(
-            controller: _textController,
-            minLines: 3,
-            maxLines: 8,
-            autofocus: true,
-            decoration: const InputDecoration(
-              hintText: 'Write a note or paste a link...',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 12),
-          if (_files.isNotEmpty) ...[
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              children: [
-                for (final file in _files)
-                  InputChip(
-                    avatar: const Icon(Icons.attach_file, size: 18),
-                    label: Text(file.name, overflow: TextOverflow.ellipsis),
-                    onDeleted: _busy
-                        ? null
-                        : () => setState(() => _files.remove(file)),
+          // Scrolls between the title and Add, so many attachments can't push Add off screen.
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  NoteSourceField(
+                    controller: _textController,
+                    child: TextField(
+                      controller: _textController,
+                      inputFormatters: const [ListContinuation()],
+                      minLines: 3,
+                      maxLines: 8,
+                      autofocus: true,
+                      decoration: const InputDecoration(
+                        hintText: 'Write a note or paste a link...',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
                   ),
-              ],
-            ),
-            const SizedBox(height: 8),
-          ],
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: _busy ? null : _pickFiles,
-              icon: const Icon(Icons.attach_file),
-              label: Text(_files.isEmpty ? 'Attach files' : 'Attach more'),
-            ),
-          ),
-          if (_files.length > 1)
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Add as separate items'),
-              subtitle: const Text(
-                'Each file becomes its own item, grouped together',
+                  const SizedBox(height: 12),
+                  if (_files.isNotEmpty) ...[
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (final file in _files)
+                          InputChip(
+                            avatar: const Icon(Icons.attach_file, size: 18),
+                            label: Text(
+                              file.name,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onDeleted: _busy
+                                ? null
+                                : () => setState(() => _files.remove(file)),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: _busy ? null : _pickFiles,
+                      icon: const Icon(Icons.attach_file),
+                      label: Text(
+                        _files.isEmpty ? 'Attach files' : 'Attach more',
+                      ),
+                    ),
+                  ),
+                  if (_files.length > 1)
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Add as separate items'),
+                      subtitle: const Text(
+                        'Each file becomes its own item, grouped together',
+                      ),
+                      value: _separate,
+                      onChanged: _busy
+                          ? null
+                          : (on) => setState(() => _separate = on),
+                    ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Burn after a while'),
+                    subtitle: const Text('Disappears from every device'),
+                    value: _ttl != null,
+                    onChanged: _busy
+                        ? null
+                        : (on) =>
+                              setState(() => _ttl = on ? _defaultTtl : null),
+                  ),
+                  if (_ttl != null)
+                    SegmentedButton<Duration>(
+                      showSelectedIcon: false,
+                      segments: [
+                        for (final (label, ttl) in _ttlPresets)
+                          ButtonSegment(value: ttl, label: Text(label)),
+                      ],
+                      selected: {_ttl!},
+                      onSelectionChanged: _busy
+                          ? null
+                          : (selection) =>
+                                setState(() => _ttl = selection.single),
+                    ),
+                  if (_error != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      _error!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ],
+                ],
               ),
-              value: _separate,
-              onChanged: _busy ? null : (on) => setState(() => _separate = on),
             ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Burn after a while'),
-            subtitle: const Text('Disappears from every device'),
-            value: _ttl != null,
-            onChanged: _busy
-                ? null
-                : (on) => setState(() => _ttl = on ? _defaultTtl : null),
           ),
-          if (_ttl != null)
-            SegmentedButton<Duration>(
-              showSelectedIcon: false,
-              segments: [
-                for (final (label, ttl) in _ttlPresets)
-                  ButtonSegment(value: ttl, label: Text(label)),
-              ],
-              selected: {_ttl!},
-              onSelectionChanged: _busy
-                  ? null
-                  : (selection) => setState(() => _ttl = selection.single),
-            ),
-          if (_error != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              _error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-          ],
           const SizedBox(height: 16),
           FilledButton(
             onPressed: _busy ? null : _submit,

@@ -16,13 +16,19 @@ Future<void> copyText(
   if (context.mounted) context.showSnack(message);
 }
 
-/// Opens [link] in the browser, or says it couldn't.
+/// Opens [link] in the browser, or says it couldn't. Only full addresses:
+/// a link within a note (`#section`) or a relative path has nothing to open.
 Future<void> openLink(BuildContext context, String link) async {
   final uri = Uri.tryParse(link.trim());
-  if (uri == null ||
-      !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-    if (context.mounted) context.showSnack('Could not open link');
+  var opened = false;
+  if (uri != null && uri.hasScheme) {
+    try {
+      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } on PlatformException {
+      // Windows throws where other platforms return false.
+    }
   }
+  if (!opened && context.mounted) context.showSnack('Could not open link');
 }
 
 /// Syncs now, and says so if it fails.

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The relay URL and passphrase, the passphrase hidden until shown.
 class RelayFields extends StatefulWidget {
@@ -8,6 +8,7 @@ class RelayFields extends StatefulWidget {
   final String? urlHint;
   final bool enabled;
   final ValueChanged<String>? onUrlChanged;
+  final ValueChanged<String>? onPassphraseChanged;
 
   const RelayFields({
     super.key,
@@ -17,6 +18,7 @@ class RelayFields extends StatefulWidget {
     this.urlHint,
     this.enabled = true,
     this.onUrlChanged,
+    this.onPassphraseChanged,
   });
 
   @override
@@ -46,6 +48,7 @@ class _RelayFieldsState extends State<RelayFields> {
           controller: widget.passphraseController,
           enabled: widget.enabled,
           obscureText: _obscurePassphrase,
+          onChanged: widget.onPassphraseChanged,
           decoration: InputDecoration(
             labelText: 'Passphrase (leave blank for a public relay)',
             border: const OutlineInputBorder(),

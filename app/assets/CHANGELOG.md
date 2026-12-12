@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.3.1](https://github.com/Vanthys/stash/compare/app-v0.3.0...app-v0.3.1) (2026-12-11)
+
+
+### Features
+
+* receive Android shares without receive_sharing_intent ([#228](https://github.com/Vanthys/stash/issues/228)) ([b331ab6](https://github.com/Vanthys/stash/commit/b331ab66397be3fcd5f840bcf65630376df9bf15))
+* render markdown notes without a dependency so a selection runs across blocks ([#223](https://github.com/Vanthys/stash/issues/223)) ([1b8d652](https://github.com/Vanthys/stash/commit/1b8d65204e8f674ec5f83320ae54370204b6ddbd))
+* say when the relay rejects the passphrase ([#215](https://github.com/Vanthys/stash/issues/215)) ([adab59c](https://github.com/Vanthys/stash/commit/adab59c63275e937daf52351988040d14dbfaf89))
+* style the note source while editing ([#227](https://github.com/Vanthys/stash/issues/227)) ([374fb67](https://github.com/Vanthys/stash/commit/374fb678b2139c51ddd18849248c922559be9b5e))
+* swipe through an item's attachments in the viewer ([#231](https://github.com/Vanthys/stash/issues/231)) ([56e610b](https://github.com/Vanthys/stash/commit/56e610b1d8fc26f3af2a6191fa1234cb835a6422))
+* write note math in Typst ([#225](https://github.com/Vanthys/stash/issues/225)) ([d7fc1a2](https://github.com/Vanthys/stash/commit/d7fc1a2d21dfbd9b945b8c293466682e25b33f3d))
+
+
+### Fixes
+
+* ask for the macOS keychain password once after an update ([#230](https://github.com/Vanthys/stash/issues/230)) ([4f4ca42](https://github.com/Vanthys/stash/commit/4f4ca42d0866807567e6aaa92fb36136aef2749a))
+* keep the Add button in view when compose has many attachments ([#209](https://github.com/Vanthys/stash/issues/209)) ([a859693](https://github.com/Vanthys/stash/commit/a85969330c2a93112dcba99a636916e15a8c9276))
+* lay out math with roots and stretched brackets in table cells ([#229](https://github.com/Vanthys/stash/issues/229)) ([d1e238d](https://github.com/Vanthys/stash/commit/d1e238da9c7a46b3aed19ca046441084f62f5c9a))
+* stop rebuilding every card on screen while the home grid scrolls ([#232](https://github.com/Vanthys/stash/issues/232)) ([4d9c9ed](https://github.com/Vanthys/stash/commit/4d9c9ed46ebe978dfddaccb0bcf79f98cc6e9b9d))
+* strip carriage returns when pruning dev builds on Windows ([#213](https://github.com/Vanthys/stash/issues/213)) ([2dd5f33](https://github.com/Vanthys/stash/commit/2dd5f3325facf1d6be9ff1175486cb1ba2379847))
+
 ## [0.3.0](https://github.com/Vanthys/stash/compare/app-v0.2.0...app-v0.3.0) (2026-12-07)
 
 

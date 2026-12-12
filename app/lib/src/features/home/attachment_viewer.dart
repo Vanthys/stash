@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:pdfrx/pdfrx.dart';
@@ -98,15 +98,18 @@ Future<void> saveAttachment(
   }
 }
 
-/// One attachment, full screen.
+/// An item's attachments, full screen, one at a time: swipe, the arrow keys
+/// or the side buttons move between them.
 class AttachmentViewerPage extends StatefulWidget {
   final String itemId;
-  final AttachmentView attachment;
+  final List<AttachmentView> attachments;
+  final int initialIndex;
 
   const AttachmentViewerPage({
     super.key,
     required this.itemId,
-    required this.attachment,
+    required this.attachments,
+    this.initialIndex = 0,
   });
 
   @override
@@ -115,16 +118,228 @@ class AttachmentViewerPage extends StatefulWidget {
 
 class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
   late final ItemsModel _model = context.read<ItemsModel>();
+  late final _pages = PageController(initialPage: widget.initialIndex);
+  late int _index = widget.initialIndex;
+
+  /// A zoomed picture takes drags to pan instead of to swipe.
+  bool _zoomed = false;
+
+  List<AttachmentView> get _attachments => widget.attachments;
+  AttachmentView get _attachment => _attachments[_index];
+
+  /// Takes focus back from a page left behind, so keys reach the gallery
+  /// and not the controls of an attachment that's off screen.
+  final _focus = FocusNode(debugLabel: 'attachment gallery');
+
+  @override
+  void dispose() {
+    _pages.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _go(int index) {
+    if (index < 0 || index >= _attachments.length) return;
+    _pages.animateToPage(
+      index,
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeOut,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final count = _attachments.length;
+    final muted = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+            _go(_index - 1),
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+            _go(_index + 1),
+      },
+      child: Focus(
+        focusNode: _focus,
+        autofocus: true,
+        child: Scaffold(
+          appBar: StashAppBar(
+            title: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    _attachment.name,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(formatBytes(_attachment.sizeBytes), style: muted),
+                if (count > 1) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    '${_index + 1} / $count',
+                    key: const ValueKey('position'),
+                    style: muted,
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              IconButton(
+                tooltip: 'Save',
+                icon: Icon(saveIcon),
+                onPressed: () =>
+                    saveAttachment(context, widget.itemId, _attachment),
+              ),
+            ],
+          ),
+          body: Column(
+            children: [
+              ValueListenableBuilder(
+                valueListenable: _model.transferProgress(widget.itemId),
+                builder: (context, progress, _) => progress == null
+                    ? const SizedBox.shrink()
+                    : LinearProgressIndicator(
+                        minHeight: 3,
+                        value: progress.fraction,
+                      ),
+              ),
+              Expanded(
+                child: Stack(
+                  children: [
+                    PageView.builder(
+                      controller: _pages,
+                      // Builds the neighbours too, so they're loaded on arrival.
+                      allowImplicitScrolling: true,
+                      physics: _zoomed
+                          ? const NeverScrollableScrollPhysics()
+                          : null,
+                      itemCount: count,
+                      onPageChanged: (index) {
+                        setState(() {
+                          _index = index;
+                          _zoomed = false;
+                        });
+                        _focus.requestFocus();
+                      },
+                      // Only the page on screen can hold focus, so Space
+                      // can't restart a player that was swiped away.
+                      itemBuilder: (context, index) => ExcludeFocus(
+                        excluding: index != _index,
+                        child: _AttachmentPage(
+                          key: ValueKey(index),
+                          itemId: widget.itemId,
+                          attachment: _attachments[index],
+                          active: index == _index,
+                          onZoomed: (zoomed) {
+                            if (index == _index && zoomed != _zoomed) {
+                              setState(() => _zoomed = zoomed);
+                            }
+                          },
+                          onStep: (step) => _go(_index + step),
+                        ),
+                      ),
+                    ),
+                    if (isDesktop && count > 1) ...[
+                      _SideButton(
+                        alignment: Alignment.centerLeft,
+                        icon: Icons.chevron_left,
+                        tooltip: 'Previous',
+                        onPressed: _index > 0 ? () => _go(_index - 1) : null,
+                      ),
+                      _SideButton(
+                        alignment: Alignment.centerRight,
+                        icon: Icons.chevron_right,
+                        tooltip: 'Next',
+                        onPressed: _index < count - 1
+                            ? () => _go(_index + 1)
+                            : null,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SideButton extends StatelessWidget {
+  final Alignment alignment;
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  const _SideButton({
+    required this.alignment,
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (onPressed == null) return const SizedBox.shrink();
+    return Align(
+      alignment: alignment,
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: IconButton.filledTonal(
+          tooltip: tooltip,
+          icon: Icon(icon),
+          onPressed: onPressed,
+        ),
+      ),
+    );
+  }
+}
+
+/// One attachment in the viewer. Built a page ahead, so a player pauses
+/// while its page isn't [active].
+class _AttachmentPage extends StatefulWidget {
+  final String itemId;
+  final AttachmentView attachment;
+  final bool active;
+  final ValueChanged<bool> onZoomed;
+
+  /// Moves the gallery by one: -1 back, 1 forward. For a viewer that keeps
+  /// the arrow keys for itself.
+  final ValueChanged<int> onStep;
+
+  const _AttachmentPage({
+    super.key,
+    required this.itemId,
+    required this.attachment,
+    required this.active,
+    required this.onZoomed,
+    required this.onStep,
+  });
+
+  @override
+  State<_AttachmentPage> createState() => _AttachmentPageState();
+}
+
+class _AttachmentPageState extends State<_AttachmentPage> {
+  late final ItemsModel _model = context.read<ItemsModel>();
   AttachmentView get _attachment => widget.attachment;
 
   Future<Uint8List?>? _imageBytes;
   Future<String?>? _filePath;
   VideoPlayerController? _videoController;
   Future<AudioWave?>? _wave;
+  final _zoom = TransformationController();
 
   @override
   void initState() {
     super.initState();
+    _zoom.addListener(
+      () => widget.onZoomed(_zoom.value.getMaxScaleOnAxis() > 1.01),
+    );
     switch (_attachment.kind) {
       case ItemKind.image:
         _imageBytes = _model.attachmentBytes(widget.itemId, _attachment);
@@ -143,6 +358,15 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
       case ItemKind.text:
       case ItemKind.link:
         break;
+    }
+  }
+
+  @override
+  void didUpdateWidget(_AttachmentPage old) {
+    super.didUpdateWidget(old);
+    if (old.active && !widget.active) {
+      _videoController?.pause();
+      _zoom.value = Matrix4.identity();
     }
   }
 
@@ -165,6 +389,7 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
 
   @override
   void dispose() {
+    _zoom.dispose();
     // The player must let go of the file first, or Windows can't delete it.
     final closed = _videoController?.dispose() ?? Future<void>.value();
     _filePath?.then((path) async {
@@ -178,48 +403,7 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
       error == null ? 'Unavailable' : 'Unavailable: ${describeError(error)}';
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: StashAppBar(
-        title: Row(
-          children: [
-            Flexible(
-              child: Text(_attachment.name, overflow: TextOverflow.ellipsis),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              formatBytes(_attachment.sizeBytes),
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Save',
-            icon: Icon(saveIcon),
-            onPressed: () =>
-                saveAttachment(context, widget.itemId, _attachment),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          ValueListenableBuilder(
-            valueListenable: _model.transferProgress(widget.itemId),
-            builder: (context, progress, _) => progress == null
-                ? const SizedBox.shrink()
-                : LinearProgressIndicator(
-                    minHeight: 3,
-                    value: progress.fraction,
-                  ),
-          ),
-          Expanded(child: _body(context)),
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => _body(context);
 
   Widget _body(BuildContext context) {
     switch (_attachment.kind) {
@@ -263,6 +447,7 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
             Widget unreadable(BuildContext context, Object error, _) =>
                 const Center(child: Text("This image can't be shown"));
             return InteractiveViewer(
+              transformationController: _zoom,
               child: Center(
                 child: isSvg(_attachment.mimeType)
                     ? SvgPicture.memory(bytes, errorBuilder: unreadable)
@@ -330,6 +515,17 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
             return PdfViewer.file(
               path,
               params: PdfViewerParams(
+                // Left and right move the gallery; the PDF keeps the rest.
+                onKey: (params, key, isRealKeyPress) {
+                  final step = switch (key) {
+                    LogicalKeyboardKey.arrowLeft => -1,
+                    LogicalKeyboardKey.arrowRight => 1,
+                    _ => 0,
+                  };
+                  if (step == 0) return null;
+                  if (isRealKeyPress) widget.onStep(step);
+                  return true;
+                },
                 errorBannerBuilder: (context, error, stackTrace, documentRef) =>
                     Center(
                       child: Text(

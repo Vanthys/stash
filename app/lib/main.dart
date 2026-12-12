@@ -1,9 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
-import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:video_player_media_kit/video_player_media_kit.dart';
 
 import 'src/core/services/app_log.dart';
@@ -112,7 +111,7 @@ class _Root extends StatefulWidget {
 
 class _RootState extends State<_Root> {
   ShareIntentService? _shareIntents;
-  Future<List<SharedMediaFile>>? _pendingShare;
+  Future<List<Share>>? _pendingShare;
   bool _startedShareIntents = false;
 
   @override
@@ -139,12 +138,12 @@ class _RootState extends State<_Root> {
     }
     switch (service.lifecycle) {
       case StashLifecycle.loading:
-        return FutureBuilder<List<SharedMediaFile>>(
+        return FutureBuilder<List<Share>>(
           future: _pendingShare,
           builder: (context, snapshot) {
             final pending = snapshot.data;
             if (pending != null && pending.isNotEmpty) {
-              return _PendingShareScreen(files: pending);
+              return _PendingShareScreen(share: pending.first);
             }
             return Scaffold(
               appBar: StashAppBar.windowOnly(context),
@@ -166,12 +165,14 @@ class _RootState extends State<_Root> {
 
 /// Previews shared content while the stash is still opening. Nothing is saved yet.
 class _PendingShareScreen extends StatelessWidget {
-  final List<SharedMediaFile> files;
+  final Share share;
 
-  const _PendingShareScreen({required this.files});
+  const _PendingShareScreen({required this.share});
 
   @override
   Widget build(BuildContext context) {
+    final text = share.text ?? '';
+    final parts = share.files.length + (text.isEmpty ? 0 : 1);
     return Scaffold(
       appBar: StashAppBar.windowOnly(context),
       body: Center(
@@ -180,11 +181,16 @@ class _PendingShareScreen extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              _preview(files.first),
-              if (files.length > 1) ...[
+              share.files.isEmpty
+                  ? _labeledIcon(
+                      looksLikeUrl(text) ? Icons.link : Icons.notes,
+                      text,
+                    )
+                  : _preview(share.files.first),
+              if (parts > 1) ...[
                 const SizedBox(height: 8),
                 Text(
-                  '+ ${files.length - 1} more',
+                  '+ ${parts - 1} more',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],
@@ -203,31 +209,26 @@ class _PendingShareScreen extends StatelessWidget {
     );
   }
 
-  Widget _preview(SharedMediaFile file) {
-    switch (file.type) {
-      case SharedMediaType.image:
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: Image.file(
-            File(file.path),
-            width: 200,
-            height: 200,
-            fit: BoxFit.cover,
-          ),
-        );
-      case SharedMediaType.text:
-      case SharedMediaType.url:
-        final isLink =
-            file.type == SharedMediaType.url || looksLikeUrl(file.path);
-        return _labeledIcon(isLink ? Icons.link : Icons.notes, file.path);
-      case SharedMediaType.video:
-        return _labeledIcon(Icons.videocam_outlined, _fileName(file.path));
-      case SharedMediaType.file:
-        return _labeledIcon(Icons.attach_file, _fileName(file.path));
+  Widget _preview(SharedFile file) {
+    final type = file.mimeType ?? '';
+    if (type.startsWith('image/')) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: Image.file(
+          File(file.path),
+          width: 200,
+          height: 200,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) =>
+              _labeledIcon(Icons.image_outlined, file.name),
+        ),
+      );
     }
+    return _labeledIcon(
+      type.startsWith('video/') ? Icons.videocam_outlined : Icons.attach_file,
+      file.name,
+    );
   }
-
-  String _fileName(String path) => path.split(Platform.pathSeparator).last;
 
   Widget _labeledIcon(IconData icon, String label) {
     return Column(
