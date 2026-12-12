@@ -42,11 +42,18 @@ class AttachmentStore {
 
   static const _tempFilePrefix = 'stash_attachment_';
 
-  /// Decrypted temp files by file name, with how many callers hold each.
-  /// Not by path: the separators in a path vary on Windows.
+  /// Decrypted temp files by `<folder>/<name>`, with how many callers hold
+  /// each. Not by path: the separators in a path vary on Windows.
   final Map<String, int> _tempFileHolders = {};
 
   static String _fileName(String path) => File(path).uri.pathSegments.last;
+
+  static String _tempFileKey(String path) {
+    final segments = File(path).uri.pathSegments;
+    return segments.length < 2
+        ? segments.last
+        : '${segments[segments.length - 2]}/${segments.last}';
+  }
 
   /// Removes the plaintext thumbnail cache older versions kept.
   Future<void> init() async {
@@ -314,7 +321,8 @@ class AttachmentStore {
     );
   }
 
-  /// Named after the original file. Plaintext on disk: callers must pass the
+  /// Named after the original file, in a folder per blob so the name stays
+  /// plain. Plaintext on disk: callers must pass the
   /// path to [releaseTempFile]. The bytes aren't kept in memory, since the
   /// file already holds them. See [_fetch] for [request].
   Future<String?> tempFilePath(
@@ -322,13 +330,18 @@ class AttachmentStore {
     AttachmentView attachment, {
     bool request = true,
   }) async {
-    final dir = await getTemporaryDirectory();
-    final name =
-        '$_tempFilePrefix${safeFileName(attachment.blobId)}_${safeFileName(attachment.name)}';
-    final file = File('${dir.path}${Platform.pathSeparator}$name');
+    final sep = Platform.pathSeparator;
+    final folder = '$_tempFilePrefix${safeFileName(attachment.blobId)}';
+    final dir = Directory('${(await getTemporaryDirectory()).path}$sep$folder');
+    final file = File('${dir.path}$sep${safeFileName(attachment.name)}');
     // Held before writing, so a concurrent release can't delete it mid-write.
-    _tempFileHolders.update(name, (n) => n + 1, ifAbsent: () => 1);
+    _tempFileHolders.update(
+      _tempFileKey(file.path),
+      (n) => n + 1,
+      ifAbsent: () => 1,
+    );
     try {
+      await dir.create();
       if (await file.exists() && await file.length() == attachment.sizeBytes) {
         return file.path;
       }
@@ -348,20 +361,29 @@ class AttachmentStore {
   /// Deletes the file once nothing holds it. Sync, so a new holder can't see
   /// it half-deleted. Leftovers (e.g. still open on Windows) go at next start.
   void releaseTempFile(String path) {
-    final name = _fileName(path);
-    final count = _tempFileHolders[name];
+    final key = _tempFileKey(path);
+    final count = _tempFileHolders[key];
     if (count == null || count <= 0) {
-      _tempFileHolders.remove(name);
+      _tempFileHolders.remove(key);
       return;
     }
     final holders = count - 1;
     if (holders > 0) {
-      _tempFileHolders[name] = holders;
+      _tempFileHolders[key] = holders;
       return;
     }
-    _tempFileHolders.remove(name);
+    _tempFileHolders.remove(key);
+    final file = File(path);
+    final folder = key.contains('/')
+        ? key.substring(0, key.indexOf('/') + 1)
+        : null;
     try {
-      File(path).deleteSync();
+      file.deleteSync();
+      // Kept while another name for the same blob is held in it.
+      if (folder != null &&
+          !_tempFileHolders.keys.any((k) => k.startsWith(folder))) {
+        file.parent.deleteSync();
+      }
     } catch (_) {
       // Best-effort.
     }
@@ -372,9 +394,13 @@ class AttachmentStore {
       final dir = await getTemporaryDirectory();
       await for (final entity in dir.list()) {
         final name = _fileName(entity.path);
-        if (entity is File &&
-            name.startsWith(_tempFilePrefix) &&
-            !_tempFileHolders.containsKey(name)) {
+        if (!name.startsWith(_tempFilePrefix)) continue;
+        if (entity is Directory) {
+          if (!_tempFileHolders.keys.any((k) => k.startsWith('$name/'))) {
+            await entity.delete(recursive: true);
+          }
+        } else if (entity is File) {
+          // Older versions kept them flat in the temp folder.
           await entity.delete();
         }
       }
