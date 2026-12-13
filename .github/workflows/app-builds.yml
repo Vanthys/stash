@@ -151,6 +151,12 @@ jobs:
         with:
           key: ${{ matrix.platform }}
 
+      # Git for Windows stopped shipping unzip, which flutter-action needs.
+      # Drop once subosito/flutter-action#409 is released.
+      - name: unzip for flutter-action
+        if: matrix.platform == 'windows'
+        run: choco install unzip -y --no-progress
+
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.50.2
