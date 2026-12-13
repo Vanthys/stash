@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'ui/fonts.dart';
 import 'ui/platform.dart';
 
 /// `amoled` makes the dark background pure black, with containers slightly
@@ -35,6 +36,7 @@ ThemeData stashTheme(
     brightness: brightness,
     colorScheme: scheme,
     useMaterial3: true,
+    fontFamily: uiFont,
     scaffoldBackgroundColor: scheme.surface,
     appBarTheme: AppBarTheme(
       backgroundColor: scheme.surface,

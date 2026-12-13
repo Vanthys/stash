@@ -16,6 +16,7 @@ import 'src/core/services/tray_service.dart';
 import 'src/core/services/update_checker.dart';
 import 'src/core/services/window_chrome.dart';
 import 'src/core/theme.dart';
+import 'src/core/ui/fonts.dart';
 import 'src/core/utils/looks_like_url.dart';
 import 'src/core/widgets/title_bar.dart';
 import 'src/features/home/home_page.dart';
@@ -27,6 +28,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   AppLog.install();
   registerRustLicenses();
+  registerFontLicenses();
   VideoPlayerMediaKit.ensureInitialized(windows: true, linux: true);
   await RustLib.init();
   final windowChrome = WindowChrome();

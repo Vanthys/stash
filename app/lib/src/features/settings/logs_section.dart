@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/services/app_log.dart';
 import '../../core/ui/actions.dart';
+import '../../core/ui/fonts.dart';
 
 class LogsBody extends StatelessWidget {
   const LogsBody({super.key});
@@ -54,7 +55,7 @@ class LogsBody extends StatelessWidget {
                 SelectableText(
                   log.text,
                   style: const TextStyle(
-                    fontFamily: 'monospace',
+                    fontFamily: monoFont,
                     fontSize: 12,
                     height: 1.4,
                   ),

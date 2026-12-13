@@ -74,6 +74,27 @@ flutter:
     - assets/licenses/
     # Release notes for "What's new", written by release-please.
     - assets/CHANGELOG.md
+    # Font licenses; the fonts themselves are below.
+    - assets/fonts/IBMPlexSans-OFL.txt
+    - assets/fonts/JuliaMono-OFL.txt
+  # Bundled so text looks the same everywhere (desktop has no Roboto). Families
+  # are named in lib/src/core/ui/fonts.dart. JuliaMono ships unmodified, as its
+  # license reserves the name; bold is synthesized.
+  fonts:
+    - family: IBM Plex Sans
+      fonts:
+        - asset: assets/fonts/IBMPlexSans-Regular.ttf
+        - asset: assets/fonts/IBMPlexSans-Italic.ttf
+          style: italic
+        - asset: assets/fonts/IBMPlexSans-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/IBMPlexSans-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/IBMPlexSans-Bold.ttf
+          weight: 700
+    - family: JuliaMono
+      fonts:
+        - asset: assets/fonts/JuliaMono-Regular.ttf
 
 # Vendored without its android platform, which breaks on AGP 9. See third_party/README.md.
 dependency_overrides:
