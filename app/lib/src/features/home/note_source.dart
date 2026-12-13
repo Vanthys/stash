@@ -2,6 +2,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/fonts.dart';
+
 /// A text controller that styles a note's source as it's typed: larger
 /// headings, bold, italic, code, links and math in colour. The text itself
 /// is never changed, so typing, input methods, selection and undo stay the
@@ -506,10 +508,10 @@ TextStyle? _style(List<SourceMark> active, bool composing, _Palette palette) {
       case SourceKind.strike:
         decorations.add(TextDecoration.lineThrough);
       case SourceKind.code:
-        family = 'monospace';
+        family = monoFont;
         background = palette.codeBackground;
       case SourceKind.codeBlock:
-        family = 'monospace';
+        family = monoFont;
       case SourceKind.math:
         color ??= palette.math;
       case SourceKind.link:

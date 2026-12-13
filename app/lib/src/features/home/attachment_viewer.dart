@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../core/ui/fonts.dart';
 import '../../core/ui/platform.dart';
 import '../../core/ui/snack.dart';
 import '../../core/widgets/title_bar.dart';
@@ -608,8 +609,7 @@ class _AttachmentPageState extends State<_AttachmentPage> {
                         child: Text(
                           preview.text,
                           style: theme.textTheme.bodyMedium?.copyWith(
-                            fontFamily: 'monospace',
-                            fontFamilyFallback: const ['Consolas', 'Menlo'],
+                            fontFamily: monoFont,
                           ),
                         ),
                       ),

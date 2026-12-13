@@ -11,6 +11,7 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/actions.dart';
+import '../../core/ui/fonts.dart';
 import '../../rust/api.dart' show typstMathToLatex;
 
 const _inlineTag = 'math-inline';
@@ -182,7 +183,7 @@ class _Styles {
         heading(text.bodyLarge, 13),
       ],
       code: body.copyWith(
-        fontFamily: 'monospace',
+        fontFamily: monoFont,
         fontSize: compact ? 12 : (body.fontSize ?? 14) * 0.9,
       ),
       blockSpacing: compact ? 4 : 8,

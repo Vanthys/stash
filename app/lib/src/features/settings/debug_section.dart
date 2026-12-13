@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
 import '../../core/ui/actions.dart';
+import '../../core/ui/fonts.dart';
 import '../../core/ui/snack.dart';
 import '../../core/utils/describe_error.dart';
 
@@ -92,10 +93,7 @@ class _DebugBodyState extends State<DebugBody> {
                   Text(label, style: Theme.of(context).textTheme.labelMedium),
                   SelectableText(
                     value,
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 13,
-                    ),
+                    style: const TextStyle(fontFamily: monoFont, fontSize: 13),
                   ),
                 ],
               ),
