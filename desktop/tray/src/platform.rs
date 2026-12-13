@@ -38,11 +38,11 @@ fn emit(action: TrayAction) {
 
 fn install_handlers() {
     INSTALL_HANDLERS.call_once(|| {
-        MenuEvent::set_event_handler(Some(|event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(|event: MenuEvent| {
             if let Some(action) = menu_action(event.id.as_ref()) {
                 emit(action);
             }
-        }));
+        })));
         TrayIconEvent::set_event_handler(Some(|event: TrayIconEvent| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,

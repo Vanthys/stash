@@ -147,13 +147,13 @@ pub fn build_router(state: AppState) -> Router {
         // Larger bodies are refused with 413.
         // Streamed, so `put_blob` enforces the limit itself.
         .route("/blob", post(put_blob).layer(DefaultBodyLimit::disable()))
-        .route("/blob/:blob_id", get(get_blob).head(has_blob))
+        .route("/blob/{blob_id}", get(get_blob).head(has_blob))
         .route(
             "/pull",
             post(pull_mailboxes).layer(DefaultBodyLimit::max(MAX_PULL_TOKENS * 32)),
         )
         .route(
-            "/mailbox/:token",
+            "/mailbox/{token}",
             get(pull_mailbox)
                 .post(push_mailbox)
                 .layer(DefaultBodyLimit::max(state.config.max_message_bytes)),
