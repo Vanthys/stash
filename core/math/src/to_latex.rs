@@ -1,7 +1,7 @@
-//! Typst math to LaTeX, so notes can write math in Typst and still render it
-//! with a LaTeX renderer. Covers the math people write in notes: symbols,
-//! shorthands, fractions, attachments, roots, delimiters, matrices, cases,
-//! accents, styles and alignment. Code (`#…`) isn't evaluated.
+//! Typst math to LaTeX, so a formula written in Typst can be copied as LaTeX.
+//! Covers the math people write in notes: symbols, shorthands, fractions,
+//! attachments, roots, delimiters, matrices, cases, accents, styles and
+//! alignment. Code (`#…`) isn't evaluated.
 
 use std::fmt::Write;
 
@@ -813,4 +813,5 @@ fn unicode_command(c: char) -> Option<&'static str> {
 }
 
 #[cfg(test)]
+#[path = "to_latex_tests.rs"]
 mod tests;

@@ -8,6 +8,8 @@ const monoFont = 'JuliaMono';
 
 const _licenses = {
   'IBM Plex Sans': 'assets/fonts/IBMPlexSans-OFL.txt',
+  // Note math, drawn by the bridge from the font it embeds.
+  'IBM Plex Math': 'assets/fonts/IBMPlexMath-OFL.txt',
   'JuliaMono': 'assets/fonts/JuliaMono-OFL.txt',
 };
 

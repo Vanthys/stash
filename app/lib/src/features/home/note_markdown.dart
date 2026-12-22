@@ -6,13 +6,13 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/actions.dart';
 import '../../core/ui/fonts.dart';
-import '../../rust/api.dart' show typstMathToLatex;
+import '../../rust/api/math.dart' show typstMathToLatex;
+import 'math_formula.dart';
 
 const _inlineTag = 'math-inline';
 const _blockTag = 'math-block';
@@ -24,8 +24,8 @@ List<md.Node> _parse(String data) => md.Document(
   encodeHtml: false,
 ).parse(data);
 
-/// Typst math to LaTeX, `null` if it doesn't parse. The bridge in the app;
-/// widget tests, which run without it, swap it.
+/// Typst math to LaTeX for copying, `null` if it doesn't parse. The bridge in
+/// the app; widget tests, which run without it, swap it.
 @visibleForTesting
 String? Function(String typst) typstToLatex = (typst) =>
     typstMathToLatex(typst: typst);
@@ -458,15 +458,27 @@ class _Builder {
     );
   }
 
-  /// The formula's LaTeX, translated from Typst in a Typst note. `null` if it
-  /// doesn't translate.
-  String? _latex(String tex) => typst ? _latexFor(tex) : tex;
+  /// The formula's LaTeX for copying, translated from Typst in a Typst note.
+  /// `null` if it doesn't translate.
+  String? _latex(String formula) => typst ? _latexFor(formula) : formula;
+
+  /// A formula, or its [source] if it doesn't lay out.
+  Widget _math(
+    String formula, {
+    required bool display,
+    required TextStyle? style,
+    required String source,
+  }) {
+    final layout = mathLayout(formula, latex: !typst, display: display);
+    if (layout == null) return Text(source, style: style);
+    return MathFormula(layout, style: style);
+  }
 
   Widget _blockMath(md.Element element) {
     final source = element.attributes['source']!;
     final latex = _latex(element.textContent);
     final formula = _math(
-      latex,
+      element.textContent,
       display: true,
       style: styles.body,
       source: source,
@@ -564,12 +576,13 @@ class _Builder {
           final latex = _latex(node.textContent);
           result.add(
             WidgetSpan(
-              alignment: PlaceholderAlignment.middle,
+              alignment: PlaceholderAlignment.baseline,
+              baseline: TextBaseline.alphabetic,
               child: _MathSelection(
                 source: source,
                 latex: latex == null ? null : '\$$latex\$',
                 child: _math(
-                  latex,
+                  node.textContent,
                   display: node.attributes['display'] == 'true',
                   style: style,
                   source: source,
@@ -709,9 +722,8 @@ class _LineSelectionDelegate extends StaticSelectionContainerDelegate {
 }
 
 /// A table whose columns are as wide as their widest cell, its [children] in
-/// rows of [columns]. Flutter's [IntrinsicColumnWidth] asks each cell for its
-/// width before layout, which flutter_math can't answer for roots and
-/// stretched delimiters; this lays each cell out at its natural width instead.
+/// rows of [columns]. Each cell is laid out at its natural width, rather
+/// than asked for intrinsic widths as [IntrinsicColumnWidth] does.
 class _NaturalTable extends MultiChildRenderObjectWidget {
   final int columns;
 
@@ -874,21 +886,6 @@ class _RenderNaturalTable extends RenderBox
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
       defaultHitTestChildren(result, position: position);
-}
-
-Widget _math(
-  String? tex, {
-  required bool display,
-  required TextStyle? style,
-  required String source,
-}) {
-  if (tex == null) return Text(source, style: style);
-  return Math.tex(
-    tex,
-    mathStyle: display ? MathStyle.display : MathStyle.text,
-    textStyle: style,
-    onErrorFallback: (_) => Text(source, style: style),
-  );
 }
 
 /// A formula that selects as a whole and copies as its source, or as [latex]
