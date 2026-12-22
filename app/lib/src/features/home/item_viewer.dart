@@ -213,7 +213,7 @@ class _ItemViewerPageState extends State<ItemViewerPage> {
               controller: _editController!,
               child: TextField(
                 controller: _editController,
-                inputFormatters: const [ListContinuation()],
+                inputFormatters: const [ListContinuation(), PasteAsMarkdown()],
                 autofocus: true,
                 enabled: !_saving,
                 expands: true,
