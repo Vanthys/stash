@@ -710,6 +710,10 @@ impl Parser {
             "cancel" => atom(format!("cancel({})", self.arg()?)),
             "bcancel" => atom(format!("cancel({}, inverted: #true)", self.arg()?)),
             "xcancel" => atom(format!("cancel({}, cross: #true)", self.arg()?)),
+            "boxed" => atom(format!("boxed(display({}))", self.arg()?)),
+            "phantom" => atom(format!("phantom({})", self.arg()?)),
+            "hphantom" => atom(format!("phantom({}, height: #false)", self.arg()?)),
+            "vphantom" => atom(format!("phantom({}, width: #false)", self.arg()?)),
             "not" => {
                 self.skip_spaces();
                 let next = match self.next() {
@@ -1359,6 +1363,8 @@ fn symbol(name: &str) -> Option<&'static str> {
         "curlyvee" => "⋎",
         "divideontimes" => "⋇",
         // Relations.
+        "lt" => "<",
+        "gt" => ">",
         "le" | "leq" => "≤",
         "ge" | "geq" => "≥",
         "leqq" => "≦",

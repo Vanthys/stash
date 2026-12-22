@@ -378,6 +378,8 @@ impl Ctx {
             Kind::Cancel { base, cross, inverted } => {
                 parts::layout_cancel(base, *cross, *inverted, self, style, props)?
             }
+            Kind::Boxed(base) => parts::layout_boxed(base, self, style, props)?,
+            Kind::Phantom { base, width, height } => parts::layout_phantom(base, *width, *height, self, style, props)?,
             Kind::Radical { radicand, index, sqrt } => {
                 parts::layout_radical(radicand, index.as_deref(), sqrt, self, style, props)?
             }

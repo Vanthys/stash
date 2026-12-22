@@ -840,6 +840,24 @@ impl Resolver {
                 let class = kind_class(&kind);
                 self.push(Item::component(kind, Props::new(class), style));
             }
+            // Not Typst's own, whose `#rect($x$)` and `#hide($x$)` need `$`
+            // inside the formula.
+            "boxed" => {
+                let base = self.expr_item(args.pos(0)?, style)?;
+                self.push(Item::component(Kind::Boxed(Box::new(base)), Props::new(None), style));
+            }
+            "phantom" => {
+                let base = self.expr_item(args.pos(0)?, style)?;
+                let width = args.bool("width")?.unwrap_or(true);
+                let height = args.bool("height")?.unwrap_or(true);
+                let class = if width && height { base.raw_class() } else { None };
+                let kind = Kind::Phantom {
+                    base: Box::new(base),
+                    width,
+                    height,
+                };
+                self.push(Item::component(kind, Props::new(class), style));
+            }
             "upright" => styled(
                 self,
                 Style {

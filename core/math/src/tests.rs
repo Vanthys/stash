@@ -48,6 +48,22 @@ fn outlines_glyphs() {
     assert_eq!(outline.verbs[0], 0, "starts with a move");
 }
 
+#[test]
+fn boxes_and_phantoms() {
+    assert_eq!(layout("a lt b", true), layout("a < b", true));
+    let x = layout("x", true).unwrap();
+    let boxed = layout("boxed(x)", true).unwrap();
+    assert_eq!(boxed.rects.len(), 4);
+    assert!(boxed.width > x.width && boxed.height > x.height);
+
+    let tall = layout("frac(a, b)", true).unwrap();
+    let phantom = layout("phantom(frac(a, b))", true).unwrap();
+    assert!(phantom.glyphs.is_empty() && phantom.rects.is_empty());
+    assert_eq!((phantom.width, phantom.height), (tall.width, tall.height));
+    assert_eq!(layout("phantom(x, height: #false)", true).unwrap().height, 0.0);
+    assert_eq!(layout("phantom(x, width: #false)", true).unwrap().width, 0.0);
+}
+
 /// On a small stack: an overflow aborts, it can't be caught.
 #[test]
 fn rejects_deep_nesting() {
@@ -116,6 +132,11 @@ fn translates_latex() {
         (r"\operatorname{tr} A", r#"op("tr") A"#),
         (r"\hat{x}", "hat(x)"),
         (r"\not\in", "∉"),
+        (r"a \lt b \gt c", "a < b > c"),
+        (r"\boxed{x}", "boxed(display(x))"),
+        (r"\phantom{x}", "phantom(x)"),
+        (r"\hphantom{x}", "phantom(x, height: #false)"),
+        (r"\vphantom{x}", "phantom(x, width: #false)"),
         (r"a \, b", "a thin b"),
         (
             r"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}",

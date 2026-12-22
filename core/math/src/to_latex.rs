@@ -369,6 +369,20 @@ impl Writer {
                     self.group(label)?;
                 }
             }
+            "boxed" => {
+                self.command("boxed");
+                self.group(args.pos(0)?)?;
+            }
+            "phantom" => {
+                let off = |name| args.named(name).as_deref() == Some("false");
+                self.command(match (off("width"), off("height")) {
+                    (false, false) => "phantom",
+                    (false, true) => "hphantom",
+                    (true, false) => "vphantom",
+                    (true, true) => return Err("an empty phantom".into()),
+                });
+                self.group(args.pos(0)?)?;
+            }
             "cancel" => {
                 self.command("cancel");
                 self.group(args.pos(0)?)?;

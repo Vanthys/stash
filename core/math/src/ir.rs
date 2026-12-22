@@ -362,6 +362,13 @@ pub enum Kind {
         base: Box<Item>,
         position: Position,
     },
+    Boxed(Box<Item>),
+    /// Takes the base's space, or only its width or height, drawing nothing.
+    Phantom {
+        base: Box<Item>,
+        width: bool,
+        height: bool,
+    },
     Primes(usize),
     Text(String),
     Number(String),

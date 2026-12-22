@@ -11,6 +11,10 @@ use crate::ir::{FRAC_PADDING, Item, MathSize, Position, Props, Style};
 const CANCEL_THICKNESS: f64 = 0.5 / 11.0;
 const CANCEL_EXTRA: f64 = 3.0 / 11.0;
 
+/// KaTeX's `\boxed`, in em.
+const BOX_PADDING: f64 = 0.3;
+const BOX_RULE: f64 = 0.04;
+
 pub fn layout_fraction(
     numerator: &Item,
     denominator: &Item,
@@ -385,5 +389,46 @@ pub fn layout_cancel(
             .with_text_like(text_like)
             .with_accent_attach(attach),
     );
+    Ok(())
+}
+
+pub fn layout_boxed(base: &Item, ctx: &mut Ctx, style: Style, props: &Props) -> Result<()> {
+    let body = ctx.layout_into_fragment(base, style)?;
+    let rule = BOX_RULE * style.font_size();
+    let inset = BOX_PADDING * style.font_size() + rule;
+    let (width, height) = (body.width() + 2.0 * inset, body.height() + 2.0 * inset);
+
+    let mut frame = Frame::soft(width, height);
+    frame.set_baseline(body.ascent() + inset);
+    frame.push_frame(Point::new(inset, inset), body.into_frame());
+    for (x, y, width, height) in [
+        (0.0, 0.0, width, rule),
+        (0.0, height - rule, width, rule),
+        (0.0, 0.0, rule, height),
+        (width - rule, 0.0, rule, height),
+    ] {
+        frame.push(Point::new(x, y), FrameItem::Rect { width, height });
+    }
+    ctx.push(FrameFragment::new(props, style, frame));
+    Ok(())
+}
+
+pub fn layout_phantom(
+    base: &Item,
+    width: bool,
+    height: bool,
+    ctx: &mut Ctx,
+    style: Style,
+    props: &Props,
+) -> Result<()> {
+    let body = ctx.layout_into_fragment(base, style)?;
+    let (ascent, descent) = if height {
+        (body.ascent(), body.descent())
+    } else {
+        (0.0, 0.0)
+    };
+    let mut frame = Frame::soft(if width { body.width() } else { 0.0 }, ascent + descent);
+    frame.set_baseline(ascent);
+    ctx.push(FrameFragment::new(props, style, frame).with_text_like(body.is_text_like()));
     Ok(())
 }
