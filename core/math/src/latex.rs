@@ -5,9 +5,17 @@
 
 type Result<T> = std::result::Result<T, String>;
 
+/// The deepest nesting of lists and atoms, about 25 nested fractions, so
+/// parsing can't overflow the stack.
+const MAX_DEPTH: usize = 50;
+
 pub fn latex_to_typst(latex: &str) -> Result<String> {
+    translate(latex, 0)
+}
+
+fn translate(latex: &str, depth: usize) -> Result<String> {
     let tokens = tokenize(latex)?;
-    let mut parser = Parser { tokens, pos: 0 };
+    let mut parser = Parser { tokens, pos: 0, depth };
     let rows = parser.rows()?;
     if let Some(token) = parser.peek() {
         return Err(format!("unexpected {}", describe(token)));
@@ -194,6 +202,7 @@ fn string_literal(text: &str) -> String {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    depth: usize,
 }
 
 /// What a font command or style switch wraps its content in.
@@ -230,6 +239,17 @@ impl Parser {
         let token = self.tokens.get(self.pos).cloned();
         self.pos += 1;
         token
+    }
+
+    /// Runs `f` one level deeper.
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.depth >= MAX_DEPTH {
+            return Err("nested too deeply".into());
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
     }
 
     fn skip_spaces(&mut self) {
@@ -277,6 +297,10 @@ impl Parser {
 
     /// Atoms up to the end of a cell.
     fn list(&mut self) -> Result<Vec<Piece>> {
+        self.nested(Self::list_inner)
+    }
+
+    fn list_inner(&mut self) -> Result<Vec<Piece>> {
         let mut pieces: Vec<Piece> = vec![];
         loop {
             self.skip_spaces();
@@ -480,11 +504,15 @@ impl Parser {
         let Some(raw) = self.optional_arg()? else {
             return Ok(None);
         };
-        latex_to_typst(&raw).map(Some)
+        translate(&raw, self.depth).map(Some)
     }
 
     /// One atom, or nothing for what draws nothing.
     fn atom(&mut self) -> Result<Option<Piece>> {
+        self.nested(Self::atom_inner)
+    }
+
+    fn atom_inner(&mut self) -> Result<Option<Piece>> {
         let Some(token) = self.next() else {
             return Err("missing atom".into());
         };

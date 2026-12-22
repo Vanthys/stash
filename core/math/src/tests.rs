@@ -48,6 +48,45 @@ fn outlines_glyphs() {
     assert_eq!(outline.verbs[0], 0, "starts with a move");
 }
 
+/// On a small stack: an overflow aborts, it can't be caught.
+#[test]
+fn rejects_deep_nesting() {
+    let nest = |open: &str, close: &str, n: usize| format!("{}x{}", open.repeat(n), close.repeat(n));
+    let check = move || {
+        for (open, close) in [
+            (r"\frac{1}{", "}"),
+            ("{", "}"),
+            (r"\hat ", ""),
+            ("x^{", "}"),
+            (r"\left(", r"\right)"),
+            (r"\displaystyle ", ""),
+            (r"\sqrt[{", "}]{x}"),
+            (r"\begin{matrix}", r"\end{matrix}"),
+        ] {
+            let latex = nest(open, close, 10);
+            layout(&typst(&latex), true).unwrap_or_else(|e| panic!("{latex}: {e}"));
+            assert!(latex_to_typst(&nest(open, close, 50_000)).is_err(), "{open}");
+        }
+        for (open, close) in [
+            ("sqrt(", ")"),
+            ("(", ")"),
+            ("x^(", ")"),
+            ("x/", ""),
+            ("bold(upright(", "))"),
+        ] {
+            let formula = nest(open, close, 10);
+            layout(&formula, true).unwrap_or_else(|e| panic!("{formula}: {e}"));
+            for n in [100, 200, 5000, 50_000] {
+                let formula = nest(open, close, n);
+                assert!(layout(&formula, true).is_err(), "{open} {n}");
+                assert!(super::to_latex(&formula).is_err(), "{open} {n}");
+            }
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(1 << 20).spawn(check).unwrap();
+    thread.join().unwrap();
+}
+
 fn typst(latex: &str) -> String {
     latex_to_typst(latex).unwrap_or_else(|e| panic!("{latex}: {e}"))
 }

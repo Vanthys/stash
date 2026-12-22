@@ -6,7 +6,6 @@
 use codex::styling::{MathStyle, MathVariant, to_style};
 use codex::{Def, ModifierSet, SYM};
 use typst_syntax::ast::{self, AstNode, Expr};
-use typst_syntax::parse_math;
 use unicode_math_class::MathClass;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -18,11 +17,7 @@ type Result<T> = std::result::Result<T, String>;
 
 /// The IR for a Typst math formula, without its `$` delimiters.
 pub fn resolve(typst: &str, display: bool) -> Result<Item> {
-    let root = parse_math(typst);
-    let (errors, _) = root.errors_and_warnings();
-    if let Some(error) = errors.first() {
-        return Err(error.message.to_string());
-    }
+    let root = crate::parse(typst)?;
     let math = root.cast::<ast::Math>().ok_or("not a formula")?;
     let mut resolver = Resolver::default();
     let style = Style::new(display);

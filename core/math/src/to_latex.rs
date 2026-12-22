@@ -7,16 +7,11 @@ use std::fmt::Write;
 
 use codex::{Def, ModifierSet, SYM};
 use typst_syntax::ast::{self, AstNode, Expr};
-use typst_syntax::parse_math;
 
 /// LaTeX for a Typst math formula, without the `$` delimiters. Fails on
 /// syntax errors and on code (`#…`), which can't be translated.
 pub fn to_latex(typst: &str) -> Result<String, String> {
-    let root = parse_math(typst);
-    let (errors, _) = root.errors_and_warnings();
-    if let Some(error) = errors.first() {
-        return Err(error.message.to_string());
-    }
+    let root = crate::parse(typst)?;
     let mut out = Writer::default();
     let math = root.cast::<ast::Math>().ok_or_else(|| "not a formula".to_string())?;
     // Typst aligns and breaks lines anywhere; LaTeX only inside an environment.
