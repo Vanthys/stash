@@ -1,5 +1,7 @@
 // Parsing notes: GitHub-flavored markdown plus math. `$` follows Pandoc's
 // strict rules so "$5 and $10" stays text.
+import 'dart:math' as math;
+
 import 'package:markdown/markdown.dart' as md;
 
 const inlineMathTag = 'math-inline';
@@ -21,12 +23,12 @@ final _latexMarker = RegExp(r'\\[A-Za-z]|[_^]\{');
 bool noteUsesTypstMath(String data) => usesTypstMath(parseNote(data));
 
 bool usesTypstMath(List<md.Node> nodes) {
-  var math = false;
+  var hasMath = false;
   var latex = false;
   void visit(md.Node node) {
     if (latex || node is! md.Element) return;
     if (node.tag == inlineMathTag || node.tag == blockMathTag) {
-      math = true;
+      hasMath = true;
       if (node.attributes['typst'] != 'true' &&
           _latexMarker.hasMatch(node.textContent)) {
         latex = true;
@@ -37,7 +39,7 @@ bool usesTypstMath(List<md.Node> nodes) {
   }
 
   nodes.forEach(visit);
-  return math && !latex;
+  return hasMath && !latex;
 }
 
 /// `$$…$$` and `\[…\]` mid-paragraph render in display style but stay inline.
@@ -64,6 +66,34 @@ class _MathInlineSyntax extends md.InlineSyntax {
   }
 }
 
+/// The line `ahead` of the current one, `null` past the end.
+typedef _Lines = String? Function(int ahead);
+
+_Lines _peek(md.BlockParser parser) =>
+    (ahead) => (ahead == 0 ? parser.current : parser.peek(ahead))?.content;
+
+/// Where the display formula that [cut] falls inside ends in [text]. `null` if
+/// there is none, or if it ends more than [maxLength] past the cut.
+int? displayMathEnd(String text, int cut, {int maxLength = 10000}) {
+  final limit = math.min(text.length, cut + maxLength);
+  final lines = text.substring(0, limit).split('\n');
+  var start = 0;
+  for (var i = 0; i < lines.length && start < cut;) {
+    String? line(int ahead) =>
+        i + ahead < lines.length ? lines[i + ahead].trimRight() : null;
+    final count =
+        _MathBlockSyntax.lineCount(line) ?? _TypstDisplaySyntax.lineCount(line);
+    var end = start - 1;
+    for (final l in lines.skip(i).take(count ?? 1)) {
+      end += l.length + 1;
+    }
+    if (count != null && end > cut) return end;
+    i += count ?? 1;
+    start = end + 1;
+  }
+  return null;
+}
+
 /// Display math on its own line(s). An unclosed `$$` stays a paragraph.
 class _MathBlockSyntax extends md.BlockSyntax {
   static final _open = RegExp(r'^ {0,3}(\$\$|\\\[)(.*)$');
@@ -72,11 +102,11 @@ class _MathBlockSyntax extends md.BlockSyntax {
   RegExp get pattern => _open;
 
   @override
-  bool canParse(md.BlockParser parser) => _lineCount(parser) != null;
+  bool canParse(md.BlockParser parser) => lineCount(_peek(parser)) != null;
 
-  /// Null if the current line doesn't open a closed math block.
-  int? _lineCount(md.BlockParser parser) {
-    final match = _open.firstMatch(parser.current.content);
+  /// Null if the first line doesn't open a closed math block.
+  static int? lineCount(_Lines lines) {
+    final match = _open.firstMatch(lines(0)!);
     if (match == null) return null;
     final close = match[1] == r'$$' ? r'$$' : r'\]';
     final rest = match[2]!.trimRight();
@@ -86,15 +116,15 @@ class _MathBlockSyntax extends md.BlockSyntax {
           : 1;
     }
     for (var ahead = 1; ; ahead++) {
-      final line = parser.peek(ahead);
+      final line = lines(ahead);
       if (line == null) return null;
-      if (line.content.trimRight().endsWith(close)) return ahead + 1;
+      if (line.trimRight().endsWith(close)) return ahead + 1;
     }
   }
 
   @override
   md.Node? parse(md.BlockParser parser) {
-    final count = _lineCount(parser)!;
+    final count = lineCount(_peek(parser))!;
     final close = _open.firstMatch(parser.current.content)![1] == r'$$'
         ? r'$$'
         : r'\]';
@@ -120,14 +150,14 @@ class _TypstDisplaySyntax extends md.BlockSyntax {
   RegExp get pattern => _open;
 
   @override
-  bool canParse(md.BlockParser parser) => _lineCount(parser) != null;
+  bool canParse(md.BlockParser parser) => lineCount(_peek(parser)) != null;
 
-  int? _lineCount(md.BlockParser parser) {
-    if (!_open.hasMatch(parser.current.content)) return null;
+  static int? lineCount(_Lines lines) {
+    if (!_open.hasMatch(lines(0)!)) return null;
     for (var ahead = 0; ; ahead++) {
-      final line = ahead == 0 ? parser.current : parser.peek(ahead);
-      if (line == null || line.content.trim().isEmpty) return null;
-      final text = line.content.trimRight();
+      final line = lines(ahead);
+      if (line == null || line.trim().isEmpty) return null;
+      final text = line.trimRight();
       final closes = RegExp(r'\s\$$').hasMatch(text) && text.trim() != r'$';
       if (closes || (ahead > 0 && text.trim() == r'$')) {
         return ahead + 1;
@@ -137,7 +167,7 @@ class _TypstDisplaySyntax extends md.BlockSyntax {
 
   @override
   md.Node? parse(md.BlockParser parser) {
-    final count = _lineCount(parser)!;
+    final count = lineCount(_peek(parser))!;
     final lines = <String>[];
     for (var i = 0; i < count; i++) {
       lines.add(parser.current.content);

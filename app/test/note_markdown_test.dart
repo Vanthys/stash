@@ -459,6 +459,32 @@ void _copyTests() {
 
 void _largeNoteTests() {
   group('notePreview', () {
+    test('keeps a display formula at the cut whole', () {
+      final body = List.filled(30, 'x +').join('\n');
+      for (final formula in [
+        '\$\$\n$body\n\$\$',
+        '\\[\n$body\n\\]',
+        '\$ $body\ny \$',
+      ]) {
+        final text = 'intro\n\n$formula\n\nafter';
+        expect(notePreview(text, maxLines: 10), 'intro\n\n$formula');
+        expect(notePreview(text, maxChars: 40), 'intro\n\n$formula');
+      }
+      final line = '\$\$${'x + ' * 50}y\$\$';
+      expect(notePreview('$line\nafter', maxChars: 40), line);
+    });
+
+    test('cuts a formula that is unclosed, too long or already over', () {
+      final lines = List.filled(30, 'x +').join('\n');
+      expect(notePreview('\$\$\n$lines', maxLines: 3), '\$\$\nx +\nx +\n');
+      final long = '\$\$\n${'x + ' * 5000}\n\$\$';
+      expect(notePreview(long, maxChars: 100), '\$\$\n');
+      expect(
+        notePreview('\$\$\nx\n\$\$\n$lines', maxLines: 4),
+        '\$\$\nx\n\$\$\nx +\n',
+      );
+    });
+
     test('short text is untouched', () {
       expect(notePreview('a\nb\nc'), 'a\nb\nc');
     });
