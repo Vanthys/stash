@@ -14,7 +14,11 @@ List<String> membersOf(String group) => [
 ];
 
 /// Sections in and out as 'key: entries'. Groups come out as 'a[a1,a2]', or 'A[...]' when expanded.
-List<String> arrange(List<String> sections, {Set<String> expanded = const {}}) {
+List<String> arrange(
+  List<String> sections, {
+  Set<String> expanded = const {},
+  bool Function(List<String> members)? isMixed,
+}) {
   final result = arrangeSections(
     [
       for (final section in sections)
@@ -24,6 +28,7 @@ List<String> arrange(List<String> sections, {Set<String> expanded = const {}}) {
     groupOf: groupOf,
     membersOf: membersOf,
     expanded: expanded,
+    isMixed: isMixed,
   );
   return [
     for (final section in result)
@@ -66,6 +71,15 @@ void main() {
   test('expanded groups are marked', () {
     expect(arrange(['all: a1 b1'], expanded: {'b'}), [
       'all: a[a1,a2,a3] B[b1,b2]',
+    ]);
+  });
+
+  test('mixed groups go in a section at the end, in sort order', () {
+    bool isMixed(List<String> members) => members.first != 'b1';
+    expect(arrange(['notes: a1 b1 x', 'images: a2 b2 y'], isMixed: isMixed), [
+      'notes: b[b1,b2] x',
+      'images: y',
+      'mixed: a[a1,a2,a3]',
     ]);
   });
 
@@ -127,6 +141,13 @@ void main() {
       expect(
         place(['text: x', 'file: y'], [newer], query(groupBy: GroupBy.kind)),
         ['text: x', 'pdf: +new', 'file: y'],
+      );
+    });
+
+    test('a missing kind section comes before Mixed', () {
+      expect(
+        place(['text: x', 'mixed: y'], [newer], query(groupBy: GroupBy.kind)),
+        ['text: x', 'pdf: +new', 'mixed: y'],
       );
     });
 

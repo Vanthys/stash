@@ -156,6 +156,10 @@ class _ItemGridState extends State<ItemGrid> {
       groupOf: model.groupOf,
       membersOf: model.itemsInGroup,
       expanded: _expanded,
+      isMixed: widget.query.groupBy == GroupBy.kind
+          ? (List<ItemView> members) =>
+                members.any((m) => m.kind != members.first.kind)
+          : null,
     );
     final grid = placePending(
       sections,
