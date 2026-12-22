@@ -35,8 +35,8 @@ pub enum Grouped {
 
 /// Spaces `items` and splits them into rows if they hold line breaks, or
 /// into columns at alignment points if `split`. `closing` says a closing
-/// delimiter follows, `pad` evens out the rows' column counts.
-pub fn process_group(items: Vec<RawItem>, style: Style, closing: bool, pad: bool, split: bool) -> Grouped {
+/// delimiter follows.
+pub fn process_group(items: Vec<RawItem>, style: Style, closing: bool, split: bool) -> Grouped {
     let pre = preprocess(items, closing, false);
     if pre.linebreaks > 0 || (split && pre.has_align) {
         let mut rows = vec![];
@@ -47,11 +47,9 @@ pub fn process_group(items: Vec<RawItem>, style: Style, closing: bool, pad: bool
                 other => row.push(other),
             }
         }
-        if pad {
-            let columns = rows.iter().map(Vec::len).max().unwrap_or_default();
-            for row in &mut rows {
-                pad_to(row, columns, style);
-            }
+        let columns = rows.iter().map(Vec::len).max().unwrap_or_default();
+        for row in &mut rows {
+            pad_to(row, columns, style);
         }
         Grouped::Multiline(rows)
     } else {

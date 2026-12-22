@@ -53,7 +53,7 @@ impl Resolver {
             return Ok(item);
         }
         let items = self.items.drain(start..).collect();
-        Ok(match process_group(items, style, false, true, false) {
+        Ok(match process_group(items, style, false, false) {
             Grouped::Multiline(rows) => {
                 Item::component(Kind::Multiline { rows, centered: false }, Props::new(None), style)
             }
@@ -460,7 +460,7 @@ impl Resolver {
         });
         let open = opening.then(|| raw_item(inner.remove(0)));
         let close = closing.then(|| raw_item(inner.pop().unwrap()));
-        let body = match process_group(inner, style, close.is_some(), false, true) {
+        let body = match process_group(inner, style, close.is_some(), true) {
             Grouped::Multiline(rows) => {
                 Item::component(Kind::Multiline { rows, centered: true }, Props::new(None), style)
             }

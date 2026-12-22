@@ -49,6 +49,14 @@ fn outlines_glyphs() {
 }
 
 #[test]
+fn uneven_rows_in_delimiters() {
+    for formula in ["(a \\ b & c)", "(a & b \\ c)", "abs(\\ a & b & c)"] {
+        layout(formula, true).unwrap_or_else(|e| panic!("{formula}: {e}"));
+    }
+    layout(&typst(r"\left( a \\ b & c \right)"), true).unwrap();
+}
+
+#[test]
 fn boxes_and_phantoms() {
     assert_eq!(layout("a lt b", true), layout("a < b", true));
     let x = layout("x", true).unwrap();
