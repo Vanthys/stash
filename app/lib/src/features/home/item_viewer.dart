@@ -14,8 +14,10 @@ import 'attachment_tile.dart';
 import 'burn_badge.dart';
 import 'item_status.dart';
 import 'link_preview_card.dart';
+import 'math_selection.dart';
 import 'note_markdown.dart';
 import 'note_source.dart';
+import 'note_syntax.dart';
 
 /// An item's text and attachments. The text is editable; attachments are fixed once sent.
 class ItemViewerPage extends StatefulWidget {

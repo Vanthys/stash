@@ -13,9 +13,9 @@ mod layout;
 mod process;
 mod resolve;
 mod to_latex;
+mod typst;
 
 use layout::{Frame, FrameItem, Point};
-use typst_syntax::{SyntaxNode, parse_math};
 
 pub use latex::latex_to_typst;
 pub use to_latex::to_latex;
@@ -77,34 +77,6 @@ pub fn layout(typst: &str, display: bool) -> Result<Layout, String> {
 pub fn glyph_outline(id: u16) -> Outline {
     let (verbs, points) = font::FONT.outline(ttf_parser::GlyphId(id));
     Outline { verbs, points }
-}
-
-/// The deepest syntax tree to accept, about 25 nested roots. Everything after
-/// the parser recurses on it, and overflowing the stack kills the app.
-const MAX_TREE_DEPTH: usize = 80;
-
-/// The longest formula to accept, in bytes. `a/b/c/…` nests once per `/`
-/// without a limit in the parser, and even dropping the tree recurses.
-const MAX_LEN: usize = 10_000;
-
-/// Parses a Typst formula, rejecting syntax errors and deep nesting.
-fn parse(typst: &str) -> Result<SyntaxNode, String> {
-    if typst.len() > MAX_LEN {
-        return Err("too long".into());
-    }
-    let root = parse_math(typst);
-    let mut stack = vec![(&root, 1)];
-    while let Some((node, depth)) = stack.pop() {
-        if depth > MAX_TREE_DEPTH {
-            return Err("nested too deeply".into());
-        }
-        stack.extend(node.children().map(|child| (child, depth + 1)));
-    }
-    let (errors, _) = root.errors_and_warnings();
-    if let Some(error) = errors.first() {
-        return Err(error.message.to_string());
-    }
-    Ok(root)
 }
 
 /// The frame's items, placed, in a box around the frame and any ink that

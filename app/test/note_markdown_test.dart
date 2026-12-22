@@ -8,7 +8,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stash/src/features/home/item_card.dart';
 import 'package:stash/src/features/home/math_formula.dart';
+import 'package:stash/src/features/home/math_selection.dart';
 import 'package:stash/src/features/home/note_markdown.dart';
+import 'package:stash/src/features/home/note_syntax.dart';
 import 'package:stash/src/rust/api/math.dart' show MathLayout, MathOutline;
 
 Future<void> _pump(WidgetTester tester, String data, {bool compact = false}) {

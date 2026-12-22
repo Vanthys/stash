@@ -41,6 +41,20 @@ rust.MathLayout? mathLayout(
   ), () => layoutMath(source, latex: latex, display: display));
 }
 
+/// Typst math to LaTeX for copying, `null` if it doesn't parse. The bridge in
+/// the app; widget tests, which run without it, swap it.
+@visibleForTesting
+String? Function(String typst) typstToLatex = (typst) =>
+    rust.typstMathToLatex(typst: typst);
+
+final _translations = <String, String?>{};
+
+/// [typstToLatex], remembered.
+String? typstLatex(String typst) {
+  if (_translations.length > 1000) _translations.clear();
+  return _translations.putIfAbsent(typst, () => typstToLatex(typst));
+}
+
 final _paths = <int, Path>{};
 
 /// A glyph as a path in em, y down from its baseline origin.

@@ -1,7 +1,6 @@
 // Markdown with math, rendered from the `markdown` AST into plain text
-// widgets, so one SelectionArea selects across blocks. `$` follows Pandoc's
-// strict rules so "$5 and $10" stays text. Math is LaTeX or Typst, decided per
-// note; formulas that don't parse fall back to their source.
+// widgets, so one SelectionArea selects across blocks. Math is LaTeX or Typst,
+// decided per note; formulas that don't parse fall back to their source.
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -11,72 +10,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/actions.dart';
 import '../../core/ui/fonts.dart';
-import '../../rust/api/math.dart' show typstMathToLatex;
 import 'math_formula.dart';
-
-const _inlineTag = 'math-inline';
-const _blockTag = 'math-block';
-
-List<md.Node> _parse(String data) => md.Document(
-  extensionSet: md.ExtensionSet.gitHubFlavored,
-  blockSyntaxes: [_MathBlockSyntax(), _TypstDisplaySyntax()],
-  inlineSyntaxes: [_MathInlineSyntax()],
-  encodeHtml: false,
-).parse(data);
-
-/// Typst math to LaTeX for copying, `null` if it doesn't parse. The bridge in
-/// the app; widget tests, which run without it, swap it.
-@visibleForTesting
-String? Function(String typst) typstToLatex = (typst) =>
-    typstMathToLatex(typst: typst);
-
-final _translations = <String, String?>{};
-
-String? _latexFor(String typst) {
-  if (_translations.length > 1000) _translations.clear();
-  return _translations.putIfAbsent(typst, () => typstToLatex(typst));
-}
-
-/// A LaTeX command (`\frac`) or a braced attachment (`x_{12}`): Typst has
-/// neither, so a note with either writes LaTeX.
-final _latexMarker = RegExp(r'\\[A-Za-z]|[_^]\{');
-
-/// Whether a note writes its math in Typst. Notes without LaTeX commands or
-/// braced attachments do; the simple formulas both share render the same.
-bool noteUsesTypstMath(String data) => _usesTypst(_parse(data));
-
-bool _usesTypst(List<md.Node> nodes) {
-  var math = false;
-  var latex = false;
-  void visit(md.Node node) {
-    if (latex || node is! md.Element) return;
-    if (node.tag == _inlineTag || node.tag == _blockTag) {
-      math = true;
-      if (node.attributes['typst'] != 'true' &&
-          _latexMarker.hasMatch(node.textContent)) {
-        latex = true;
-      }
-      return;
-    }
-    node.children?.forEach(visit);
-  }
-
-  nodes.forEach(visit);
-  return math && !latex;
-}
-
-/// While set, formulas copy as LaTeX instead of as written.
-var _copyAsLatex = false;
-
-/// Runs [copy], a copy action of a selection, with formulas copied as LaTeX.
-void copyMathAsLatex(VoidCallback copy) {
-  _copyAsLatex = true;
-  try {
-    copy();
-  } finally {
-    _copyAsLatex = false;
-  }
-}
+import 'math_selection.dart';
+import 'note_syntax.dart';
+import 'note_table.dart';
 
 /// A note in a box. [compact] is the card preview: no selection or links, and
 /// images aren't fetched so the grid makes no network requests.
@@ -88,10 +25,10 @@ class NoteMarkdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final nodes = _parse(data);
+    final nodes = parseNote(data);
     final builder = _Builder(
       _Styles.of(Theme.of(context), compact: compact),
-      typst: _usesTypst(nodes),
+      typst: usesTypstMath(nodes),
       onLink: (link) => openLink(context, link.toString()),
     );
     return Column(
@@ -112,10 +49,10 @@ class NoteMarkdownSliver extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final nodes = _parse(data);
+    final nodes = parseNote(data);
     final builder = _Builder(
       _Styles.of(Theme.of(context), compact: false),
-      typst: _usesTypst(nodes),
+      typst: usesTypstMath(nodes),
       onLink: (link) => openLink(context, link.toString()),
     );
     return SliverList.builder(
@@ -197,7 +134,7 @@ class _Styles {
 
 const _blockTags = {
   'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'ul', 'ol', 'li', //
-  'pre', 'hr', 'table', 'section', 'div', _blockTag,
+  'pre', 'hr', 'table', 'section', 'div', blockMathTag,
 };
 
 bool _isBlock(md.Node node) =>
@@ -252,7 +189,7 @@ class _Builder {
         return Divider(height: styles.compact ? 8 : 16, color: styles.border);
       case 'table':
         return _table(node);
-      case _blockTag:
+      case blockMathTag:
         // `$ x $` on its own is Typst display math; in a LaTeX note it's text.
         if (node.attributes['typst'] == 'true' && !typst) {
           return _leaf(
@@ -448,7 +385,7 @@ class _Builder {
     }
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      child: _NaturalTable(
+      child: NaturalTable(
         columns: columns,
         headerRows: headerRows,
         border: styles.border,
@@ -460,7 +397,7 @@ class _Builder {
 
   /// The formula's LaTeX for copying, translated from Typst in a Typst note.
   /// `null` if it doesn't translate.
-  String? _latex(String formula) => typst ? _latexFor(formula) : formula;
+  String? _latex(String formula) => typst ? typstLatex(formula) : formula;
 
   /// A formula, or its [source] if it doesn't lay out.
   Widget _math(
@@ -486,7 +423,7 @@ class _Builder {
     return Padding(
       padding: EdgeInsets.symmetric(vertical: styles.compact ? 2 : 6),
       child: Center(
-        child: _MathSelection(
+        child: MathSelection(
           source: source,
           latex: latex == null ? null : '\$\$$latex\$\$',
           child: styles.compact
@@ -571,14 +508,14 @@ class _Builder {
               child: _image(node.attributes['src'], node.attributes['alt']),
             ),
           );
-        case _inlineTag:
+        case inlineMathTag:
           final source = node.attributes['source']!;
           final latex = _latex(node.textContent);
           result.add(
             WidgetSpan(
               alignment: PlaceholderAlignment.baseline,
               baseline: TextBaseline.alphabetic,
-              child: _MathSelection(
+              child: MathSelection(
                 source: source,
                 latex: latex == null ? null : '\$$latex\$',
                 child: _math(
@@ -718,521 +655,5 @@ class _LineSelectionDelegate extends StaticSelectionContainerDelegate {
     return throughEnd
         ? SelectedContent(plainText: '${content.plainText}\n')
         : content;
-  }
-}
-
-/// A table whose columns are as wide as their widest cell, its [children] in
-/// rows of [columns]. Each cell is laid out at its natural width, rather
-/// than asked for intrinsic widths as [IntrinsicColumnWidth] does.
-class _NaturalTable extends MultiChildRenderObjectWidget {
-  final int columns;
-
-  /// Leading rows drawn on [headerColor].
-  final int headerRows;
-  final Color border;
-  final Color headerColor;
-
-  const _NaturalTable({
-    required this.columns,
-    required this.headerRows,
-    required this.border,
-    required this.headerColor,
-    required super.children,
-  });
-
-  @override
-  _RenderNaturalTable createRenderObject(BuildContext context) =>
-      _RenderNaturalTable(
-        columns: columns,
-        headerRows: headerRows,
-        border: border,
-        headerColor: headerColor,
-      );
-
-  @override
-  void updateRenderObject(
-    BuildContext context,
-    _RenderNaturalTable renderObject,
-  ) {
-    renderObject
-      ..columns = columns
-      ..headerRows = headerRows
-      ..border = border
-      ..headerColor = headerColor;
-  }
-}
-
-class _NaturalTableParentData extends ContainerBoxParentData<RenderBox> {}
-
-class _RenderNaturalTable extends RenderBox
-    with
-        ContainerRenderObjectMixin<RenderBox, _NaturalTableParentData>,
-        RenderBoxContainerDefaultsMixin<RenderBox, _NaturalTableParentData> {
-  _RenderNaturalTable({
-    required this._columns,
-    required this._headerRows,
-    required this._border,
-    required this._headerColor,
-  });
-
-  static const _line = 1.0;
-
-  int _columns;
-  set columns(int value) {
-    if (value == _columns) return;
-    _columns = value;
-    markNeedsLayout();
-  }
-
-  int _headerRows;
-  set headerRows(int value) {
-    if (value == _headerRows) return;
-    _headerRows = value;
-    markNeedsPaint();
-  }
-
-  Color _border;
-  set border(Color value) {
-    if (value == _border) return;
-    _border = value;
-    markNeedsPaint();
-  }
-
-  Color _headerColor;
-  set headerColor(Color value) {
-    if (value == _headerColor) return;
-    _headerColor = value;
-    markNeedsPaint();
-  }
-
-  /// Where each column and row starts, after the line before it, then where
-  /// the table ends.
-  var _xs = <double>[];
-  var _ys = <double>[];
-
-  @override
-  void setupParentData(RenderBox child) {
-    if (child.parentData is! _NaturalTableParentData) {
-      child.parentData = _NaturalTableParentData();
-    }
-  }
-
-  @override
-  void performLayout() {
-    final cells = getChildrenAsList();
-    final rows = (cells.length / _columns).ceil();
-    final widths = List.filled(_columns, 0.0);
-    for (final (i, cell) in cells.indexed) {
-      cell.layout(const BoxConstraints(), parentUsesSize: true);
-      final c = i % _columns;
-      widths[c] = math.max(widths[c], cell.size.width);
-    }
-    final heights = List.filled(rows, 0.0);
-    for (final (i, cell) in cells.indexed) {
-      cell.layout(
-        BoxConstraints.tightFor(width: widths[i % _columns]),
-        parentUsesSize: true,
-      );
-      final r = i ~/ _columns;
-      heights[r] = math.max(heights[r], cell.size.height);
-    }
-    List<double> starts(List<double> lengths) {
-      final result = [_line];
-      for (final length in lengths) {
-        result.add(result.last + length + _line);
-      }
-      return result;
-    }
-
-    _xs = starts(widths);
-    _ys = starts(heights);
-    for (final (i, cell) in cells.indexed) {
-      (cell.parentData! as _NaturalTableParentData).offset = Offset(
-        _xs[i % _columns],
-        _ys[i ~/ _columns],
-      );
-    }
-    size = constraints.constrain(Size(_xs.last, _ys.last));
-  }
-
-  @override
-  void paint(PaintingContext context, Offset offset) {
-    final canvas = context.canvas;
-    final rows = _ys.length - 1;
-    final headerRows = math.min(_headerRows, rows);
-    if (headerRows > 0) {
-      canvas.drawRect(
-        Rect.fromLTRB(0, 0, _xs.last, _ys[headerRows]).shift(offset),
-        Paint()..color = _headerColor,
-      );
-    }
-    defaultPaint(context, offset);
-    // A line runs just before each column and row, and before the end.
-    final line = Paint()..color = _border;
-    for (final x in _xs) {
-      canvas.drawRect(
-        Rect.fromLTWH(offset.dx + x - _line, offset.dy, _line, _ys.last),
-        line,
-      );
-    }
-    for (final y in _ys) {
-      canvas.drawRect(
-        Rect.fromLTWH(offset.dx, offset.dy + y - _line, _xs.last, _line),
-        line,
-      );
-    }
-  }
-
-  @override
-  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
-      defaultHitTestChildren(result, position: position);
-}
-
-/// A formula that selects as a whole and copies as its source, or as [latex]
-/// under [copyMathAsLatex].
-class _MathSelection extends SingleChildRenderObjectWidget {
-  final String source;
-  final String? latex;
-
-  _MathSelection({required this.source, this.latex, required Widget child})
-    : super(child: SelectionContainer.disabled(child: child));
-
-  @override
-  _RenderMathSelection createRenderObject(BuildContext context) =>
-      _RenderMathSelection(
-        source: source,
-        latex: latex,
-        registrar: SelectionContainer.maybeOf(context),
-        color: _selectionColor(context),
-      );
-
-  @override
-  void updateRenderObject(
-    BuildContext context,
-    _RenderMathSelection renderObject,
-  ) {
-    renderObject
-      ..source = source
-      ..latex = latex
-      ..registrar = SelectionContainer.maybeOf(context)
-      ..color = _selectionColor(context);
-  }
-
-  static Color _selectionColor(BuildContext context) =>
-      DefaultSelectionStyle.of(context).selectionColor ??
-      Theme.of(context).colorScheme.primary.withValues(alpha: 0.4);
-}
-
-class _RenderMathSelection extends RenderProxyBox
-    with Selectable, SelectionRegistrant {
-  _RenderMathSelection({
-    required this.source,
-    required this.latex,
-    required SelectionRegistrar? registrar,
-    required this._color,
-  }) {
-    this.registrar = registrar;
-  }
-
-  String source;
-  String? latex;
-
-  Color _color;
-  set color(Color value) {
-    if (value == _color) return;
-    _color = value;
-    markNeedsPaint();
-  }
-
-  Offset? _start;
-  Offset? _end;
-  LayerLink? _startHandle;
-  LayerLink? _endHandle;
-  final _listeners = <VoidCallback>[];
-  SelectionGeometry _geometry = const SelectionGeometry(
-    status: SelectionStatus.none,
-    hasContent: true,
-  );
-
-  @override
-  SelectionGeometry get value => _geometry;
-
-  @override
-  void addListener(VoidCallback listener) => _listeners.add(listener);
-
-  @override
-  void removeListener(VoidCallback listener) => _listeners.remove(listener);
-
-  @override
-  int get contentLength => source.length;
-
-  @override
-  List<Rect> get boundingBoxes => [Offset.zero & size];
-
-  @override
-  SelectedContent? getSelectedContent() => _geometry.hasSelection
-      ? SelectedContent(
-          plainText: _copyAsLatex && latex != null ? latex! : source,
-        )
-      : null;
-
-  @override
-  SelectedContentRange? getSelection() => _geometry.hasSelection
-      ? SelectedContentRange(startOffset: 0, endOffset: source.length)
-      : null;
-
-  @override
-  void pushHandleLayers(LayerLink? startHandle, LayerLink? endHandle) {
-    if (_startHandle == startHandle && _endHandle == endHandle) return;
-    _startHandle = startHandle;
-    _endHandle = endHandle;
-    // Flutter may clear the handles of a formula that was already removed.
-    if (attached) markNeedsPaint();
-  }
-
-  @override
-  SelectionResult dispatchSelectionEvent(SelectionEvent event) {
-    final rect = Offset.zero & size;
-    var result = SelectionResult.none;
-    switch (event) {
-      case SelectionEdgeUpdateEvent(:final globalPosition):
-        final point = globalToLocal(globalPosition);
-        final adjusted = SelectionUtils.adjustDragOffset(rect, point);
-        if (event.type == SelectionEventType.startEdgeUpdate) {
-          _start = adjusted;
-        } else {
-          _end = adjusted;
-        }
-        result = SelectionUtils.getResultBasedOnRect(rect, point);
-      case ClearSelectionEvent():
-        _start = _end = null;
-      case SelectAllSelectionEvent():
-        _start = Offset.zero;
-        _end = rect.bottomRight;
-      // A paragraph selected around an inline formula takes it in whole, then
-      // moves on to the text after it.
-      case SelectParagraphSelectionEvent(absorb: true):
-        _start = Offset.zero;
-        _end = rect.bottomRight;
-        result = SelectionResult.next;
-      // Flutter asks a formula for the word at a tap on it or, when nothing
-      // is under the tap, the nearest one, and expects a selection either way.
-      case SelectWordSelectionEvent() || SelectParagraphSelectionEvent():
-        _start = Offset.zero;
-        _end = rect.bottomRight;
-        result = SelectionResult.end;
-      case GranularlyExtendSelectionEvent(:final forward, :final isEnd):
-        result = _extend(forward: forward, isEnd: isEnd, rect: rect);
-      case DirectionallyExtendSelectionEvent(:final direction, :final isEnd):
-        final forward =
-            direction == SelectionExtendDirection.forward ||
-            direction == SelectionExtendDirection.nextLine;
-        result = _extend(forward: forward, isEnd: isEnd, rect: rect);
-      default:
-        break;
-    }
-    _updateGeometry();
-    return result;
-  }
-
-  SelectionResult _extend({
-    required bool forward,
-    required bool isEnd,
-    required Rect rect,
-  }) {
-    if (_start == null || _end == null) {
-      _start = _end = forward ? Offset.zero : rect.bottomRight;
-    }
-    final target = forward ? rect.bottomRight : Offset.zero;
-    final current = isEnd ? _end : _start;
-    if (isEnd) {
-      _end = target;
-    } else {
-      _start = target;
-    }
-    if (current == target) {
-      return forward ? SelectionResult.next : SelectionResult.previous;
-    }
-    return SelectionResult.end;
-  }
-
-  void _updateGeometry() {
-    final rect = Offset.zero & size;
-    final selected =
-        _start != null &&
-        _end != null &&
-        !Rect.fromPoints(_start!, _end!).intersect(rect).isEmpty;
-    final next = selected
-        ? SelectionGeometry(
-            status: SelectionStatus.uncollapsed,
-            hasContent: true,
-            startSelectionPoint: SelectionPoint(
-              localPosition: rect.bottomLeft,
-              lineHeight: size.height,
-              handleType: TextSelectionHandleType.left,
-            ),
-            endSelectionPoint: SelectionPoint(
-              localPosition: rect.bottomRight,
-              lineHeight: size.height,
-              handleType: TextSelectionHandleType.right,
-            ),
-            selectionRects: [rect],
-          )
-        : const SelectionGeometry(
-            status: SelectionStatus.none,
-            hasContent: true,
-          );
-    if (next == _geometry) return;
-    _geometry = next;
-    for (final listener in List.of(_listeners)) {
-      listener();
-    }
-    if (attached) markNeedsPaint();
-  }
-
-  @override
-  void paint(PaintingContext context, Offset offset) {
-    super.paint(context, offset);
-    if (!_geometry.hasSelection) return;
-    context.canvas.drawRect(offset & size, Paint()..color = _color);
-    if (_startHandle case final link?) {
-      context.pushLayer(
-        LeaderLayer(
-          link: link,
-          offset: offset + _geometry.startSelectionPoint!.localPosition,
-        ),
-        (context, offset) {},
-        Offset.zero,
-      );
-    }
-    if (_endHandle case final link?) {
-      context.pushLayer(
-        LeaderLayer(
-          link: link,
-          offset: offset + _geometry.endSelectionPoint!.localPosition,
-        ),
-        (context, offset) {},
-        Offset.zero,
-      );
-    }
-  }
-
-  @override
-  void dispose() {
-    _listeners.clear();
-    super.dispose();
-  }
-}
-
-/// `$$…$$` and `\[…\]` mid-paragraph render in display style but stay inline.
-class _MathInlineSyntax extends md.InlineSyntax {
-  _MathInlineSyntax()
-    : super(
-        r'\$\$([^\n]+?)\$\$' // 1: $$…$$
-        r'|\\\[([^\n]+?)\\\]' // 2: \[…\]
-        r'|\\\(([^\n]+?)\\\)' // 3: \(…\)
-        // 4: $…$ with no space inside the delimiters and no digit after the closer.
-        r'|\$(?![\s$])((?:\\.|[^\\\n$])*?[^\s\\$])\$(?!\d)',
-      );
-
-  @override
-  bool onMatch(md.InlineParser parser, Match match) {
-    final display = match[1] != null || match[2] != null;
-    final tex = match[1] ?? match[2] ?? match[3] ?? match[4]!;
-    parser.addNode(
-      md.Element.text(_inlineTag, tex)
-        ..attributes['display'] = '$display'
-        ..attributes['source'] = match[0]!,
-    );
-    return true;
-  }
-}
-
-/// Display math on its own line(s). An unclosed `$$` stays a paragraph.
-class _MathBlockSyntax extends md.BlockSyntax {
-  static final _open = RegExp(r'^ {0,3}(\$\$|\\\[)(.*)$');
-
-  @override
-  RegExp get pattern => _open;
-
-  @override
-  bool canParse(md.BlockParser parser) => _lineCount(parser) != null;
-
-  /// Null if the current line doesn't open a closed math block.
-  int? _lineCount(md.BlockParser parser) {
-    final match = _open.firstMatch(parser.current.content);
-    if (match == null) return null;
-    final close = match[1] == r'$$' ? r'$$' : r'\]';
-    final rest = match[2]!.trimRight();
-    if (rest.length > close.length && rest.endsWith(close)) {
-      return rest.substring(0, rest.length - close.length).trim().isEmpty
-          ? null
-          : 1;
-    }
-    for (var ahead = 1; ; ahead++) {
-      final line = parser.peek(ahead);
-      if (line == null) return null;
-      if (line.content.trimRight().endsWith(close)) return ahead + 1;
-    }
-  }
-
-  @override
-  md.Node? parse(md.BlockParser parser) {
-    final count = _lineCount(parser)!;
-    final close = _open.firstMatch(parser.current.content)![1] == r'$$'
-        ? r'$$'
-        : r'\]';
-    final lines = <String>[];
-    for (var i = 0; i < count; i++) {
-      lines.add(parser.current.content);
-      parser.advance();
-    }
-    final source = lines.join('\n');
-    var tex = source.trim();
-    tex = tex.substring(2, tex.length - close.length).trim();
-    return md.Element.text(_blockTag, tex)..attributes['source'] = source;
-  }
-}
-
-/// Typst display math: a paragraph that opens with `$` and a space or line
-/// end and closes with ` $`, as in `$ x^2 $`. Prices like "$ 12 or $ 15"
-/// don't close that way.
-class _TypstDisplaySyntax extends md.BlockSyntax {
-  static final _open = RegExp(r'^ {0,3}\$(\s|$)');
-
-  @override
-  RegExp get pattern => _open;
-
-  @override
-  bool canParse(md.BlockParser parser) => _lineCount(parser) != null;
-
-  int? _lineCount(md.BlockParser parser) {
-    if (!_open.hasMatch(parser.current.content)) return null;
-    for (var ahead = 0; ; ahead++) {
-      final line = ahead == 0 ? parser.current : parser.peek(ahead);
-      if (line == null || line.content.trim().isEmpty) return null;
-      final text = line.content.trimRight();
-      final closes = RegExp(r'\s\$$').hasMatch(text) && text.trim() != r'$';
-      if (closes || (ahead > 0 && text.trim() == r'$')) {
-        return ahead + 1;
-      }
-    }
-  }
-
-  @override
-  md.Node? parse(md.BlockParser parser) {
-    final count = _lineCount(parser)!;
-    final lines = <String>[];
-    for (var i = 0; i < count; i++) {
-      lines.add(parser.current.content);
-      parser.advance();
-    }
-    final source = lines.join('\n');
-    final trimmed = source.trim();
-    final body = trimmed.substring(1, trimmed.length - 1).trim();
-    if (body.isEmpty) return md.Element.text('p', source);
-    return md.Element.text(_blockTag, body)
-      ..attributes['source'] = source
-      ..attributes['typst'] = 'true';
   }
 }
