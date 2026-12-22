@@ -1,22 +1,21 @@
-//! Typst math to LaTeX, so notes can write math in Typst and still render it
-//! with a LaTeX renderer. Covers the math people write in notes: symbols,
-//! shorthands, fractions, attachments, roots, delimiters, matrices, cases,
-//! accents, styles and alignment. Code (`#…`) isn't evaluated.
+//! Typst math to LaTeX, so a formula written in Typst can be copied as LaTeX.
+//! Covers the math people write in notes: symbols, shorthands, fractions,
+//! attachments, roots, delimiters, matrices, cases, accents, styles and
+//! alignment. Code (`#…`) isn't evaluated.
 
 use std::fmt::Write;
 
-use codex::{Def, ModifierSet, SYM};
 use typst_syntax::ast::{self, AstNode, Expr};
-use typst_syntax::parse_math;
+
+use self::tables::*;
+use crate::typst::{Args, dotted, parse, symbol};
+
+mod tables;
 
 /// LaTeX for a Typst math formula, without the `$` delimiters. Fails on
 /// syntax errors and on code (`#…`), which can't be translated.
 pub fn to_latex(typst: &str) -> Result<String, String> {
-    let root = parse_math(typst);
-    let (errors, _) = root.errors_and_warnings();
-    if let Some(error) = errors.first() {
-        return Err(error.message.to_string());
-    }
+    let root = parse(typst)?;
     let mut out = Writer::default();
     let math = root.cast::<ast::Math>().ok_or_else(|| "not a formula".to_string())?;
     // Typst aligns and breaks lines anywhere; LaTeX only inside an environment.
@@ -343,12 +342,12 @@ impl Writer {
                 }
             }
             "vec" => {
-                let delim = args.named("delim").unwrap_or_else(|| "(".into());
+                let delim = args.named_text("delim").unwrap_or_else(|| "(".into());
                 let rows: Vec<Vec<Expr>> = args.positional().into_iter().map(|e| vec![e]).collect();
                 self.matrix(&delim, &rows)?;
             }
             "mat" => {
-                let delim = args.named("delim").unwrap_or_else(|| "(".into());
+                let delim = args.named_text("delim").unwrap_or_else(|| "(".into());
                 self.matrix(&delim, &args.rows())?;
             }
             "cases" => {
@@ -373,6 +372,20 @@ impl Writer {
                     self.push(if command == "overbrace" { "^" } else { "_" });
                     self.group(label)?;
                 }
+            }
+            "boxed" => {
+                self.command("boxed");
+                self.group(args.pos(0)?)?;
+            }
+            "phantom" => {
+                let off = |name| args.named_text(name).as_deref() == Some("false");
+                self.command(match (off("width"), off("height")) {
+                    (false, false) => "phantom",
+                    (false, true) => "hphantom",
+                    (true, false) => "vphantom",
+                    (true, true) => return Err("an empty phantom".into()),
+                });
+                self.group(args.pos(0)?)?;
             }
             "cancel" => {
                 self.command("cancel");
@@ -459,30 +472,6 @@ fn delimiter(expr: Expr) -> String {
     .to_string()
 }
 
-/// Commands that make content taller than a line, so brackets around it grow.
-const TALL: &[&str] = &[
-    "frac",
-    "binom",
-    "begin",
-    "sum",
-    "prod",
-    "coprod",
-    "int",
-    "iint",
-    "iiint",
-    "oint",
-    "bigcup",
-    "bigcap",
-    "bigoplus",
-    "bigotimes",
-    "bigvee",
-    "bigwedge",
-    "overbrace",
-    "underbrace",
-    "left",
-    "displaystyle",
-];
-
 fn is_tall(latex: &str) -> bool {
     latex.split('\\').skip(1).any(|rest| {
         let name: String = rest.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
@@ -516,300 +505,6 @@ fn quoted(expr: Expr) -> Option<String> {
         }
         _ => None,
     }
-}
-
-/// `arrow.r.long` as (`arrow`, `r.long`).
-fn dotted(access: ast::MathFieldAccess) -> (String, String) {
-    let mut parts = vec![access.field().as_str().to_string()];
-    let mut target = access.target();
-    loop {
-        match target {
-            ast::MathAccess::MathIdent(ident) => {
-                parts.push(ident.as_str().to_string());
-                break;
-            }
-            ast::MathAccess::MathFieldAccess(inner) => {
-                parts.push(inner.field().as_str().to_string());
-                target = inner.target();
-            }
-        }
-    }
-    parts.reverse();
-    let name = parts.remove(0);
-    (name, parts.join("."))
-}
-
-fn symbol(name: &str, modifiers: &str) -> Option<&'static str> {
-    let Def::Symbol(symbol) = SYM.get(name)?.def else {
-        return None;
-    };
-    symbol.get(ModifierSet::from_raw_dotted(modifiers)).map(|(c, _)| c)
-}
-
-struct Args<'a> {
-    items: Vec<ast::MathArg<'a>>,
-}
-
-impl<'a> Args<'a> {
-    fn of(args: ast::MathArgs<'a>) -> Self {
-        Self {
-            items: args.arg_items().collect(),
-        }
-    }
-
-    fn positional(&self) -> Vec<Expr<'a>> {
-        self.items
-            .iter()
-            .filter_map(|item| match item.arg {
-                ast::Arg::Pos(expr) => Some(expr),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn pos(&self, i: usize) -> Result<Expr<'a>, String> {
-        self.positional()
-            .get(i)
-            .copied()
-            .ok_or_else(|| format!("missing argument {}", i + 1))
-    }
-
-    /// A named argument's value as written, without quotes: `delim: "["`.
-    fn named(&self, name: &str) -> Option<String> {
-        self.items.iter().find_map(|item| match item.arg {
-            ast::Arg::Named(named) if named.name().as_str() == name => {
-                let text = named.expr().to_untyped().full_text();
-                Some(text.trim_matches('"').trim_start_matches('#').to_string())
-            }
-            _ => None,
-        })
-    }
-
-    /// Positional arguments split into rows at `;`, as in `mat(1, 2; 3, 4)`.
-    fn rows(&self) -> Vec<Vec<Expr<'a>>> {
-        let mut rows = vec![vec![]];
-        for item in &self.items {
-            if let ast::Arg::Pos(expr) = item.arg {
-                rows.last_mut().unwrap().push(expr);
-            }
-            if item.ends_in_semicolon {
-                rows.push(vec![]);
-            }
-        }
-        if rows.last().is_some_and(Vec::is_empty) && rows.len() > 1 {
-            rows.pop();
-        }
-        rows
-    }
-}
-
-/// Typst's predefined operators, all of which LaTeX has as commands.
-const OPERATORS: &[&str] = &[
-    "arccos", "arcsin", "arctan", "arg", "cos", "cosh", "cot", "coth", "csc", "deg", "det", "dim", "exp", "gcd", "hom",
-    "inf", "ker", "lg", "lim", "liminf", "limsup", "ln", "log", "max", "min", "Pr", "sec", "sin", "sinh", "sup", "tan",
-    "tanh",
-];
-
-fn accent(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "hat" => "hat",
-        "tilde" => "tilde",
-        "dot" => "dot",
-        "dot.double" | "diaer" => "ddot",
-        "macron" | "bar" => "bar",
-        "overline" => "overline",
-        "underline" => "underline",
-        "arrow" | "arrow.r" => "vec",
-        "arrow.l" => "overleftarrow",
-        "arrow.l.r" => "overleftrightarrow",
-        "breve" => "breve",
-        "acute" => "acute",
-        "grave" => "grave",
-        "caron" => "check",
-        "circle" => "mathring",
-        "widehat" => "widehat",
-        "widetilde" => "widetilde",
-        _ => return None,
-    })
-}
-
-fn style(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "bold" => "boldsymbol",
-        "italic" => "mathit",
-        "upright" => "mathrm",
-        "serif" => "mathrm",
-        "sans" => "mathsf",
-        "mono" => "mathtt",
-        "cal" => "mathcal",
-        "frak" => "mathfrak",
-        "bb" => "mathbb",
-        _ => return None,
-    })
-}
-
-/// LaTeX commands for the symbols notes use most. Others stay Unicode.
-fn unicode_command(c: char) -> Option<&'static str> {
-    Some(match c {
-        // Greek.
-        'α' => r"\alpha",
-        'β' => r"\beta",
-        'γ' => r"\gamma",
-        'δ' => r"\delta",
-        'ε' => r"\varepsilon",
-        'ϵ' => r"\epsilon",
-        'ζ' => r"\zeta",
-        'η' => r"\eta",
-        'θ' => r"\theta",
-        'ϑ' => r"\vartheta",
-        'ι' => r"\iota",
-        'κ' => r"\kappa",
-        'λ' => r"\lambda",
-        'μ' => r"\mu",
-        'ν' => r"\nu",
-        'ξ' => r"\xi",
-        'π' => r"\pi",
-        'ϖ' => r"\varpi",
-        'ρ' => r"\rho",
-        'ϱ' => r"\varrho",
-        'σ' => r"\sigma",
-        'ς' => r"\varsigma",
-        'τ' => r"\tau",
-        'υ' => r"\upsilon",
-        'φ' => r"\varphi",
-        'ϕ' => r"\phi",
-        'χ' => r"\chi",
-        'ψ' => r"\psi",
-        'ω' => r"\omega",
-        'Γ' => r"\Gamma",
-        'Δ' => r"\Delta",
-        'Θ' => r"\Theta",
-        'Λ' => r"\Lambda",
-        'Ξ' => r"\Xi",
-        'Π' => r"\Pi",
-        'Σ' => r"\Sigma",
-        'Υ' => r"\Upsilon",
-        'Φ' => r"\Phi",
-        'Ψ' => r"\Psi",
-        'Ω' => r"\Omega",
-        // Big operators, so limits sit where LaTeX puts them.
-        '∑' => r"\sum",
-        '∏' => r"\prod",
-        '∐' => r"\coprod",
-        '∫' => r"\int",
-        '∬' => r"\iint",
-        '∭' => r"\iiint",
-        '∮' => r"\oint",
-        '⋃' => r"\bigcup",
-        '⋂' => r"\bigcap",
-        '⨁' => r"\bigoplus",
-        '⨂' => r"\bigotimes",
-        '⋁' => r"\bigvee",
-        '⋀' => r"\bigwedge",
-        // Operators and relations.
-        '−' => "-",
-        '∗' => "*",
-        '±' => r"\pm",
-        '∓' => r"\mp",
-        '×' => r"\times",
-        '÷' => r"\div",
-        '⋅' => r"\cdot",
-        '∘' => r"\circ",
-        '∙' => r"\bullet",
-        '⊕' => r"\oplus",
-        '⊗' => r"\otimes",
-        '∧' => r"\wedge",
-        '∨' => r"\vee",
-        '¬' => r"\neg",
-        '∩' => r"\cap",
-        '∪' => r"\cup",
-        '∖' => r"\setminus",
-        '≠' => r"\neq",
-        '≤' => r"\leq",
-        '≥' => r"\geq",
-        '≪' => r"\ll",
-        '≫' => r"\gg",
-        '≈' => r"\approx",
-        '≡' => r"\equiv",
-        '≅' => r"\cong",
-        '∼' => r"\sim",
-        '≃' => r"\simeq",
-        '∝' => r"\propto",
-        '≔' => r":=",
-        '∈' => r"\in",
-        '∉' => r"\notin",
-        '∋' => r"\ni",
-        '⊂' => r"\subset",
-        '⊃' => r"\supset",
-        '⊆' => r"\subseteq",
-        '⊇' => r"\supseteq",
-        '⊊' => r"\subsetneq",
-        '⊥' => r"\perp",
-        '∥' => r"\parallel",
-        '∣' => r"\mid",
-        '⊢' => r"\vdash",
-        '⊨' => r"\models",
-        '≺' => r"\prec",
-        '≻' => r"\succ",
-        // Arrows.
-        '→' => r"\to",
-        '←' => r"\leftarrow",
-        '↔' => r"\leftrightarrow",
-        '⇒' => r"\Rightarrow",
-        '⇐' => r"\Leftarrow",
-        '⇔' => r"\Leftrightarrow",
-        '⟶' => r"\longrightarrow",
-        '⟵' => r"\longleftarrow",
-        '⟹' => r"\Longrightarrow",
-        '⟸' => r"\Longleftarrow",
-        '⟺' => r"\Longleftrightarrow",
-        '⟷' => r"\longleftrightarrow",
-        '↦' => r"\mapsto",
-        '↑' => r"\uparrow",
-        '↓' => r"\downarrow",
-        '↪' => r"\hookrightarrow",
-        '⇝' => r"\leadsto",
-        // Misc.
-        '∞' => r"\infty",
-        '∂' => r"\partial",
-        '∇' => r"\nabla",
-        '∀' => r"\forall",
-        '∃' => r"\exists",
-        '∄' => r"\nexists",
-        '∅' => r"\emptyset",
-        'ℵ' => r"\aleph",
-        'ℏ' => r"\hbar",
-        'ℓ' => r"\ell",
-        '…' => r"\ldots",
-        '⋯' => r"\cdots",
-        '⋮' => r"\vdots",
-        '⋱' => r"\ddots",
-        '′' => "'",
-        '°' => r"^\circ",
-        '∠' => r"\angle",
-        '△' => r"\triangle",
-        '□' => r"\square",
-        '∴' => r"\therefore",
-        '∵' => r"\because",
-        '⟨' => r"\langle",
-        '⟩' => r"\rangle",
-        '‖' => r"\|",
-        '⌊' => r"\lfloor",
-        '⌋' => r"\rfloor",
-        '⌈' => r"\lceil",
-        '⌉' => r"\rceil",
-        'ℝ' => r"\mathbb{R}",
-        'ℕ' => r"\mathbb{N}",
-        'ℤ' => r"\mathbb{Z}",
-        'ℚ' => r"\mathbb{Q}",
-        'ℂ' => r"\mathbb{C}",
-        'ℙ' => r"\mathbb{P}",
-        '\u{2060}' | '\u{200B}' => "",
-        '\u{A0}' => "~",
-        '\u{2009}' => r"\,",
-        '\u{2003}' => r"\quad",
-        _ => return None,
-    })
 }
 
 #[cfg(test)]

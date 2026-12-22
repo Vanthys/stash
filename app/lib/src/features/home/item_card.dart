@@ -15,6 +15,7 @@ import 'burn_badge.dart';
 import 'item_viewer.dart';
 import 'link_preview_card.dart';
 import 'note_markdown.dart';
+import 'note_syntax.dart';
 
 /// Opens an item: a lone attachment straight in its viewer, anything else in the item viewer.
 void openItem(BuildContext context, ItemView item, {bool edit = false}) {
@@ -389,6 +390,7 @@ class _AttachmentMosaic extends StatelessWidget {
 }
 
 /// A card shows a few lines, so only a prefix cut at a line boundary is rendered; cost stays flat as notes grow.
+/// A display formula at the cut is kept whole, since half of one doesn't render.
 String notePreview(String text, {int maxChars = 1500, int maxLines = 40}) {
   if (text.length <= maxChars && '\n'.allMatches(text).length < maxLines) {
     return text;
@@ -400,8 +402,9 @@ String notePreview(String text, {int maxChars = 1500, int maxLines = 40}) {
   var end = 0;
   for (var lines = 0; lines < maxLines; lines++) {
     final next = head.indexOf('\n', end);
-    if (next < 0) return end == 0 ? head : head.substring(0, end);
+    if (next < 0) break;
     end = next + 1;
   }
-  return head.substring(0, end);
+  if (end == 0) end = head.length;
+  return text.substring(0, displayMathEnd(text, end) ?? end);
 }

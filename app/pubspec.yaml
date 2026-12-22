@@ -43,7 +43,6 @@ dependencies:
   shared_preferences: ^2.5.6
   http: ^1.2.0
   markdown: ^7.3.0
-  flutter_math_fork: ^0.7.4
   desktop_drop: ^0.8.3
   device_info_plus: ^13.3.0
   dynamic_color: ^2.1.0
@@ -76,6 +75,7 @@ flutter:
     - assets/CHANGELOG.md
     # Font licenses; the fonts themselves are below.
     - assets/fonts/IBMPlexSans-OFL.txt
+    - assets/fonts/IBMPlexMath-OFL.txt
     - assets/fonts/JuliaMono-OFL.txt
   # Bundled so text looks the same everywhere (desktop has no Roboto). Families
   # are named in lib/src/core/ui/fonts.dart. JuliaMono ships unmodified, as its

@@ -9,7 +9,7 @@ members = [
     "core/transport",
     "core/engine",
     "core/session",
-    "core/typst-math",
+    "core/math",
     "desktop/tray",
     "desktop/launcher",
     "desktop/update",
