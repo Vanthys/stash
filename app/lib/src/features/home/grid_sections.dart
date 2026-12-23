@@ -42,20 +42,26 @@ class ExpandedGroup<T> {
 /// other items leave their sections, and a section left empty goes.
 ///
 /// [groupOf] gives an item's group key, null for none or a group of one.
+/// Groups that are [isMixed] go in a section of their own, at the end.
 List<GridSection> arrangeSections<T extends Object>(
   List<(String key, String label, List<T> items)> sections, {
   required String? Function(T item) groupOf,
   required List<T> Function(String group) membersOf,
   required Set<String> expanded,
+  bool Function(List<T> members)? isMixed,
 }) {
   final placed = <String>{};
+  final mixed = <Object>[];
   return [
     for (final (key, label, items) in sections)
-      if (_entries(items, groupOf, membersOf, expanded, placed)
+      if (_entries(items, groupOf, membersOf, expanded, placed, isMixed, mixed)
           case final entries when entries.isNotEmpty)
         GridSection(key, label, entries),
+    if (mixed.isNotEmpty) GridSection(mixedSectionKey, 'Mixed', mixed),
   ];
 }
+
+const mixedSectionKey = 'mixed';
 
 List<Object> _entries<T extends Object>(
   List<T> items,
@@ -63,6 +69,8 @@ List<Object> _entries<T extends Object>(
   List<T> Function(String group) membersOf,
   Set<String> expanded,
   Set<String> placed,
+  bool Function(List<T> members)? isMixed,
+  List<Object> mixed,
 ) {
   final entries = <Object>[];
   for (final item in items) {
@@ -71,7 +79,7 @@ List<Object> _entries<T extends Object>(
       entries.add(item);
     } else if (placed.add(group)) {
       final members = membersOf(group);
-      entries.add(
+      (isMixed != null && isMixed(members) ? mixed : entries).add(
         expanded.contains(group)
             ? ExpandedGroup<T>(members)
             : CollapsedGroup<T>(members),
@@ -103,7 +111,10 @@ List<GridSection> placePending(
       section = GridSection(key, label, []);
       // Kind sections have a fixed order. Today comes first, or last when oldest first.
       final index = query.groupBy == GroupBy.kind
-          ? grid.indexWhere((s) => kindRank(s.key) > item.kind.index)
+          ? grid.indexWhere(
+              (s) =>
+                  s.key == mixedSectionKey || kindRank(s.key) > item.kind.index,
+            )
           : (oldestFirst ? -1 : 0);
       grid.insert(index < 0 ? grid.length : index, section);
     }
