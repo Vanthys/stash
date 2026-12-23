@@ -752,6 +752,97 @@ class ListContinuation extends TextInputFormatter {
   }
 }
 
+/// Bullets other apps copy, with the space or tab after them.
+final _pastedBullet = RegExp(
+  r'^([ \t]*)[•·⋅∙◦▪▫■□●○‣⁃–][ \t\u00a0]+',
+  multiLine: true,
+);
+
+/// Rows of tab-separated cells, as spreadsheets copy them, as a markdown
+/// table. Null if [text] isn't at least two rows of as many cells.
+String? _pastedTable(String text) {
+  final rows = [
+    for (final line in text.replaceFirst(RegExp(r'[\r\n]+$'), '').split('\n'))
+      line.replaceFirst(RegExp(r'\r$'), '').split('\t'),
+  ];
+  final columns = rows.first.length;
+  if (rows.length < 2 ||
+      columns < 2 ||
+      rows.any((row) => row.length != columns) ||
+      // Indented text rather than cells.
+      rows.every((row) => row.first.trim().isEmpty)) {
+    return null;
+  }
+  String line(Iterable<String> cells) => '| ${cells.join(' | ')} |';
+  final lines = [
+    for (final row in rows)
+      line(row.map((cell) => cell.trim().replaceAll('|', r'\|'))),
+  ];
+  lines.insert(1, line(List.filled(columns, '---')));
+  return '${lines.join('\n')}\n';
+}
+
+/// Makes pasted text markdown: the bullets of a list become `- `, keeping its
+/// indentation, and spreadsheet cells pasted on an empty line a table.
+class PasteAsMarkdown extends TextInputFormatter {
+  const PasteAsMarkdown();
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue old,
+    TextEditingValue value,
+  ) {
+    final selection = old.selection;
+    if (!selection.isValid || value.composing.isValid) return value;
+    final start = selection.start;
+    final after = old.text.length - selection.end;
+    final end = value.text.length - after;
+    // More than a typed character, put where the selection was.
+    if (end - start < 2 ||
+        !value.selection.isCollapsed ||
+        value.selection.end != end ||
+        !value.text.startsWith(old.text.substring(0, start)) ||
+        !value.text.endsWith(old.text.substring(selection.end))) {
+      return value;
+    }
+    final pasted = value.text.substring(start, end);
+    final lineStart = start == 0
+        ? 0
+        : old.text.lastIndexOf('\n', start - 1) + 1;
+    final midLine = old.text.substring(lineStart, start).trim().isNotEmpty;
+    final emptyLine =
+        !midLine &&
+        old.text
+            .substring(selection.end, _lineEndAt(old.text, selection.end))
+            .trim()
+            .isEmpty;
+    var table = emptyLine ? _pastedTable(pasted) : null;
+    // Right below a paragraph it would be part of it.
+    if (table != null &&
+        lineStart > 0 &&
+        !RegExp(r'(^|\n)[ \t]*\n$')
+            .hasMatch(old.text.substring(0, lineStart))) {
+      table = '\n$table';
+    }
+    final cleaned =
+        table ??
+        pasted.replaceAllMapped(
+          _pastedBullet,
+          (m) => midLine && m.start == 0 ? m[0]! : '${m[1]}- ',
+        );
+    if (cleaned == pasted) return value;
+    final inCode = scanNoteSource(old.text).any(
+      (m) =>
+          m.kind == SourceKind.codeBlock && m.start <= start && start <= m.end,
+    );
+    if (inCode) return value;
+    return TextEditingValue(
+      text: value.text.replaceRange(start, end, cleaned),
+      selection: TextSelection.collapsed(offset: start + cleaned.length),
+    );
+  }
+}
+
 /// [value] with every list item in its selection indented one level, or
 /// outdented for [deeper] false. Null if the selection has no list item, so
 /// Tab keeps its usual meaning there.

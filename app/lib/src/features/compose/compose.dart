@@ -124,7 +124,10 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                     controller: _textController,
                     child: TextField(
                       controller: _textController,
-                      inputFormatters: const [ListContinuation()],
+                      inputFormatters: const [
+                        ListContinuation(),
+                        PasteAsMarkdown(),
+                      ],
                       minLines: 3,
                       maxLines: 8,
                       autofocus: true,
