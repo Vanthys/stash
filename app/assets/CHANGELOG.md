@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.2](https://github.com/Vanthys/stash/compare/app-v0.3.1...app-v0.3.2) (2026-12-23)
+
+
+### Features
+
+* bundle IBM Plex Sans and JuliaMono so text looks the same everywhere ([#242](https://github.com/Vanthys/stash/issues/242)) ([37dda4c](https://github.com/Vanthys/stash/commit/37dda4cbf4c814fc23596cce88b6921c90981a1f))
+* render note math with IBM Plex Math ([#244](https://github.com/Vanthys/stash/issues/244)) ([6d47723](https://github.com/Vanthys/stash/commit/6d4772316dab6d44dec762892e18b069f14510fd))
+* show mixed groups in their own section ([#245](https://github.com/Vanthys/stash/issues/245)) ([6216687](https://github.com/Vanthys/stash/commit/6216687e48b4123fe3cdf8daee4a420081198826))
+* show text attachments in the viewer ([#236](https://github.com/Vanthys/stash/issues/236)) ([9b97d56](https://github.com/Vanthys/stash/commit/9b97d5659bc0bc4bdd3c0b4bfaa8d474d6dce804))
+* turn pasted lists and cells into markdown ([#246](https://github.com/Vanthys/stash/issues/246)) ([a3df6e5](https://github.com/Vanthys/stash/commit/a3df6e5c8db32e78adc7af089c3f9e19f350595f))
+
+
+### Fixes
+
+* don't look up NearbyModel in JoinPanel's dispose ([#243](https://github.com/Vanthys/stash/issues/243)) ([b9914b2](https://github.com/Vanthys/stash/commit/b9914b26375190fd446e8ffe440866d95955d469))
+* keep an attachment's original name when opening or sharing it ([#234](https://github.com/Vanthys/stash/issues/234)) ([69eb5a1](https://github.com/Vanthys/stash/commit/69eb5a162c19515d48ad1ae26aea6bdc20bd5c06))
+
 ## [0.3.1](https://github.com/Vanthys/stash/compare/app-v0.3.0...app-v0.3.1) (2026-12-11)
 
 
