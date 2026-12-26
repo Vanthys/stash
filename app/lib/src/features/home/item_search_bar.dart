@@ -10,10 +10,15 @@ class SearchField extends StatefulWidget {
   final FocusNode focusNode;
   final VoidCallback onClose;
 
+  /// In a bar that is always there: waits for focus, and leaves the
+  /// background to the bar.
+  final bool inBar;
+
   const SearchField({
     super.key,
     required this.focusNode,
     required this.onClose,
+    this.inBar = false,
   });
 
   @override
@@ -56,11 +61,13 @@ class _SearchFieldState extends State<SearchField> {
       child: TextField(
         controller: _controller,
         focusNode: widget.focusNode,
-        autofocus: true,
+        autofocus: !widget.inBar,
         textInputAction: TextInputAction.search,
-        decoration: const InputDecoration(
+        decoration: InputDecoration(
           hintText: 'Search notes, links and files',
           border: InputBorder.none,
+          filled: widget.inBar ? false : null,
+          isCollapsed: widget.inBar,
         ),
         onChanged: (text) => service.setQuery(
           service.query.copyWith(text: text),

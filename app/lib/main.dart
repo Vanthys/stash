@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player_media_kit/video_player_media_kit.dart';
 
+import 'src/core/services/desktop_layout.dart';
 import 'src/core/services/app_log.dart';
 import 'src/core/services/link_preview.dart';
 import 'src/core/services/rust_licenses.dart';
@@ -34,6 +35,8 @@ Future<void> main() async {
   final windowChrome = WindowChrome();
   await windowChrome.load();
   final themeSettings = ThemeSettings()..load();
+  final desktopLayout = DesktopLayout();
+  await desktopLayout.load();
   final tray = TrayService(windowChrome, themeSettings);
   unawaited(tray.load());
   if (Platform.isWindows || Platform.isMacOS) _confirmStartedAfterUpdate();
@@ -41,6 +44,7 @@ Future<void> main() async {
     StashApp(
       windowChrome: windowChrome,
       themeSettings: themeSettings,
+      desktopLayout: desktopLayout,
       tray: tray,
     ),
   );
@@ -49,12 +53,14 @@ Future<void> main() async {
 class StashApp extends StatelessWidget {
   final WindowChrome windowChrome;
   final ThemeSettings themeSettings;
+  final DesktopLayout desktopLayout;
   final TrayService tray;
 
   const StashApp({
     super.key,
     required this.windowChrome,
     required this.themeSettings,
+    required this.desktopLayout,
     required this.tray,
   });
 
@@ -67,6 +73,7 @@ class StashApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => LinkPreviewService()..load()),
         ChangeNotifierProvider(create: (_) => UpdateChecker()..load()),
         ChangeNotifierProvider.value(value: windowChrome),
+        ChangeNotifierProvider.value(value: desktopLayout),
         ChangeNotifierProvider.value(value: tray),
       ],
       child: Builder(

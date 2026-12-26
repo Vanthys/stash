@@ -153,7 +153,8 @@ class _ItemGridState extends State<ItemGrid> {
         for (final group in widget.groups)
           (group.key, group.label, group.items),
       ],
-      groupOf: model.groupOf,
+      // Within one group, its items stand on their own.
+      groupOf: widget.query.groupId == null ? model.groupOf : (_) => null,
       membersOf: model.itemsInGroup,
       expanded: _expanded,
       isMixed: widget.query.groupBy == GroupBy.kind

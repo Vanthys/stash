@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'ui/fonts.dart';
 import 'ui/platform.dart';
+import 'widgets/title_bar.dart' show titleBarHeight;
 
 /// `amoled` makes the dark background pure black, with containers slightly
 /// lifted so they stay distinguishable. `systemScheme` overrides `seedColor`
@@ -43,7 +44,7 @@ ThemeData stashTheme(
       foregroundColor: scheme.onSurface,
       surfaceTintColor: scheme.surfaceTint,
       centerTitle: false,
-      toolbarHeight: desktop ? 48 : null,
+      toolbarHeight: desktop ? titleBarHeight : null,
       // Colors as in the Material 3 defaults, which these replace whole.
       iconTheme: desktop
           ? IconThemeData(size: 20, color: scheme.onSurface)

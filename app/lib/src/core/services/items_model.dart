@@ -338,6 +338,27 @@ class ItemsModel extends ChangeNotifier {
     return null;
   }
 
+  /// Every group's items, oldest first, by group id. Newest group first.
+  Map<String, List<ItemView>> get groups {
+    final all = <String, List<ItemView>>{};
+    for (final item in items) {
+      if (item.groupId case final groupId?) (all[groupId] ??= []).add(item);
+    }
+    // As in [groupOf], a lone item is no group.
+    all.removeWhere((_, members) => members.length < 2);
+    for (final members in all.values) {
+      members.sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
+    }
+    final newestFirst = all.entries.toList()
+      ..sort((a, b) {
+        final byAge = b.value.last.createdAtMs.compareTo(
+          a.value.last.createdAtMs,
+        );
+        return byAge != 0 ? byAge : a.key.compareTo(b.key);
+      });
+    return Map.fromEntries(newestFirst);
+  }
+
   /// Last write wins, on every device. Null takes the items out of their
   /// groups. A group left with a single item dissolves.
   Future<void> setItemsGroup(List<String> ids, String? groupId) async {

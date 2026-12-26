@@ -98,10 +98,11 @@ class StashAppBar extends StatelessWidget implements PreferredSizeWidget {
     }
     final media = MediaQuery.of(context);
     final padding = media.padding;
+    final buttons = windowButtonInsets(context);
     final bar = AppBar(
       title: title == null || !dragByTitle
           ? title
-          : _WindowDragArea(child: title),
+          : WindowDragArea(child: title),
       leading: leading,
       automaticallyImplyLeading: !_empty,
       actions: actions,
@@ -109,19 +110,14 @@ class StashAppBar extends StatelessWidget implements PreferredSizeWidget {
       backgroundColor: _empty ? Colors.transparent : null,
       scrolledUnderElevation: _empty ? 0 : null,
       // Behind the toolbar, so the toolbar's own buttons get their taps undelayed.
-      flexibleSpace: const _WindowDragArea(),
+      flexibleSpace: const WindowDragArea(),
     );
     // AppBar insets its contents by the padding, which keeps them clear of the window buttons.
     return MediaQuery(
       data: media.copyWith(
         padding: padding.copyWith(
-          left:
-              padding.left +
-              chrome.systemButtonsWidth +
-              _WindowButtons.widthOf(context, chrome.buttonLayout.start),
-          right:
-              padding.right +
-              _WindowButtons.widthOf(context, chrome.buttonLayout.end),
+          left: padding.left + buttons.left,
+          right: padding.right + buttons.right,
         ),
       ),
       child: bar,
@@ -129,14 +125,36 @@ class StashAppBar extends StatelessWidget implements PreferredSizeWidget {
   }
 }
 
-class _WindowDragArea extends StatelessWidget {
+/// The height of a desktop title bar the app draws.
+const titleBarHeight = 48.0;
+
+/// Room the window buttons take at each side of the title bar, whoever draws
+/// them. Zero with the system title bar.
+EdgeInsets windowButtonInsets(BuildContext context) {
+  // Nullable, so pages also build without the provider (tests).
+  final chrome = context.watch<WindowChrome?>();
+  if (chrome == null || !chrome.isActive) return EdgeInsets.zero;
+  return EdgeInsets.only(
+    left:
+        chrome.systemButtonsWidth +
+        _WindowButtons.widthOf(context, chrome.buttonLayout.start),
+    right: _WindowButtons.widthOf(context, chrome.buttonLayout.end),
+  );
+}
+
+/// Empty title bar space, or a title: drags the window, while the app draws
+/// the title bar.
+class WindowDragArea extends StatelessWidget {
   final Widget? child;
 
-  const _WindowDragArea({this.child});
+  const WindowDragArea({super.key, this.child});
 
   @override
   Widget build(BuildContext context) {
-    final chrome = context.read<WindowChrome>();
+    final chrome = context.watch<WindowChrome?>();
+    if (chrome == null || !chrome.isActive) {
+      return child ?? const SizedBox.shrink();
+    }
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       // On pan, not pointer down: a press with no movement stays a

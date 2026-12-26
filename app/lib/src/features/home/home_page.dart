@@ -9,6 +9,7 @@ import '../../core/ui/confirm.dart';
 import '../../core/ui/snack.dart';
 import '../../core/ui/status_banner.dart';
 import '../../core/widgets/title_bar.dart';
+import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/services/update_checker.dart';
 import '../../core/services/tray_service.dart';
@@ -17,6 +18,8 @@ import '../settings/settings_page.dart';
 import '../settings/updates_section.dart';
 import '../settings/whats_new.dart';
 import 'home_drop_target.dart';
+import 'home_sidebar.dart';
+import 'home_top_bar.dart';
 import 'item_grid.dart';
 import 'item_search_bar.dart';
 
@@ -30,6 +33,12 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   bool _searching = false;
   final _searchFocus = FocusNode();
+
+  /// Keeps the cards and their place when the layout changes.
+  final _content = GlobalKey();
+
+  /// As of the last build.
+  bool _wide = false;
   StreamSubscription<TrayRequest>? _trayRequests;
   ItemsModel? _trayItems;
 
@@ -94,7 +103,7 @@ class _HomePageState extends State<HomePage> {
       null;
 
   void _openSearch() {
-    if (_searching) {
+    if (_wide || _searching) {
       _searchFocus.requestFocus();
     } else {
       setState(() => _searching = true);
@@ -107,8 +116,18 @@ class _HomePageState extends State<HomePage> {
     service.setQuery(service.query.cleared());
   }
 
+  void _openSettings({bool focusRelay = false}) => Navigator.of(context).push(
+    MaterialPageRoute(builder: (_) => SettingsPage(focusRelay: focusRelay)),
+  );
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) =>
+        _build(context, wide: usesDesktopLayout(constraints.maxWidth)),
+  );
+
+  Widget _build(BuildContext context, {required bool wide}) {
+    _wide = wide;
     final items = context.watch<ItemsModel>();
     // Single values, so a sync poll doesn't rebuild the grid.
     final hasRelay = context.select<StashService, bool>((s) => s.hasRelay);
@@ -125,8 +144,76 @@ class _HomePageState extends State<HomePage> {
     );
     final syncing = context.select<SyncModel, bool>((s) => s.syncing);
     final hasItems = items.items.isNotEmpty;
+    // Filters set in the wide layout stay visible, and can be cleared, in this one.
+    final searching = !wide && (_searching || items.isFiltering);
+    final content = KeyedSubtree(
+      key: _content,
+      child: Column(
+        children: [
+          if (removed)
+            StatusBanner(
+              icon: Icons.person_off_outlined,
+              text:
+                  'This device was removed from the stash and no longer syncs. '
+                  'Reset it to start over or join again.',
+              actionLabel: 'Reset',
+              isError: true,
+              onAction: () => _confirmReset(context),
+            )
+          // Without a relay, syncing on the network is a full setup.
+          else if (!hasRelay && !lanSyncOn)
+            StatusBanner(
+              icon: Icons.cloud_off_outlined,
+              text: 'No relay and network sync is off — items stay on this device.',
+              actionLabel: 'Set up relay',
+              onAction: () => _openSettings(focusRelay: true),
+            )
+          else if (passphraseRejected)
+            StatusBanner(
+              icon: Icons.key_off_outlined,
+              text: "The relay doesn't accept this device's passphrase, so nothing syncs through it.",
+              actionLabel: 'Relay settings',
+              isError: true,
+              onAction: () => _openSettings(focusRelay: true),
+            )
+          else if (syncError != null)
+            StatusBanner(
+              icon: Icons.sync_problem_outlined,
+              text: 'Background sync is failing: $syncError',
+              actionLabel: 'Relay settings',
+              isError: true,
+              onAction: () => _openSettings(focusRelay: true),
+            ),
+          if (update != null)
+            StatusBanner(
+              icon: Icons.system_update_outlined,
+              text: 'Stash ${update.version} is available',
+              actionLabel: 'Details',
+              onAction: () => showUpdateDialog(context, update),
+              onClose: context.read<UpdateChecker>().dismiss,
+            ),
+          if (wide) const _CardsHeader(),
+          Expanded(
+            // So the header coming and going doesn't reset the cards.
+            key: const ValueKey('cards'),
+            child: RefreshIndicator(
+              onRefresh: () => syncNowAndReport(context),
+              child: HomeDropTarget(
+                child: ItemGrid(
+                  groups: items.results,
+                  pending: items.pendingItems,
+                  query: items.query,
+                  stashEmpty: !hasItems && items.pendingItems.isEmpty,
+                  filtering: items.isFiltering,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
     return PopScope(
-      canPop: !_searching,
+      canPop: !searching,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _closeSearch();
       },
@@ -153,93 +240,52 @@ class _HomePageState extends State<HomePage> {
             child: Focus(
               autofocus: true,
               child: Scaffold(
-                appBar: _searching
+                appBar: wide
+                    ? null
+                    : searching
                     ? _searchAppBar()
                     : _defaultAppBar(context, syncing, hasItems),
-                body: Column(
-                  children: [
-                    if (removed)
-                      StatusBanner(
-                        icon: Icons.person_off_outlined,
-                        text:
-                            'This device was removed from the stash and no longer syncs. '
-                            'Reset it to start over or join again.',
-                        actionLabel: 'Reset',
-                        isError: true,
-                        onAction: () => _confirmReset(context),
-                      )
-                    // Without a relay, syncing on the network is a full setup.
-                    else if (!hasRelay && !lanSyncOn)
-                      StatusBanner(
-                        icon: Icons.cloud_off_outlined,
-                        text: 'No relay and network sync is off — items stay on this device.',
-                        actionLabel: 'Set up relay',
-                        onAction: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) =>
-                                const SettingsPage(focusRelay: true),
-                          ),
-                        ),
-                      )
-                    else if (passphraseRejected)
-                      StatusBanner(
-                        icon: Icons.key_off_outlined,
-                        text: "The relay doesn't accept this device's passphrase, so nothing syncs through it.",
-                        actionLabel: 'Relay settings',
-                        isError: true,
-                        onAction: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) =>
-                                const SettingsPage(focusRelay: true),
-                          ),
-                        ),
-                      )
-                    else if (syncError != null)
-                      StatusBanner(
-                        icon: Icons.sync_problem_outlined,
-                        text: 'Background sync is failing: $syncError',
-                        actionLabel: 'Relay settings',
-                        isError: true,
-                        onAction: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) =>
-                                const SettingsPage(focusRelay: true),
-                          ),
-                        ),
+                body: wide ? _wideBody(context, content) : content,
+                floatingActionButton: wide
+                    ? null
+                    : FloatingActionButton(
+                        onPressed: () => showComposeSheet(context),
+                        child: const Icon(Icons.add),
                       ),
-                    if (update != null)
-                      StatusBanner(
-                        icon: Icons.system_update_outlined,
-                        text: 'Stash ${update.version} is available',
-                        actionLabel: 'Details',
-                        onAction: () => showUpdateDialog(context, update),
-                        onClose: context.read<UpdateChecker>().dismiss,
-                      ),
-                    Expanded(
-                      child: RefreshIndicator(
-                        onRefresh: () => syncNowAndReport(context),
-                        child: HomeDropTarget(
-                          child: ItemGrid(
-                            groups: items.results,
-                            pending: items.pendingItems,
-                            query: items.query,
-                            stashEmpty: !hasItems && items.pendingItems.isEmpty,
-                            filtering: items.isFiltering,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                floatingActionButton: FloatingActionButton(
-                  onPressed: () => showComposeSheet(context),
-                  child: const Icon(Icons.add),
-                ),
               ),
             ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _wideBody(BuildContext context, Widget content) {
+    final collapsed = context.select<DesktopLayout, bool>(
+      (layout) => layout.sidebarCollapsed,
+    );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        HomeSidebar(
+          onNew: () => showComposeSheet(context),
+          onSettings: _openSettings,
+        ),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              HomeTopBar(
+                searchFocus: _searchFocus,
+                sidebarWidth: collapsed
+                    ? HomeSidebar.collapsedWidth
+                    : HomeSidebar.width,
+              ),
+              Expanded(child: content),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -273,8 +319,7 @@ class _HomePageState extends State<HomePage> {
         IconButton(
           tooltip: 'Settings',
           icon: const Icon(Icons.settings_outlined),
-          onPressed: () => Navigator.of(context)
-              .push(MaterialPageRoute(builder: (_) => const SettingsPage())),
+          onPressed: _openSettings,
         ),
       ],
     );
@@ -315,6 +360,32 @@ class _HomePageState extends State<HomePage> {
       confirmLabel: 'Reset',
     );
     if (confirmed) await stash.resetLocalData();
+  }
+}
+
+/// Names what the cards below show, with how they're sorted.
+class _CardsHeader extends StatelessWidget {
+  const _CardsHeader();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 12, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              context.select<ItemsModel, String>(filterTitle),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+          const ViewMenu(),
+        ],
+      ),
+    );
   }
 }
 
