@@ -1,9 +1,12 @@
+import 'dart:math' show max;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/ui/actions.dart';
 import '../../core/ui/confirm.dart';
+import '../../core/ui/platform.dart';
 import '../../core/ui/snack.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/services/theme_settings.dart';
@@ -88,12 +91,16 @@ class ItemViewer extends StatefulWidget {
   /// Leaves the viewer, once its item is gone.
   final VoidCallback onClose;
 
+  /// Around the text, which scrolls through the vertical part.
+  final EdgeInsets textPadding;
+
   const ItemViewer({
     super.key,
     required this.item,
     required this.controller,
     required this.frame,
     required this.onClose,
+    this.textPadding = const EdgeInsets.all(16),
   });
 
   @override
@@ -196,11 +203,9 @@ class _ItemViewerState extends State<ItemViewer> {
       child: widget.frame(
         context,
         ViewerBar(
-          leading: IconButton(
-            tooltip: 'Cancel',
-            icon: const Icon(Icons.close),
-            onPressed: _saving ? null : () => _controller.leaveEditing(context),
-          ),
+          editing: true,
+          onCancel: _saving ? null : () => _controller.leaveEditing(context),
+          status: _status(context, item),
           title: Text(item.attachments.isEmpty ? 'Edit note' : 'Edit text'),
           actions: [
             Padding(
@@ -213,7 +218,7 @@ class _ItemViewerState extends State<ItemViewer> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       ),
                     )
-                  : TextButton(
+                  : FilledButton(
                       onPressed: _controller.dirty ? _saveEdit : null,
                       child: const Text('Save'),
                     ),
@@ -221,7 +226,8 @@ class _ItemViewerState extends State<ItemViewer> {
           ],
         ),
         Padding(
-          padding: const EdgeInsets.all(16),
+          // As in the viewer, so starting an edit doesn't move the text.
+          padding: widget.textPadding + const EdgeInsets.only(top: 8),
           child: _NoteTextScale(
             child: NoteSourceField(
               controller: _controller.text!,
@@ -229,6 +235,9 @@ class _ItemViewerState extends State<ItemViewer> {
                 controller: _controller.text,
                 inputFormatters: const [ListContinuation(), PasteAsMarkdown()],
                 autofocus: true,
+                style: isDesktop
+                    ? Theme.of(context).textTheme.bodyMedium
+                    : null,
                 enabled: !_saving,
                 expands: true,
                 maxLines: null,
@@ -302,11 +311,11 @@ class _ItemViewerState extends State<ItemViewer> {
     ItemView item,
     bool removed,
   ) {
-    final totalBytes = item.attachments.fold(0, (sum, a) => sum + a.sizeBytes);
     return widget.frame(
       context,
       ViewerBar(
         title: Text(_title(item), overflow: TextOverflow.ellipsis),
+        status: _status(context, item),
         actions: [
           if (!removed)
             IconButton(
@@ -330,47 +339,6 @@ class _ItemViewerState extends State<ItemViewer> {
       ),
       Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Row(
-              children: [
-                ValueListenableBuilder(
-                  valueListenable: service.transferProgress(item.id),
-                  builder: (context, progress, _) => ItemStatusChip(
-                    item: item,
-                    progress: progress,
-                    onRetry: item.synced
-                        ? null
-                        : () => service.retrySyncItem(item.id),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Tooltip(
-                  message: formatAbsolute(
-                    DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
-                  ),
-                  child: Text(
-                    formatRelative(
-                      DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
-                    ),
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-                if (item.attachments.isNotEmpty) ...[
-                  const SizedBox(width: 8),
-                  Text(
-                    '· ${formatBytes(totalBytes)}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-                if (item.expiresAtMs != null) ...[
-                  const SizedBox(width: 8),
-                  BurnBadge(expiresAtMs: item.expiresAtMs!),
-                ],
-              ],
-            ),
-          ),
-          const Divider(height: 1),
           if (removed)
             MaterialBanner(
               content: const Text('This item was deleted.'),
@@ -394,16 +362,22 @@ class _ItemViewerState extends State<ItemViewer> {
                   const SliverToBoxAdapter(child: SizedBox(height: 8)),
                   if (item.text.isNotEmpty)
                     SliverPadding(
-                      padding: const EdgeInsets.all(16),
+                      padding: widget.textPadding,
                       sliver: _textBody(item),
                     ),
-                  SliverList.builder(
-                    itemCount: item.attachments.length,
-                    itemBuilder: (context, i) => SelectionContainer.disabled(
-                      child: AttachmentTile(
-                        item: item,
-                        index: i,
-                        locations: _locations,
+                  SliverPadding(
+                    // The tiles have the usual padding themselves.
+                    padding: EdgeInsets.symmetric(
+                      horizontal: max(0, widget.textPadding.left - 16),
+                    ),
+                    sliver: SliverList.builder(
+                      itemCount: item.attachments.length,
+                      itemBuilder: (context, i) => SelectionContainer.disabled(
+                        child: AttachmentTile(
+                          item: item,
+                          index: i,
+                          locations: _locations,
+                        ),
                       ),
                     ),
                   ),
@@ -414,6 +388,48 @@ class _ItemViewerState extends State<ItemViewer> {
           ),
         ],
       ),
+    );
+  }
+
+  /// Whether the item is synced, its age, size and time left.
+  Widget _status(BuildContext context, ItemView item) {
+    final service = context.read<ItemsModel>();
+    final totalBytes = item.attachments.fold(0, (sum, a) => sum + a.sizeBytes);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ValueListenableBuilder(
+          valueListenable: service.transferProgress(item.id),
+          builder: (context, progress, _) => ItemStatusChip(
+            item: item,
+            progress: progress,
+            onRetry: item.synced ? null : () => service.retrySyncItem(item.id),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Tooltip(
+          message: formatAbsolute(
+            DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
+          ),
+          child: Text(
+            formatRelative(
+              DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
+            ),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+        if (item.attachments.isNotEmpty) ...[
+          const SizedBox(width: 8),
+          Text(
+            '· ${formatBytes(totalBytes)}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+        if (item.expiresAtMs != null) ...[
+          const SizedBox(width: 8),
+          BurnBadge(expiresAtMs: item.expiresAtMs!),
+        ],
+      ],
     );
   }
 

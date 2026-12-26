@@ -143,7 +143,7 @@ void main() {
           frame: (context, bar, body) => Column(
             children: [
               Text(name),
-              Row(children: [?bar.leading, bar.title, ...bar.actions]),
+              Row(children: [bar.title, ...bar.actions]),
               Expanded(child: body),
             ],
           ),

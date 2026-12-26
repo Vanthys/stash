@@ -421,6 +421,28 @@ void main() {
     variant: onLinux,
   );
 
+  testWidgets('starting an edit leaves the text where it is', (tester) async {
+    SharedPreferences.setMockInitialValues({'stash.item_place': 'fullscreen'});
+    await _pump(tester);
+    await open(tester, 'Note d');
+    Finder text() =>
+        find.descendant(of: viewer, matching: find.text('Note d')).last;
+    final before = tester.getTopLeft(text());
+    await tester.tap(
+      find.descendant(of: viewer, matching: find.byTooltip('Edit')),
+    );
+    await tester.pumpAndSettle();
+    final after = tester.getTopLeft(
+      find.descendant(of: viewer, matching: find.byType(EditableText)),
+    );
+    expect(after.dx, before.dx);
+    expect(after.dy, closeTo(before.dy, 2));
+
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(text()), before);
+  }, variant: onLinux);
+
   testWidgets('opening another item asks before losing an edit', (
     tester,
   ) async {
@@ -434,7 +456,12 @@ void main() {
     expect(find.text('Draft'), findsOneWidget, reason: 'only the cards change');
 
     await open(tester, 'Note a');
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Cancel'),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.text('Draft'), findsOneWidget);
 

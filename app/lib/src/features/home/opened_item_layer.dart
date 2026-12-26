@@ -87,6 +87,7 @@ class OpenedItemLayer extends StatelessWidget {
                   opened: opened,
                   place: place,
                   wide: wide,
+                  width: rect.width,
                 ),
               ),
             if (opened != null && place == ItemPlace.side)
@@ -118,11 +119,13 @@ class _OpenedItemView extends StatefulWidget {
   final OpenedItem opened;
   final ItemPlace place;
   final bool wide;
+  final double width;
 
   const _OpenedItemView({
     required this.opened,
     required this.place,
     required this.wide,
+    required this.width,
   });
 
   @override
@@ -146,6 +149,16 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
     _focus.dispose();
     super.dispose();
   }
+
+  /// Long lines are hard to read, so a whole window gets wide margins.
+  EdgeInsets get _textPadding =>
+      widget.wide && widget.place == ItemPlace.fullscreen
+      ? EdgeInsets.symmetric(
+          horizontal: max(16, (widget.width - _textWidth) / 2),
+          vertical: 40,
+        )
+      : const EdgeInsets.all(16);
+  static const _textWidth = 760.0;
 
   void _close() => context.read<ItemOpener>().close(context);
 
@@ -177,10 +190,14 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
                 controller: edit,
                 frame: _frame,
                 onClose: _close,
+                textPadding: _textPadding,
               ),
       ),
     );
   }
+
+  /// Whether the status fits in the header.
+  bool get _roomy => widget.width >= 700;
 
   /// The same widgets for every place, so the body keeps its state.
   Widget _frame(BuildContext context, ViewerBar bar, Widget body) {
@@ -197,17 +214,9 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
         children: [
           _header(context, bar, fullscreen: fullscreen),
           Expanded(
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: ConstrainedBox(
-                // Long lines are hard to read across a whole window.
-                constraints: BoxConstraints(
-                  maxWidth: fullscreen && !widget.opened.attachmentOnly
-                      ? 820
-                      : double.infinity,
-                ),
-                child: body,
-              ),
+            child: ViewerStatusRow(
+              status: _roomy ? null : bar.status,
+              body: body,
             ),
           ),
         ],
@@ -221,15 +230,23 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
     required bool fullscreen,
   }) {
     final buttons = fullscreen ? windowButtonInsets(context) : EdgeInsets.zero;
-    final leading =
-        bar.leading ??
-        (widget.wide
-            ? null
-            : IconButton(
-                tooltip: 'Back',
-                icon: const Icon(Icons.arrow_back),
-                onPressed: _close,
-              ));
+    final scheme = Theme.of(context).colorScheme;
+    final leading = widget.wide || bar.editing
+        ? null
+        : IconButton(
+            tooltip: 'Back',
+            icon: const Icon(Icons.arrow_back),
+            onPressed: _close,
+          );
+    // Lets the window be dragged by it.
+    final title = IgnorePointer(
+      child: DefaultTextStyle.merge(
+        style: Theme.of(context).textTheme.titleMedium,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        child: bar.title,
+      ),
+    );
     return SizedBox(
       height: titleBarHeight,
       child: Stack(
@@ -245,33 +262,50 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
               children: [
                 if (leading != null) ...[leading, const SizedBox(width: 8)],
                 Expanded(
-                  // Lets the window be dragged by it.
-                  child: IgnorePointer(
-                    child: DefaultTextStyle.merge(
-                      style: Theme.of(context).textTheme.titleMedium,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      child: bar.title,
-                    ),
+                  child: Row(
+                    children: [
+                      Flexible(child: title),
+                      if (bar.status case final status? when _roomy) ...[
+                        const SizedBox(width: 16),
+                        status,
+                      ],
+                    ],
                   ),
                 ),
+                if (bar.editing) ...[
+                  TextButton(
+                    onPressed: bar.onCancel,
+                    child: const Text('Cancel'),
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 ...bar.actions,
-                if (widget.wide)
+                if (widget.wide) ...[
+                  // What follows is about the view, not the item.
+                  SizedBox(
+                    height: 20,
+                    child: VerticalDivider(
+                      width: 17,
+                      color: scheme.outlineVariant,
+                    ),
+                  ),
                   for (final (place, icon, tooltip) in _places)
                     if (place != widget.place)
                       IconButton(
                         tooltip: tooltip,
-                        icon: Icon(icon),
+                        icon: Icon(icon, size: 20),
+                        color: scheme.onSurfaceVariant,
                         onPressed: () =>
                             context.read<DesktopLayout>().setItemPlace(place),
                       ),
-                // While editing, the bar's own button leaves the edit first.
-                if (widget.wide && bar.leading == null)
+                  // Stays put while editing; asks before losing changes.
                   IconButton(
                     tooltip: 'Close',
-                    icon: const Icon(Icons.close),
+                    icon: const Icon(Icons.close, size: 20),
+                    color: scheme.onSurfaceVariant,
                     onPressed: _close,
                   ),
+                ],
               ],
             ),
           ),

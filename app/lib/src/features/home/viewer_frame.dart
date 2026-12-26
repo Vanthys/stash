@@ -4,12 +4,25 @@ import '../../core/widgets/title_bar.dart';
 
 /// What a viewer puts in its header, wherever it's shown.
 class ViewerBar {
-  /// Null leaves the place to the frame, for its own way back.
-  final Widget? leading;
   final Widget title;
+
+  /// How the item is doing: whether it's synced, its age and size.
+  final Widget? status;
   final List<Widget> actions;
 
-  const ViewerBar({this.leading, required this.title, this.actions = const []});
+  /// Whether an edit is going on, to be left before the viewer.
+  final bool editing;
+
+  /// Leaves the edit. Null while it can't be, as it's being saved.
+  final VoidCallback? onCancel;
+
+  const ViewerBar({
+    required this.title,
+    this.status,
+    this.actions = const [],
+    this.editing = false,
+    this.onCancel,
+  });
 }
 
 /// Puts a viewer's header and content in what holds it, such as a page.
@@ -23,9 +36,42 @@ typedef ViewerFrame = Widget Function(
 Widget viewerPageFrame(BuildContext context, ViewerBar bar, Widget body) =>
     Scaffold(
       appBar: StashAppBar(
-        leading: bar.leading,
+        leading: bar.editing
+            ? IconButton(
+                tooltip: 'Cancel',
+                icon: const Icon(Icons.close),
+                onPressed: bar.onCancel,
+              )
+            : null,
         title: bar.title,
         actions: bar.actions,
       ),
-      body: body,
+      body: ViewerStatusRow(status: bar.status, body: body),
     );
+
+/// [status] in a row above [body], where the header has no room for it.
+class ViewerStatusRow extends StatelessWidget {
+  final Widget? status;
+  final Widget body;
+
+  const ViewerStatusRow({super.key, required this.status, required this.body});
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (status case final status?) ...[
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Align(alignment: Alignment.centerLeft, child: status),
+        ),
+        const Divider(height: 1),
+      ],
+      Expanded(
+        // Keeps its state as the status comes and goes.
+        key: const ValueKey('body'),
+        child: body,
+      ),
+    ],
+  );
+}
