@@ -63,6 +63,7 @@ class ItemsModel extends ChangeNotifier {
   bool get isFiltering =>
       query.text.trim().isNotEmpty ||
       query.kinds.isNotEmpty ||
+      query.groupId != null ||
       query.unsyncedOnly;
 
   Timer? _queryDebounce;
@@ -248,6 +249,7 @@ class ItemsModel extends ChangeNotifier {
           for (final f in files) FileMeta(name: f.name, mimeType: f.mimeType),
         ],
       ),
+      groupId: groupId,
     );
     pendingItems.insert(0, pending);
     notifyListeners();
@@ -457,8 +459,9 @@ class NewAttachment {
 
 /// An item with files, shown until it exists.
 class PendingItem {
-  PendingItem(this.label, this.kind);
+  PendingItem(this.label, this.kind, {this.groupId});
 
   final String label;
   final ItemKind kind;
+  final String? groupId;
 }

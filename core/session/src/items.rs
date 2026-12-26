@@ -15,6 +15,7 @@ impl Session {
             kinds: Vec::new(),
             created_after_ms: None,
             created_before_ms: None,
+            group_id: None,
             only: None,
             sort: SortOrder::CreatedDesc,
             group_by: GroupBy::None,

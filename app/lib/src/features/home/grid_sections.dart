@@ -105,6 +105,7 @@ List<GridSection> placePending(
   // Oldest first, so the newest one ends up at the far end.
   for (final item in pending.reversed) {
     if (query.kinds.isNotEmpty && !query.kinds.contains(item.kind)) continue;
+    if (query.groupId != null && query.groupId != item.groupId) continue;
     final (key, label) = sectionOf(item.kind);
     var section = grid.where((s) => s.key == key).firstOrNull;
     if (section == null) {

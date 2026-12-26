@@ -20,9 +20,22 @@ extension ItemQueryCopy on ItemQuery {
     kinds: kinds ?? this.kinds,
     createdAfterMs: createdAfterMs,
     createdBeforeMs: createdBeforeMs,
+    groupId: groupId,
     unsyncedOnly: unsyncedOnly ?? this.unsyncedOnly,
     sort: sort ?? this.sort,
     groupBy: groupBy ?? this.groupBy,
+  );
+
+  /// Only [groupId]'s items, or every group's when null.
+  ItemQuery inGroup(String? groupId) => ItemQuery(
+    text: text,
+    kinds: kinds,
+    createdAfterMs: createdAfterMs,
+    createdBeforeMs: createdBeforeMs,
+    groupId: groupId,
+    unsyncedOnly: unsyncedOnly,
+    sort: sort,
+    groupBy: groupBy,
   );
 
   /// Drops every filter but keeps the view (sort and grouping).

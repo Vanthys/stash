@@ -151,6 +151,13 @@ void main() {
       );
     });
 
+    test('a group filter keeps only the ones joining that group', () {
+      final joining = PendingItem('in', ItemKind.pdf, groupId: 'group');
+      expect(place(['all: x'], [newer, joining], query().inGroup('group')), [
+        'all: +in x',
+      ]);
+    });
+
     test('a kind filter skips them, and a text search hides them', () {
       final images = query(kinds: [ItemKind.image]);
       expect(place(['all: x'], [newer, older], images), ['all: +old x']);

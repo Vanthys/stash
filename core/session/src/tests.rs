@@ -131,6 +131,7 @@ fn query(text: &str) -> Query {
         kinds: Vec::new(),
         created_after_ms: None,
         created_before_ms: None,
+        group_id: None,
         only: None,
         sort: SortOrder::CreatedDesc,
         group_by: GroupBy::None,
@@ -1093,6 +1094,31 @@ async fn unsynced_only_lists_the_items_that_failed_to_broadcast() {
     let groups = session.query_items(query(""), true).await;
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].1, vec![staged]);
+}
+
+#[tokio::test]
+async fn the_group_filter_combines_with_unsynced_only() {
+    let (session, _dir) = open_session(Start::Genesis, None, None).await;
+    let unsynced = add_file(&session, "photo.png", "image/png", b"bytes").await;
+    let synced = add_text(&session, "in the group").await;
+    add_file(&session, "other.png", "image/png", b"others").await;
+    let group = [7; 16];
+    session
+        .set_items_group(&[id(&unsynced), id(&synced)], Some(group))
+        .await;
+
+    let in_group = Query {
+        group_id: Some(group),
+        ..query("")
+    };
+    let ids = |groups: Vec<(GroupKey, Vec<ItemSnapshot>)>| -> Vec<ItemId> {
+        groups.iter().flat_map(|(_, items)| items.iter().map(id)).collect()
+    };
+    assert_eq!(
+        ids(session.query_items(in_group.clone(), false).await),
+        [id(&synced), id(&unsynced)]
+    );
+    assert_eq!(ids(session.query_items(in_group, true).await), [id(&unsynced)]);
 }
 
 /// The #43 acceptance test: two files plus a note as one item, synced,
