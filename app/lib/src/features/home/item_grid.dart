@@ -16,6 +16,12 @@ class ItemGrid extends StatefulWidget {
   final bool stashEmpty;
   final bool filtering;
 
+  /// The group [groups] are narrowed down to. Its items stand on their own.
+  final String? openGroupId;
+
+  /// Opens a group as a page of its own. Null expands it in place instead.
+  final ValueChanged<String>? onOpenGroup;
+
   const ItemGrid({
     super.key,
     required this.groups,
@@ -23,6 +29,8 @@ class ItemGrid extends StatefulWidget {
     required this.query,
     required this.stashEmpty,
     required this.filtering,
+    this.openGroupId,
+    this.onOpenGroup,
   });
 
   @override
@@ -43,8 +51,7 @@ class _ItemGridState extends State<ItemGrid> {
     ),
   );
 
-  /// A card inside a group's panel: dragged only. The panel takes the drops,
-  /// so nothing looks like it would make a group within the group.
+  /// A card inside a group: dragged only, so nothing looks like it would make a group within the group.
   Widget _memberItem(ItemView item) => DraggableItem(
     key: ValueKey(item.id),
     item: item,
@@ -80,7 +87,8 @@ class _ItemGridState extends State<ItemGrid> {
 
   // Keyed by id: cards hold thumbnail state that must not move to another item on reorder.
   Widget _cell(Object entry, int span, GridMetrics metrics) => switch (entry) {
-    final ItemView item => _plainItem(item),
+    final ItemView item =>
+      widget.openGroupId == null ? _plainItem(item) : _memberItem(item),
     final PendingItem pending => _PendingItemCard(
       key: ObjectKey(pending),
       label: pending.label,
@@ -92,7 +100,8 @@ class _ItemGridState extends State<ItemGrid> {
         enabled: _justCollapsed.contains(members.first.groupId!),
         child: GroupCard(
           members: members,
-          onExpand: () => _toggle(members.first.groupId!),
+          showsContents: widget.onOpenGroup != null,
+          onOpen: () => (widget.onOpenGroup ?? _toggle)(members.first.groupId!),
         ),
       ),
     ),
@@ -153,10 +162,9 @@ class _ItemGridState extends State<ItemGrid> {
         for (final group in widget.groups)
           (group.key, group.label, group.items),
       ],
-      // Within one group, its items stand on their own.
-      groupOf: widget.query.groupId == null ? model.groupOf : (_) => null,
+      groupOf: widget.openGroupId == null ? model.groupOf : (_) => null,
       membersOf: model.itemsInGroup,
-      expanded: _expanded,
+      expanded: widget.onOpenGroup == null ? _expanded : const {},
       isMixed: widget.query.groupBy == GroupBy.kind
           ? (List<ItemView> members) =>
                 members.any((m) => m.kind != members.first.kind)
@@ -191,6 +199,8 @@ class _ItemGridState extends State<ItemGrid> {
       builder: (context, box) {
         final metrics = GridMetrics(box.maxWidth - 2 * _gridPadding);
         return CustomScrollView(
+          // Back from a group, the other cards are where they were.
+          key: PageStorageKey('cards:${widget.openGroupId}'),
           // So pull-to-refresh works with few items.
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
@@ -216,7 +226,8 @@ class _ItemGridState extends State<ItemGrid> {
         );
       },
     );
-    return UngroupDropArea(child: scroll);
+    // In an open group, there is no outside to drop on.
+    return widget.openGroupId == null ? UngroupDropArea(child: scroll) : scroll;
   }
 }
 

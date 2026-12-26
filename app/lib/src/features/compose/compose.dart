@@ -89,7 +89,13 @@ class _ComposeSheetState extends State<_ComposeSheet> {
       if (_separate && files.length > 1) {
         await service.addGroup(text: text, files: files, ttl: _ttl);
       } else {
-        await service.addItem(text: text, files: files, ttl: _ttl);
+        await service.addItem(
+          text: text,
+          files: files,
+          // Written inside an open group, it belongs there.
+          groupId: service.query.groupId,
+          ttl: _ttl,
+        );
       }
       if (mounted) Navigator.of(context).pop();
     } catch (e) {

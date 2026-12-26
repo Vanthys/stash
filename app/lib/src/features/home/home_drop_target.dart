@@ -28,6 +28,7 @@ class _HomeDropTargetState extends State<HomeDropTarget> {
     final service = context.read<ItemsModel>();
     try {
       await service.addItem(
+        groupId: service.query.groupId,
         files: [
           for (final file in details.files)
             NewAttachment.fromFile(

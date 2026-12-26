@@ -83,7 +83,7 @@ class ItemDropTarget extends StatelessWidget {
 /// What an item hovering over a group's panel would do there.
 enum PanelDrop { none, add, stay }
 
-/// An expanded group's panel, as one drop target: an item from elsewhere
+/// An expanded group's panel or sidebar entry, as one drop target: an item from elsewhere
 /// joins the group, one of its own stays put. Taking it in stops the drop
 /// from reaching [UngroupDropArea] behind, which would remove it.
 class GroupPanelDropTarget extends StatelessWidget {
@@ -117,6 +117,24 @@ class GroupPanelDropTarget extends StatelessWidget {
   }
 }
 
+/// Takes a grouped item out of its group when it's dropped here.
+class LeaveGroupTarget extends StatelessWidget {
+  final Widget Function(bool hovering) builder;
+
+  const LeaveGroupTarget({super.key, required this.builder});
+
+  @override
+  Widget build(BuildContext context) {
+    final model = context.read<ItemsModel>();
+    return DragTarget<ItemView>(
+      onWillAcceptWithDetails: (details) => model.groupOf(details.data) != null,
+      onAcceptWithDetails: (details) =>
+          model.setItemsGroup([details.data.id], null),
+      builder: (context, candidates, _) => builder(candidates.isNotEmpty),
+    );
+  }
+}
+
 /// Behind the whole grid: a grouped item dropped anywhere no other target
 /// takes it leaves its group.
 class UngroupDropArea extends StatelessWidget {
@@ -126,12 +144,6 @@ class UngroupDropArea extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final model = context.read<ItemsModel>();
-    return DragTarget<ItemView>(
-      onWillAcceptWithDetails: (details) => model.groupOf(details.data) != null,
-      onAcceptWithDetails: (details) =>
-          model.setItemsGroup([details.data.id], null),
-      builder: (context, _, _) => child,
-    );
+    return LeaveGroupTarget(builder: (_) => child);
   }
 }

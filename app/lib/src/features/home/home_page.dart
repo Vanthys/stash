@@ -17,9 +17,11 @@ import '../compose/compose.dart';
 import '../settings/settings_page.dart';
 import '../settings/updates_section.dart';
 import '../settings/whats_new.dart';
+import 'group_card.dart';
 import 'home_drop_target.dart';
 import 'home_sidebar.dart';
 import 'home_top_bar.dart';
+import 'item_drag.dart';
 import 'item_grid.dart';
 import 'item_search_bar.dart';
 
@@ -205,6 +207,8 @@ class _HomePageState extends State<HomePage> {
                   query: items.query,
                   stashEmpty: !hasItems && items.pendingItems.isEmpty,
                   filtering: items.isFiltering,
+                  openGroupId: items.resultsGroupId,
+                  onOpenGroup: wide ? items.openGroup : null,
                 ),
               ),
             ),
@@ -363,25 +367,53 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-/// Names what the cards below show, with how they're sorted.
+/// Names what the cards below show, with how they're sorted. In a group, also
+/// the way back.
 class _CardsHeader extends StatelessWidget {
   const _CardsHeader();
 
   @override
   Widget build(BuildContext context) {
+    final model = context.watch<ItemsModel>();
+    final theme = Theme.of(context);
+    final style = theme.textTheme.titleLarge;
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final groupId = model.query.groupId;
+    final members = groupId == null
+        ? const <ItemView>[]
+        : model.itemsInGroup(groupId);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 12, 0),
+      padding: EdgeInsets.fromLTRB(groupId == null ? 16 : 8, 4, 12, 0),
       child: Row(
         children: [
+          if (groupId != null) ...[
+            LeaveGroupTarget(
+              builder: (hovering) => TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: muted,
+                  textStyle: style,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  side: hovering
+                      ? BorderSide(color: theme.colorScheme.primary, width: 2)
+                      : null,
+                ),
+                icon: const Icon(Icons.arrow_back, size: 20),
+                label: const Text('All items'),
+                onPressed: () => model.openGroup(null),
+              ),
+            ),
+            Icon(Icons.chevron_right, size: 20, color: muted),
+            const SizedBox(width: 8),
+          ],
           Expanded(
             child: Text(
-              context.select<ItemsModel, String>(filterTitle),
+              filterTitle(model),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.titleLarge
-                  ?.copyWith(fontWeight: FontWeight.w600),
+              style: style?.copyWith(fontWeight: FontWeight.w600),
             ),
           ),
+          if (members.isNotEmpty) GroupMenu(members: members, iconSize: 24),
           const ViewMenu(),
         ],
       ),

@@ -12,6 +12,7 @@ import 'package:stash/src/core/services/tray_service.dart';
 import 'package:stash/src/core/services/update_checker.dart';
 import 'package:stash/src/core/services/window_chrome.dart';
 import 'package:stash/src/core/theme.dart';
+import 'package:stash/src/features/home/group_card.dart';
 import 'package:stash/src/features/home/home_page.dart';
 import 'package:stash/src/features/home/home_sidebar.dart';
 import 'package:stash/src/features/home/home_top_bar.dart';
@@ -46,6 +47,7 @@ class _FakeItems extends ItemsModel {
   @override
   void setQuery(ItemQuery next, {bool debounce = false}) {
     query = next;
+    resultsGroupId = next.groupId;
     final found = [
       for (final item in items)
         if ((next.kinds.isEmpty || next.kinds.contains(item.kind)) &&
@@ -58,6 +60,23 @@ class _FakeItems extends ItemsModel {
       if (found.isNotEmpty) ItemGroup(key: 'all', label: '', items: found),
     ];
     notifyListeners();
+  }
+
+  @override
+  Future<void> setItemsGroup(List<String> ids, String? groupId) async {
+    for (final id in ids) {
+      final old = itemById(id)!;
+      onUpsert(
+        _item(
+          id,
+          kind: old.kind,
+          groupId: groupId,
+          groupName: groupId == null ? null : 'Kitchen',
+          synced: old.synced,
+        ),
+      );
+    }
+    setQuery(query);
   }
 }
 
@@ -76,7 +95,7 @@ Future<_FakeItems> _pump(
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   final session = StashService();
-  final items = _FakeItems(session, _items);
+  final items = _FakeItems(session, [..._items]);
   final chrome = WindowChrome();
   final theme = ThemeSettings();
   final layout = DesktopLayout();
@@ -232,5 +251,98 @@ void main() {
     await tester.tap(find.byTooltip('Close search'));
     await tester.pumpAndSettle();
     expect(items.isFiltering, isFalse);
+  }, variant: onLinux);
+
+  Finder card(String text) =>
+      find.ancestor(of: find.text(text), matching: find.byType(ItemCard));
+
+  Future<void> drag(WidgetTester tester, Finder from, Finder to) async {
+    final gesture = await tester.startGesture(tester.getCenter(from));
+    await tester.pump(const Duration(seconds: 1));
+    await gesture.moveTo(tester.getCenter(to));
+    await tester.pump();
+    await gesture.up();
+    // Past the query debounce.
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('a group card opens like a folder, and leads back', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    expect(find.byType(ItemCard), findsNWidgets(2));
+    await tester.tap(find.byType(GroupCard));
+    await tester.pumpAndSettle();
+    expect(items.query.groupId, 'kitchen');
+    expect(find.byType(GroupCard), findsNothing);
+    expect(find.byType(ItemCard), findsNWidgets(2));
+
+    await tester.tap(find.widgetWithIcon(TextButton, Icons.arrow_back));
+    await tester.pumpAndSettle();
+    expect(items.isFiltering, isFalse);
+    expect(find.byType(GroupCard), findsOneWidget);
+  }, variant: onLinux);
+
+  testWidgets('leaving a group returns to the same place', (tester) async {
+    await _pump(tester, size: const Size(1280, 300));
+    ScrollPosition position() => tester
+        .state<ScrollableState>(
+          find.descendant(
+            of: find.byType(ItemGrid),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .position;
+    position().jumpTo(20);
+    await tester.pump();
+    await tester.tap(find.byType(GroupCard));
+    await tester.pumpAndSettle();
+    expect(position().pixels, 0);
+    await tester.tap(find.widgetWithIcon(TextButton, Icons.arrow_back));
+    await tester.pumpAndSettle();
+    expect(position().pixels, 20);
+  }, variant: onLinux);
+
+  testWidgets('a card dropped on a group in the sidebar joins it', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    await drag(tester, card('Note d'), _tile('Kitchen'));
+    expect(items.itemById('d')!.groupId, 'kitchen');
+  }, variant: onLinux);
+
+  testWidgets('a card dropped on "All items" leaves its group', (tester) async {
+    final items = await _pump(tester);
+    await items.setItemsGroup(['d'], 'kitchen');
+    await tester.tap(_tile('Kitchen'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(find.byType(ItemCard), findsNWidgets(3));
+
+    // On empty space, it stays.
+    await drag(tester, card('Note d'), find.byType(ItemGrid));
+    expect(items.itemById('d')!.groupId, 'kitchen');
+
+    await drag(
+      tester,
+      card('Note d'),
+      find.widgetWithIcon(TextButton, Icons.arrow_back),
+    );
+    expect(items.itemById('d')!.groupId, isNull);
+    expect(items.query.groupId, 'kitchen');
+
+    // One item is no group: back to all items.
+    await drag(tester, card('Note a'), _tile('All items'));
+    expect(items.query.groupId, isNull);
+    expect(find.byType(GroupCard), findsNothing);
+  }, variant: onLinux);
+
+  testWidgets('a narrow window still expands a group in place', (tester) async {
+    final items = await _pump(tester, size: const Size(800, 800));
+    await tester.tap(find.byType(GroupCard));
+    await tester.pumpAndSettle();
+    expect(items.isFiltering, isFalse);
+    expect(find.byType(ExpandedGroupPanel), findsOneWidget);
   }, variant: onLinux);
 }

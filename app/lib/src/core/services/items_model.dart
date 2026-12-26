@@ -60,6 +60,23 @@ class ItemsModel extends ChangeNotifier {
   ItemQuery query = defaultItemQuery;
   List<ItemGroup> results = [];
 
+  /// The group [results] are narrowed down to. Follows [ItemQuery.groupId]
+  /// once its results are in.
+  String? resultsGroupId;
+
+  /// Shows only this group's items, or all items when null. Keeps the search.
+  void openGroup(String? groupId) => setQuery(
+    query.copyWith(kinds: const [], unsyncedOnly: false).inGroup(groupId),
+  );
+
+  /// Back to all items once the open group has dissolved.
+  void _leaveDissolvedGroup() {
+    final groupId = query.groupId;
+    if (groupId != null && itemsInGroup(groupId).length < 2) {
+      query = query.inGroup(null);
+    }
+  }
+
   bool get isFiltering =>
       query.text.trim().isNotEmpty ||
       query.kinds.isNotEmpty ||
@@ -119,6 +136,7 @@ class ItemsModel extends ChangeNotifier {
     _queryGeneration++;
     query = defaultItemQuery;
     results = [];
+    resultsGroupId = null;
     _attachments.clearMemory();
     for (final progress in _transferProgress.values) {
       progress.value = null;
@@ -142,6 +160,7 @@ class ItemsModel extends ChangeNotifier {
     }
     // A finished upload always ends in an ItemUpsert.
     _clearProgress(item.id);
+    _leaveDissolvedGroup();
     _scheduleQuery();
     notifyListeners();
   }
@@ -151,6 +170,7 @@ class ItemsModel extends ChangeNotifier {
     items.removeWhere((i) => i.id == id);
     if (removed != null) _attachments.forget(removed.attachments);
     _clearProgress(id);
+    _leaveDissolvedGroup();
     _scheduleQuery();
     notifyListeners();
   }
@@ -197,7 +217,9 @@ class ItemsModel extends ChangeNotifier {
 
   Future<void> _runQuery() async {
     if (!_session.hasHandle) return;
+    _leaveDissolvedGroup();
     final generation = ++_queryGeneration;
+    final groupId = query.groupId;
     final groups = await _session.handle.itemsQuery(
       query: query,
       utcOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
@@ -205,6 +227,7 @@ class ItemsModel extends ChangeNotifier {
     // Superseded by a newer query.
     if (generation != _queryGeneration) return;
     results = groups;
+    resultsGroupId = groupId;
   }
 
   /// The section key and label an item of [kind] added now shows under, in

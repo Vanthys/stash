@@ -9,6 +9,7 @@ import '../../core/ui/item_kind.dart';
 import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/title_bar.dart';
 import 'group_card.dart';
+import 'item_drag.dart';
 
 /// Whether a filter by [kind] shows [item], as in core/search/src/kind.rs.
 bool _isOfKind(ItemView item, ItemKind kind) =>
@@ -48,13 +49,12 @@ class HomeSidebar extends StatelessWidget {
     final query = model.query;
     final unsynced = model.items.where((item) => !item.synced).length;
 
-    void show({
-      List<ItemKind> kinds = const [],
-      bool unsyncedOnly = false,
-      String? groupId,
-    }) => model.setQuery(
-      query.copyWith(kinds: kinds, unsyncedOnly: unsyncedOnly).inGroup(groupId),
-    );
+    void show({List<ItemKind> kinds = const [], bool unsyncedOnly = false}) =>
+        model.setQuery(
+          query
+              .copyWith(kinds: kinds, unsyncedOnly: unsyncedOnly)
+              .inGroup(null),
+        );
 
     return AnimatedContainer(
       duration: Motion.short,
@@ -82,16 +82,19 @@ class HomeSidebar extends StatelessWidget {
                 child: ListView(
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   children: [
-                    SidebarTile(
-                      icon: Icons.layers_outlined,
-                      label: 'All items',
-                      count: model.items.length,
-                      collapsed: collapsed,
-                      selected:
-                          query.kinds.isEmpty &&
-                          !query.unsyncedOnly &&
-                          query.groupId == null,
-                      onTap: show,
+                    LeaveGroupTarget(
+                      builder: (hovering) => SidebarTile(
+                        icon: Icons.layers_outlined,
+                        label: 'All items',
+                        count: model.items.length,
+                        collapsed: collapsed,
+                        selected:
+                            query.kinds.isEmpty &&
+                            !query.unsyncedOnly &&
+                            query.groupId == null,
+                        dropping: hovering,
+                        onTap: () => model.openGroup(null),
+                      ),
                     ),
                     for (final kind in ItemKind.values)
                       if (model.items
@@ -132,14 +135,18 @@ class HomeSidebar extends StatelessWidget {
                         ),
                       for (final MapEntry(key: id, value: members)
                           in groups.entries)
-                        SidebarTile(
+                        GroupPanelDropTarget(
                           key: ValueKey('group:$id'),
-                          icon: Icons.folder_outlined,
-                          label: groupTitle(members),
-                          count: members.length,
-                          collapsed: collapsed,
-                          selected: query.groupId == id,
-                          onTap: () => show(groupId: id),
+                          member: members.first,
+                          builder: (drop) => SidebarTile(
+                            icon: Icons.folder_outlined,
+                            label: groupTitle(members),
+                            count: members.length,
+                            collapsed: collapsed,
+                            selected: query.groupId == id,
+                            dropping: drop == PanelDrop.add,
+                            onTap: () => model.openGroup(id),
+                          ),
                         ),
                     ],
                   ],
@@ -253,6 +260,9 @@ class SidebarTile extends StatelessWidget {
   final bool collapsed;
   final bool selected;
 
+  /// An item is held over it that it would take.
+  final bool dropping;
+
   /// Shows a spinner in place of the icon.
   final bool busy;
   final VoidCallback? onTap;
@@ -264,6 +274,7 @@ class SidebarTile extends StatelessWidget {
     this.count,
     required this.collapsed,
     this.selected = false,
+    this.dropping = false,
     this.busy = false,
     required this.onTap,
   });
@@ -279,7 +290,12 @@ class SidebarTile extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 2),
       child: Material(
         color: selected ? scheme.secondaryContainer : Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: dropping
+              ? BorderSide(color: scheme.primary, width: 2)
+              : BorderSide.none,
+        ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,

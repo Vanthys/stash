@@ -24,13 +24,21 @@ String groupTitle(List<ItemView> members) {
   return 'Group';
 }
 
-/// Items that share a group id, collapsed into one stacked card. Tapping expands it in place.
+/// Items that share a group id, collapsed into one stacked card.
 class GroupCard extends StatelessWidget {
   /// Oldest first.
   final List<ItemView> members;
-  final VoidCallback onExpand;
+  final VoidCallback onOpen;
 
-  const GroupCard({super.key, required this.members, required this.onExpand});
+  /// Previews several of the items, not just the first.
+  final bool showsContents;
+
+  const GroupCard({
+    super.key,
+    required this.members,
+    required this.onOpen,
+    this.showsContents = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -55,14 +63,16 @@ class GroupCard extends StatelessWidget {
           child: Card(
             clipBehavior: Clip.antiAlias,
             child: InkWell(
-              onTap: onExpand,
+              onTap: onOpen,
               child: Padding(
                 padding: const EdgeInsets.all(12),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
-                      child: cover.attachments.isNotEmpty
+                      child: showsContents
+                          ? _GroupContents(members: members)
+                          : cover.attachments.isNotEmpty
                           ? AttachmentThumbnail(
                               // The cover changes when the first member does.
                               key: ValueKey(cover.attachments.first.blobId),
@@ -94,7 +104,7 @@ class GroupCard extends StatelessWidget {
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
                         ),
-                        _GroupMenu(members: members),
+                        GroupMenu(members: members),
                       ],
                     ),
                   ],
@@ -106,6 +116,70 @@ class GroupCard extends StatelessWidget {
       ],
     );
   }
+}
+
+/// A group's first items, two to a row.
+class _GroupContents extends StatelessWidget {
+  final List<ItemView> members;
+
+  const _GroupContents({required this.members});
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = members.take(4).toList();
+    final rows = [shown.take(2), if (shown.length > 2) shown.skip(2)];
+    return Column(
+      children: [
+        for (final (index, row) in rows.indexed) ...[
+          if (index > 0) const SizedBox(height: 4),
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (index, item) in row.indexed) ...[
+                  if (index > 0) const SizedBox(width: 4),
+                  Expanded(child: _tile(context, item)),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _tile(BuildContext context, ItemView item) {
+    if (item.attachments.firstOrNull case final attachment?) {
+      return AttachmentThumbnail(
+        key: ValueKey(attachment.blobId),
+        itemId: item.id,
+        attachment: attachment,
+      );
+    }
+    final theme = Theme.of(context);
+    final text = item.kind == ItemKind.link
+        ? Uri.tryParse(item.text.trim())?.host ?? item.text
+        : item.text.trim().replaceAll(_markers, '');
+    return Container(
+      padding: const EdgeInsets.all(6),
+      clipBehavior: Clip.hardEdge,
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        text.length > 200 ? text.substring(0, 200) : text,
+        overflow: TextOverflow.fade,
+        style: theme.textTheme.bodySmall?.copyWith(fontSize: 11),
+      ),
+    );
+  }
+
+  /// Markdown for headings, lists, quotes, bold and code: noise at this size.
+  static final _markers = RegExp(
+    r'^\s*(#{1,6}|[-*+>])\s+|\*\*|`',
+    multiLine: true,
+  );
 }
 
 /// An expanded group: a tinted panel with a title bar around its items, so
@@ -330,7 +404,7 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
                         ],
                       ),
               ),
-              _GroupMenu(
+              GroupMenu(
                 members: members,
                 iconSize: 20,
                 color: onColor,
@@ -350,7 +424,8 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
   }
 }
 
-class _GroupMenu extends StatelessWidget {
+/// Renames or deletes a group.
+class GroupMenu extends StatelessWidget {
   final List<ItemView> members;
 
   /// [style] lets it match an icon button next to it.
@@ -358,7 +433,8 @@ class _GroupMenu extends StatelessWidget {
   final Color? color;
   final ButtonStyle? style;
 
-  const _GroupMenu({
+  const GroupMenu({
+    super.key,
     required this.members,
     this.iconSize = 18,
     this.color,
