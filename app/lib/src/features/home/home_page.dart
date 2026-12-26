@@ -23,7 +23,9 @@ import 'home_sidebar.dart';
 import 'home_top_bar.dart';
 import 'item_drag.dart';
 import 'item_grid.dart';
+import 'item_opener.dart';
 import 'item_search_bar.dart';
+import 'opened_item_layer.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -35,6 +37,8 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   bool _searching = false;
   final _searchFocus = FocusNode();
+  final _focus = FocusNode(debugLabel: 'home');
+  final _opener = ItemOpener();
 
   /// Keeps the cards and their place when the layout changes.
   final _content = GlobalKey();
@@ -47,6 +51,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    _opener.addListener(_onOpenedItem);
     if (TrayService.platformHasTray) {
       _trayRequests = context.read<TrayService>().requests.listen(
         _onTrayRequest,
@@ -68,6 +73,8 @@ class _HomePageState extends State<HomePage> {
     unawaited(_trayRequests?.cancel());
     _trayItems?.removeListener(_updateTrayLatest);
     _searchFocus.dispose();
+    _focus.dispose();
+    _opener.dispose();
     super.dispose();
   }
 
@@ -104,7 +111,19 @@ class _HomePageState extends State<HomePage> {
           ?.findAncestorWidgetOfExactType<EditableText>() !=
       null;
 
+  void _onOpenedItem() {
+    setState(() {});
+    // The closed item had the focus; the shortcuts need it here.
+    if (_opener.current == null) _focus.requestFocus();
+  }
+
+  /// Whether an open item is in front of the cards.
+  bool get _covered =>
+      _opener.current != null &&
+      !(_wide && context.read<DesktopLayout>().itemPlace == ItemPlace.side);
+
   void _openSearch() {
+    if (_covered) return;
     if (_wide || _searching) {
       _searchFocus.requestFocus();
     } else {
@@ -124,12 +143,19 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) =>
-        _build(context, wide: usesDesktopLayout(constraints.maxWidth)),
+    builder: (context, constraints) => _build(context, constraints.maxWidth),
   );
 
-  Widget _build(BuildContext context, {required bool wide}) {
+  Widget _build(BuildContext context, double width) {
+    final wide = usesDesktopLayout(width);
     _wide = wide;
+    _opener.enabled = wide;
+    final opened = _opener.current != null;
+    final layout = context.watch<DesktopLayout>();
+    final sidebarWidth = layout.sidebarCollapsed
+        ? HomeSidebar.collapsedWidth
+        : HomeSidebar.width;
+    final sideWidth = wide ? layout.sideWidthIn(width - sidebarWidth) : 0.0;
     final items = context.watch<ItemsModel>();
     // Single values, so a sync poll doesn't rebuild the grid.
     final hasRelay = context.select<StashService, bool>((s) => s.hasRelay);
@@ -217,9 +243,14 @@ class _HomePageState extends State<HomePage> {
       ),
     );
     return PopScope(
-      canPop: !searching,
+      canPop: !searching && !opened,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _closeSearch();
+        if (didPop) return;
+        if (opened) {
+          _opener.close(context);
+        } else {
+          _closeSearch();
+        }
       },
       child: Shortcuts(
         shortcuts: const {
@@ -230,7 +261,7 @@ class _HomePageState extends State<HomePage> {
         child: Actions(
           actions: {
             _PasteIntent: _PasteAction(
-              isEditingText: () => _editingText,
+              isBlocked: () => _editingText || _covered,
               onPaste: _composeFromClipboard,
             ),
           },
@@ -242,20 +273,43 @@ class _HomePageState extends State<HomePage> {
                   _openSearch,
             },
             child: Focus(
+              focusNode: _focus,
               autofocus: true,
-              child: Scaffold(
-                appBar: wide
-                    ? null
-                    : searching
-                    ? _searchAppBar()
-                    : _defaultAppBar(context, syncing, hasItems),
-                body: wide ? _wideBody(context, content) : content,
-                floatingActionButton: wide
-                    ? null
-                    : FloatingActionButton(
-                        onPressed: () => showComposeSheet(context),
-                        child: const Icon(Icons.add),
-                      ),
+              child: ChangeNotifierProvider.value(
+                value: _opener,
+                child: Scaffold(
+                  // An item carried over from a wide window has its own.
+                  appBar: wide || opened
+                      ? null
+                      : searching
+                      ? _searchAppBar()
+                      : _defaultAppBar(context, syncing, hasItems),
+                  body: OpenedItemLayer(
+                    wide: wide,
+                    sideWidth: sideWidth,
+                    child: wide
+                        ? _wideBody(
+                            context,
+                            sidebarWidth: sidebarWidth,
+                            content: Padding(
+                              padding: EdgeInsets.only(
+                                right:
+                                    opened && layout.itemPlace == ItemPlace.side
+                                    ? sideWidth
+                                    : 0,
+                              ),
+                              child: content,
+                            ),
+                          )
+                        : content,
+                  ),
+                  floatingActionButton: wide || opened
+                      ? null
+                      : FloatingActionButton(
+                          onPressed: () => showComposeSheet(context),
+                          child: const Icon(Icons.add),
+                        ),
+                ),
               ),
             ),
           ),
@@ -264,10 +318,11 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _wideBody(BuildContext context, Widget content) {
-    final collapsed = context.select<DesktopLayout, bool>(
-      (layout) => layout.sidebarCollapsed,
-    );
+  Widget _wideBody(
+    BuildContext context, {
+    required double sidebarWidth,
+    required Widget content,
+  }) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -279,12 +334,7 @@ class _HomePageState extends State<HomePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              HomeTopBar(
-                searchFocus: _searchFocus,
-                sidebarWidth: collapsed
-                    ? HomeSidebar.collapsedWidth
-                    : HomeSidebar.width,
-              ),
+              HomeTopBar(searchFocus: _searchFocus, sidebarWidth: sidebarWidth),
               Expanded(child: content),
             ],
           ),
@@ -425,15 +475,16 @@ class _PasteIntent extends Intent {
   const _PasteIntent();
 }
 
-/// Disabled while a text field has focus, so the key reaches the field.
+/// Disabled while a text field has focus, so the key reaches the field, and
+/// behind an open item.
 class _PasteAction extends Action<_PasteIntent> {
-  _PasteAction({required this.isEditingText, required this.onPaste});
+  _PasteAction({required this.isBlocked, required this.onPaste});
 
-  final bool Function() isEditingText;
+  final bool Function() isBlocked;
   final Future<void> Function() onPaste;
 
   @override
-  bool isEnabled(_PasteIntent intent) => !isEditingText();
+  bool isEnabled(_PasteIntent intent) => !isBlocked();
 
   @override
   Object? invoke(_PasteIntent intent) => onPaste();

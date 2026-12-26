@@ -12,14 +12,21 @@ import '../../core/utils/relative_time.dart';
 import 'attachment_thumbnail.dart';
 import 'attachment_viewer.dart';
 import 'burn_badge.dart';
+import 'item_opener.dart';
 import 'item_viewer.dart';
 import 'link_preview_card.dart';
 import 'note_markdown.dart';
 import 'note_syntax.dart';
 
 /// Opens an item: a lone attachment straight in its viewer, anything else in the item viewer.
+/// Wide windows show it with the cards, others in a page of its own.
 void openItem(BuildContext context, ItemView item, {bool edit = false}) {
   final lone = item.attachments.length == 1 && item.text.isEmpty && !edit;
+  final opener = context.read<ItemOpener?>();
+  if (opener != null && opener.enabled) {
+    unawaited(opener.open(context, item, attachmentOnly: lone, edit: edit));
+    return;
+  }
   Navigator.of(context).push(
     MaterialPageRoute(
       builder: (_) => lone
@@ -219,7 +226,12 @@ class ItemCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final service = context.read<ItemsModel>();
     final progress = service.transferProgress(item.id);
+    final opened = context.select<ItemOpener?, bool>(
+      (opener) => opener?.current?.item.id == item.id,
+    );
+    final scheme = Theme.of(context).colorScheme;
     return Card(
+      color: opened ? scheme.secondaryContainer : null,
       clipBehavior: Clip.antiAlias,
       child: Stack(
         children: [

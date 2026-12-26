@@ -18,6 +18,7 @@ import 'package:stash/src/features/home/home_sidebar.dart';
 import 'package:stash/src/features/home/home_top_bar.dart';
 import 'package:stash/src/features/home/item_card.dart';
 import 'package:stash/src/features/home/item_grid.dart';
+import 'package:stash/src/features/home/item_viewer.dart';
 
 ItemView _item(
   String id, {
@@ -344,5 +345,124 @@ void main() {
     await tester.pumpAndSettle();
     expect(items.isFiltering, isFalse);
     expect(find.byType(ExpandedGroupPanel), findsOneWidget);
+  }, variant: onLinux);
+
+  final viewer = find.byType(ItemViewer);
+
+  Future<void> open(WidgetTester tester, String text) async {
+    await tester.tap(card(text));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> edit(WidgetTester tester, String text) async {
+    await tester.tap(
+      find.descendant(of: viewer, matching: find.byTooltip('Edit')),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(of: viewer, matching: find.byType(TextField)),
+      text,
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('an item opens over the cards, Escape closes it', (tester) async {
+    await _pump(tester);
+    await open(tester, 'Note d');
+    expect(tester.getSize(viewer), const Size(860, 660));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(viewer, findsNothing);
+
+    // The page has its shortcuts back.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(tester.testTextInput.isVisible, isTrue);
+
+    await open(tester, 'Note d');
+    await tester.tapAt(const Offset(40, 400));
+    await tester.pumpAndSettle();
+    expect(viewer, findsNothing);
+  }, variant: onLinux);
+
+  testWidgets(
+    'an edit goes along to the side, fullscreen and a narrow window',
+    (tester) async {
+      await _pump(tester);
+      await open(tester, 'Note d');
+      await edit(tester, 'Draft');
+
+      await tester.tap(find.byTooltip('Show to the side'));
+      await tester.pumpAndSettle();
+      expect(tester.getTopRight(viewer), const Offset(1280, 48));
+      expect(
+        tester.getTopRight(find.byType(ItemGrid)).dx,
+        tester.getTopLeft(viewer).dx,
+      );
+      expect(find.text('Draft'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Fullscreen'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(viewer), const Size(1280, 800));
+      expect(find.text('Draft'), findsOneWidget);
+
+      tester.view.physicalSize = const Size(600, 800);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(viewer), const Size(600, 800));
+      expect(find.text('Draft'), findsOneWidget);
+      expect(find.byType(FloatingActionButton), findsNothing);
+
+      final reloaded = DesktopLayout();
+      await reloaded.load();
+      expect(reloaded.itemPlace, ItemPlace.fullscreen);
+    },
+    variant: onLinux,
+  );
+
+  testWidgets('opening another item asks before losing an edit', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'stash.item_place': 'side'});
+    await _pump(tester);
+    await open(tester, 'Note d');
+    await edit(tester, 'Draft');
+
+    await tester.tap(find.byType(GroupCard));
+    await tester.pumpAndSettle();
+    expect(find.text('Draft'), findsOneWidget, reason: 'only the cards change');
+
+    await open(tester, 'Note a');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Draft'), findsOneWidget);
+
+    await open(tester, 'Note a');
+    await tester.tap(find.text('Discard'));
+    await tester.pumpAndSettle();
+    expect(find.text('Draft'), findsNothing);
+    expect(
+      find.descendant(of: viewer, matching: find.text('Note a')),
+      findsOneWidget,
+    );
+  }, variant: onLinux);
+
+  testWidgets('the side pane can be resized, and remembers it', (tester) async {
+    SharedPreferences.setMockInitialValues({'stash.item_place': 'side'});
+    await _pump(tester);
+    await open(tester, 'Note d');
+    expect(tester.getSize(viewer).width, 500);
+    await tester.dragFrom(
+      tester.getTopLeft(viewer) + const Offset(0, 300),
+      const Offset(-100, 0),
+    );
+    await tester.pumpAndSettle();
+    final width = tester.getSize(viewer).width;
+    expect(width, closeTo(600, 5));
+
+    final reloaded = DesktopLayout();
+    await reloaded.load();
+    expect(reloaded.sideWidthIn(1060), width);
   }, variant: onLinux);
 }
