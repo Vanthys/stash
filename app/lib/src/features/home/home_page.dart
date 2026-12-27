@@ -417,8 +417,8 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-/// Names what the cards below show, with how they're sorted. In a group, also
-/// the way back.
+/// Names where the cards below are from, with their filters and how they're
+/// sorted. In a group, also the way back.
 class _CardsHeader extends StatelessWidget {
   const _CardsHeader();
 
@@ -432,43 +432,70 @@ class _CardsHeader extends StatelessWidget {
     final members = groupId == null
         ? const <ItemView>[]
         : model.itemsInGroup(groupId);
-    return Padding(
-      padding: EdgeInsets.fromLTRB(groupId == null ? 16 : 8, 4, 12, 0),
-      child: Row(
-        children: [
-          if (groupId != null) ...[
-            LeaveGroupTarget(
-              builder: (hovering) => TextButton.icon(
-                style: TextButton.styleFrom(
-                  foregroundColor: muted,
-                  textStyle: style,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  side: hovering
-                      ? BorderSide(color: theme.colorScheme.primary, width: 2)
-                      : null,
-                ),
-                icon: const Icon(Icons.arrow_back, size: 20),
-                label: const Text('All items'),
-                onPressed: () => model.openGroup(null),
-              ),
-            ),
-            Icon(Icons.chevron_right, size: 20, color: muted),
-            const SizedBox(width: 8),
-          ],
-          Expanded(
-            child: Text(
-              filterTitle(model),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: style?.copyWith(fontWeight: FontWeight.w600),
-            ),
+    final back = [
+      LeaveGroupTarget(
+        builder: (hovering) => TextButton.icon(
+          style: TextButton.styleFrom(
+            foregroundColor: muted,
+            textStyle: style,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            side: hovering
+                ? BorderSide(color: theme.colorScheme.primary, width: 2)
+                : null,
           ),
-          if (members.isNotEmpty) GroupMenu(members: members, iconSize: 24),
-          const ViewMenu(),
-        ],
+          icon: const Icon(Icons.arrow_back, size: 20),
+          label: const Text('All items'),
+          onPressed: () => model.openGroup(null),
+        ),
       ),
+      Icon(Icons.chevron_right, size: 20, color: muted),
+      const SizedBox(width: 8),
+    ];
+    final title = Text(
+      placeTitle(model),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: style?.copyWith(fontWeight: FontWeight.w600),
+    );
+    return LayoutBuilder(
+      builder: (context, box) {
+        final oneRow = box.maxWidth >= _oneRowWidth;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(groupId == null ? 16 : 8, 4, 12, 0),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  if (groupId != null) ...back,
+                  if (oneRow) ...[
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: box.maxWidth * 0.3),
+                      child: title,
+                    ),
+                    const SizedBox(width: 20),
+                    const Expanded(child: PlaceFilterChips()),
+                    const SizedBox(width: 8),
+                  ] else
+                    Expanded(child: title),
+                  if (members.isNotEmpty)
+                    GroupMenu(members: members, iconSize: 24),
+                  const ViewMenu(),
+                ],
+              ),
+              if (!oneRow)
+                Padding(
+                  padding: EdgeInsets.only(left: groupId == null ? 0 : 8),
+                  child: const PlaceFilterChips(),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
+
+  /// Narrower than this, next to the side pane, the filters go below.
+  static const _oneRowWidth = 720.0;
 }
 
 class _PasteIntent extends Intent {

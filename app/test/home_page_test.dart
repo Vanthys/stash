@@ -189,21 +189,35 @@ void main() {
     expect(find.byType(HomeSidebar), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
-  testWidgets('the sidebar narrows down the cards', (tester) async {
+  testWidgets('the filters combine, also inside a group', (tester) async {
     final items = await _pump(tester);
-    await tester.tap(_tile('Links'));
+    Finder chip(String label) => find.widgetWithText(FilterChip, label);
+    expect(chip('Images'), findsNothing, reason: 'there are none');
+
+    // Quicker than the next frame: both count.
+    await tester.tap(chip('Links'));
+    await tester.tap(chip('Notes'));
+    await tester.pumpAndSettle();
+    expect(items.query.kinds, [ItemKind.link, ItemKind.text]);
+    await tester.tap(chip('Not synced'));
     await tester.pumpAndSettle();
     expect(find.byType(ItemCard), findsOneWidget);
-
-    await tester.tap(_tile('Not synced'));
+    await tester.tap(find.byTooltip('Clear filters'));
     await tester.pumpAndSettle();
-    expect(items.query.kinds, isEmpty);
-    expect(find.byType(ItemCard), findsOneWidget);
+    expect(items.isFiltering, isFalse);
 
+    // Only notes in here, all synced: nothing to filter by.
     await tester.tap(_tile('Kitchen'));
     await tester.pumpAndSettle();
-    expect(items.query.unsyncedOnly, isFalse);
-    expect(find.byType(ItemCard), findsNWidgets(2));
+    expect(find.byType(FilterChip), findsNothing);
+
+    await items.setItemsGroup(['c'], 'kitchen');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    await tester.tap(chip('Links'));
+    await tester.pumpAndSettle();
+    expect(items.query.groupId, 'kitchen');
+    expect(find.byType(ItemCard), findsOneWidget);
 
     await tester.tap(_tile('All items'));
     await tester.pumpAndSettle();

@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 // These only edit `StashService.query`; matching, sorting and grouping happen in Rust.
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -78,6 +80,101 @@ class _SearchFieldState extends State<SearchField> {
   }
 }
 
+/// A chip for each of [kinds], and one for what isn't synced. Any of them can
+/// be on together.
+List<Widget> _filterChips(
+  ItemsModel model,
+  Iterable<ItemKind> kinds, {
+  required bool unsynced,
+  Color? color,
+}) {
+  final query = model.query;
+  return [
+    for (final kind in kinds)
+      Padding(
+        padding: const EdgeInsets.only(right: 8),
+        child: FilterChip(
+          label: Text(kind.label),
+          selected: query.kinds.contains(kind),
+          backgroundColor: color,
+          // The query as it is then, for two clicks before the next frame.
+          onSelected: (on) => model.setQuery(
+            model.query.copyWith(
+              kinds: [
+                for (final other in model.query.kinds)
+                  if (other != kind) other,
+                if (on) kind,
+              ],
+            ),
+          ),
+        ),
+      ),
+    if (unsynced)
+      FilterChip(
+        avatar: const Icon(Icons.cloud_upload_outlined, size: 18),
+        label: const Text('Not synced'),
+        selected: query.unsyncedOnly,
+        backgroundColor: color,
+        onSelected: (on) =>
+            model.setQuery(model.query.copyWith(unsyncedOnly: on)),
+      ),
+  ];
+}
+
+/// The filters that make a difference to all items, or to the open group.
+class PlaceFilterChips extends StatelessWidget {
+  const PlaceFilterChips({super.key});
+
+  /// Whether a filter by [kind] shows [item], as in core/search/src/kind.rs.
+  static bool _isOfKind(ItemView item, ItemKind kind) =>
+      item.kind == kind || item.attachments.any((a) => a.kind == kind);
+
+  @override
+  Widget build(BuildContext context) {
+    final model = context.watch<ItemsModel>();
+    final query = model.query;
+    final groupId = query.groupId;
+    final items = groupId == null ? model.items : model.itemsInGroup(groupId);
+    final kinds = [
+      for (final kind in ItemKind.values)
+        if (query.kinds.contains(kind) ||
+            items.any((item) => _isOfKind(item, kind)))
+          kind,
+    ];
+    final filtering = query.kinds.isNotEmpty || query.unsyncedOnly;
+    return SizedBox(
+      height: 40,
+      child: ScrollConfiguration(
+        // A mouse has no other way to scroll sideways.
+        behavior: ScrollConfiguration.of(context).copyWith(
+          dragDevices: PointerDeviceKind.values.toSet(),
+          scrollbars: false,
+        ),
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          children: [
+            ..._filterChips(
+              model,
+              // With one kind of item, there's nothing to tell apart.
+              kinds.length > 1 || query.kinds.isNotEmpty ? kinds : const [],
+              color: Theme.of(context).colorScheme.surfaceContainerHigh,
+              unsynced: query.unsyncedOnly || items.any((item) => !item.synced),
+            ),
+            if (filtering)
+              IconButton(
+                tooltip: 'Clear filters',
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () => model.setQuery(
+                  query.copyWith(kinds: const [], unsyncedOnly: false),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class SearchFilterChips extends StatelessWidget implements PreferredSizeWidget {
   const SearchFilterChips({super.key});
 
@@ -87,36 +184,12 @@ class SearchFilterChips extends StatelessWidget implements PreferredSizeWidget {
   @override
   Widget build(BuildContext context) {
     final service = context.watch<ItemsModel>();
-    final query = service.query;
     return SizedBox(
       height: preferredSize.height,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-        children: [
-          for (final kind in ItemKind.values)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: FilterChip(
-                label: Text(kind.label),
-                selected: query.kinds.contains(kind),
-                onSelected: (on) => service.setQuery(
-                  query.copyWith(
-                    kinds: on
-                        ? [...query.kinds, kind]
-                        : query.kinds.where((k) => k != kind).toList(),
-                  ),
-                ),
-              ),
-            ),
-          FilterChip(
-            avatar: const Icon(Icons.cloud_upload_outlined, size: 18),
-            label: const Text('Not synced'),
-            selected: query.unsyncedOnly,
-            onSelected: (on) =>
-                service.setQuery(query.copyWith(unsyncedOnly: on)),
-          ),
-        ],
+        children: [..._filterChips(service, ItemKind.values, unsynced: true)],
       ),
     );
   }

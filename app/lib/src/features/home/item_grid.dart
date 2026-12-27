@@ -185,7 +185,10 @@ class _ItemGridState extends State<ItemGrid> {
             const Text('No matching items.', textAlign: TextAlign.center),
             const SizedBox(height: 8),
             TextButton(
-              onPressed: () => service.setQuery(service.query.cleared()),
+              // Stays in the open group.
+              onPressed: () => service.setQuery(
+                service.query.cleared().inGroup(service.query.groupId),
+              ),
               child: const Text('Clear filters'),
             ),
           ],

@@ -8,7 +8,7 @@ import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/widgets/title_bar.dart';
 import 'attachment_viewer.dart';
-import 'home_sidebar.dart' show filterTitle;
+import 'home_sidebar.dart' show placeTitle;
 import 'item_opener.dart';
 import 'item_viewer.dart';
 import 'viewer_frame.dart';
@@ -250,7 +250,7 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
             ),
             icon: const Icon(Icons.arrow_back, size: 20),
             label: Text(
-              context.select<ItemsModel, String>(filterTitle),
+              context.select<ItemsModel, String>(placeTitle),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),

@@ -5,30 +5,20 @@ import '../../core/motion.dart';
 import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/ui/actions.dart';
-import '../../core/ui/item_kind.dart';
 import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/title_bar.dart';
 import 'group_card.dart';
 import 'item_drag.dart';
 
-/// Whether a filter by [kind] shows [item], as in core/search/src/kind.rs.
-bool _isOfKind(ItemView item, ItemKind kind) =>
-    item.kind == kind || item.attachments.any((a) => a.kind == kind);
-
-/// What the cards are narrowed down to, as a title for them.
-String filterTitle(ItemsModel model) {
-  final query = model.query;
-  final groupId = query.groupId;
-  if (groupId != null) {
-    final members = model.itemsInGroup(groupId);
-    return members.isEmpty ? 'Group' : groupTitle(members);
-  }
-  if (query.unsyncedOnly) return 'Not synced';
-  if (query.kinds.isEmpty) return 'All items';
-  return query.kinds.map((kind) => kind.label).join(', ');
+/// The place the cards are from, as a title for them.
+String placeTitle(ItemsModel model) {
+  final groupId = model.query.groupId;
+  if (groupId == null) return 'All items';
+  final members = model.itemsInGroup(groupId);
+  return members.isEmpty ? 'Group' : groupTitle(members);
 }
 
-/// The desktop layout's way around: what to show, syncing and settings.
+/// The desktop layout's way around: all items, the groups, syncing and settings.
 class HomeSidebar extends StatelessWidget {
   final VoidCallback onNew;
   final VoidCallback onSettings;
@@ -47,14 +37,6 @@ class HomeSidebar extends StatelessWidget {
     final syncing = context.select<SyncModel, bool>((s) => s.syncing);
     final theme = Theme.of(context);
     final query = model.query;
-    final unsynced = model.items.where((item) => !item.synced).length;
-
-    void show({List<ItemKind> kinds = const [], bool unsyncedOnly = false}) =>
-        model.setQuery(
-          query
-              .copyWith(kinds: kinds, unsyncedOnly: unsyncedOnly)
-              .inGroup(null),
-        );
 
     return AnimatedContainer(
       duration: Motion.short,
@@ -88,37 +70,11 @@ class HomeSidebar extends StatelessWidget {
                         label: 'All items',
                         count: model.items.length,
                         collapsed: collapsed,
-                        selected:
-                            query.kinds.isEmpty &&
-                            !query.unsyncedOnly &&
-                            query.groupId == null,
+                        selected: query.groupId == null,
                         dropping: hovering,
                         onTap: () => model.openGroup(null),
                       ),
                     ),
-                    for (final kind in ItemKind.values)
-                      if (model.items
-                              .where((item) => _isOfKind(item, kind))
-                              .length
-                          case final count
-                          when count > 0 || query.kinds.contains(kind))
-                        SidebarTile(
-                          icon: kind.icon,
-                          label: kind.label,
-                          count: count,
-                          collapsed: collapsed,
-                          selected: query.kinds.contains(kind),
-                          onTap: () => show(kinds: [kind]),
-                        ),
-                    if (unsynced > 0 || query.unsyncedOnly)
-                      SidebarTile(
-                        icon: Icons.cloud_upload_outlined,
-                        label: 'Not synced',
-                        count: unsynced,
-                        collapsed: collapsed,
-                        selected: query.unsyncedOnly,
-                        onTap: () => show(unsyncedOnly: true),
-                      ),
                     if (model.groups case final groups
                         when groups.isNotEmpty) ...[
                       if (collapsed)
