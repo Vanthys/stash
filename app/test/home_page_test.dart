@@ -48,7 +48,7 @@ class _FakeItems extends ItemsModel {
   @override
   void setQuery(ItemQuery next, {bool debounce = false}) {
     query = next;
-    resultsGroupId = next.groupId;
+    resultsQuery = next;
     final found = [
       for (final item in items)
         if ((next.kinds.isEmpty || next.kinds.contains(item.kind)) &&
@@ -222,6 +222,29 @@ void main() {
     await tester.tap(_tile('All items'));
     await tester.pumpAndSettle();
     expect(items.isFiltering, isFalse);
+  }, variant: onLinux);
+
+  testWidgets('a filter finds items in groups too', (tester) async {
+    final items = await _pump(tester);
+    await tester.tap(find.widgetWithText(FilterChip, 'Notes'));
+    await tester.pumpAndSettle();
+    expect(find.byType(GroupCard), findsNothing);
+    expect(find.byType(ItemCard), findsNWidgets(3));
+    final label = find.descendant(
+      of: find.byType(ItemCard),
+      matching: find.text('Kitchen'),
+    );
+    expect(label, findsNWidgets(2));
+
+    // The name leads to the whole group.
+    await items.setItemsGroup(['c'], 'kitchen');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    await tester.tap(label.first);
+    await tester.pumpAndSettle();
+    expect(items.query.groupId, 'kitchen');
+    expect(find.byType(ItemCard), findsNWidgets(3));
+    expect(label, findsNothing);
   }, variant: onLinux);
 
   testWidgets('collapsing the sidebar is remembered', (tester) async {

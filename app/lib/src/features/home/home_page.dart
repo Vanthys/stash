@@ -233,7 +233,9 @@ class _HomePageState extends State<HomePage> {
                   query: items.query,
                   stashEmpty: !hasItems && items.pendingItems.isEmpty,
                   filtering: items.isFiltering,
-                  openGroupId: items.resultsGroupId,
+                  openGroupId: items.resultsQuery.groupId,
+                  // What a filter finds shouldn't hide inside a group.
+                  flat: wide && items.resultsQuery.picksItems,
                   onOpenGroup: wide ? items.openGroup : null,
                 ),
               ),

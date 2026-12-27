@@ -60,9 +60,8 @@ class ItemsModel extends ChangeNotifier {
   ItemQuery query = defaultItemQuery;
   List<ItemGroup> results = [];
 
-  /// The group [results] are narrowed down to. Follows [ItemQuery.groupId]
-  /// once its results are in.
-  String? resultsGroupId;
+  /// The query [results] are for. Follows [query] once they are in.
+  ItemQuery resultsQuery = defaultItemQuery;
 
   /// Shows only this group's items, or all items when null. Keeps the search.
   void openGroup(String? groupId) => setQuery(
@@ -77,11 +76,7 @@ class ItemsModel extends ChangeNotifier {
     }
   }
 
-  bool get isFiltering =>
-      query.text.trim().isNotEmpty ||
-      query.kinds.isNotEmpty ||
-      query.groupId != null ||
-      query.unsyncedOnly;
+  bool get isFiltering => query.groupId != null || query.picksItems;
 
   Timer? _queryDebounce;
   int _queryGeneration = 0;
@@ -136,7 +131,7 @@ class ItemsModel extends ChangeNotifier {
     _queryGeneration++;
     query = defaultItemQuery;
     results = [];
-    resultsGroupId = null;
+    resultsQuery = defaultItemQuery;
     _attachments.clearMemory();
     for (final progress in _transferProgress.values) {
       progress.value = null;
@@ -219,15 +214,15 @@ class ItemsModel extends ChangeNotifier {
     if (!_session.hasHandle) return;
     _leaveDissolvedGroup();
     final generation = ++_queryGeneration;
-    final groupId = query.groupId;
+    final asked = query;
     final groups = await _session.handle.itemsQuery(
-      query: query,
+      query: asked,
       utcOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
     );
     // Superseded by a newer query.
     if (generation != _queryGeneration) return;
     results = groups;
-    resultsGroupId = groupId;
+    resultsQuery = asked;
   }
 
   /// The section key and label an item of [kind] added now shows under, in

@@ -19,6 +19,9 @@ class ItemGrid extends StatefulWidget {
   /// The group [groups] are narrowed down to. Its items stand on their own.
   final String? openGroupId;
 
+  /// Shows grouped items as cards of their own, naming their group.
+  final bool flat;
+
   /// Opens a group as a page of its own. Null expands it in place instead.
   final ValueChanged<String>? onOpenGroup;
 
@@ -30,6 +33,7 @@ class ItemGrid extends StatefulWidget {
     required this.stashEmpty,
     required this.filtering,
     this.openGroupId,
+    this.flat = false,
     this.onOpenGroup,
   });
 
@@ -38,18 +42,33 @@ class ItemGrid extends StatefulWidget {
 }
 
 class _ItemGridState extends State<ItemGrid> {
+  bool get _standsAlone => widget.flat || widget.openGroupId != null;
+
   /// Expanded groups, by group id key. Not persisted.
   final Set<String> _expanded = {};
 
   /// A plain item's card: dragged, or dropped onto to make a group.
-  Widget _plainItem(ItemView item) => ItemDropTarget(
-    key: ValueKey(item.id),
-    target: item,
-    child: DraggableItem(
-      item: item,
-      child: ItemCard(item: item),
-    ),
-  );
+  Widget _plainItem(ItemView item) {
+    final model = context.read<ItemsModel>();
+    // Only found while flat: other grouped items are in their group's card.
+    final groupId = model.groupOf(item);
+    return ItemDropTarget(
+      key: ValueKey(item.id),
+      target: item,
+      child: DraggableItem(
+        item: item,
+        child: ItemCard(
+          item: item,
+          groupName: groupId == null
+              ? null
+              : groupTitle(model.itemsInGroup(groupId)),
+          // All of it, not just what the filter found.
+          onOpenGroup: () =>
+              model.setQuery(model.query.cleared().inGroup(groupId)),
+        ),
+      ),
+    );
+  }
 
   /// A card inside a group: dragged only, so nothing looks like it would make a group within the group.
   Widget _memberItem(ItemView item) => DraggableItem(
@@ -162,7 +181,7 @@ class _ItemGridState extends State<ItemGrid> {
         for (final group in widget.groups)
           (group.key, group.label, group.items),
       ],
-      groupOf: widget.openGroupId == null ? model.groupOf : (_) => null,
+      groupOf: _standsAlone ? (_) => null : model.groupOf,
       membersOf: model.itemsInGroup,
       expanded: widget.onOpenGroup == null ? _expanded : const {},
       isMixed: widget.query.groupBy == GroupBy.kind
@@ -202,8 +221,8 @@ class _ItemGridState extends State<ItemGrid> {
       builder: (context, box) {
         final metrics = GridMetrics(box.maxWidth - 2 * _gridPadding);
         return CustomScrollView(
-          // Back from a group, the other cards are where they were.
-          key: PageStorageKey('cards:${widget.openGroupId}'),
+          // Back from a group or a filter, the cards are where they were.
+          key: PageStorageKey('cards:${widget.openGroupId}:${widget.flat}'),
           // So pull-to-refresh works with few items.
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
@@ -229,8 +248,8 @@ class _ItemGridState extends State<ItemGrid> {
         );
       },
     );
-    // In an open group, there is no outside to drop on.
-    return widget.openGroupId == null ? UngroupDropArea(child: scroll) : scroll;
+    // Without group cards, there is no outside of them to drop on.
+    return _standsAlone ? scroll : UngroupDropArea(child: scroll);
   }
 }
 

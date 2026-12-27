@@ -38,7 +38,17 @@ void openItem(BuildContext context, ItemView item, {bool edit = false}) {
 
 class ItemCard extends StatelessWidget {
   final ItemView item;
-  const ItemCard({super.key, required this.item});
+
+  /// The group to name on the card, where it isn't shown otherwise.
+  final String? groupName;
+  final VoidCallback? onOpenGroup;
+
+  const ItemCard({
+    super.key,
+    required this.item,
+    this.groupName,
+    this.onOpenGroup,
+  });
 
   ItemKind get _kind => item.kind;
 
@@ -247,6 +257,35 @@ class ItemCard extends StatelessWidget {
     );
   }
 
+  Widget _groupLabel(BuildContext context, String name) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Tooltip(
+        message: 'Open group',
+        child: InkWell(
+          onTap: onOpenGroup,
+          borderRadius: BorderRadius.circular(4),
+          child: Row(
+            children: [
+              Icon(Icons.folder_outlined, size: 14, color: muted),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(color: muted),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _body(
     BuildContext context,
     ItemsModel service,
@@ -280,6 +319,7 @@ class ItemCard extends StatelessWidget {
                       ),
                     ),
             ),
+            if (groupName case final name?) _groupLabel(context, name),
             const SizedBox(height: 4),
             Row(
               children: [

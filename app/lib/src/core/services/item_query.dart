@@ -26,6 +26,10 @@ extension ItemQueryCopy on ItemQuery {
     groupBy: groupBy ?? this.groupBy,
   );
 
+  /// Whether it looks for certain items, rather than showing all in a place.
+  bool get picksItems =>
+      text.trim().isNotEmpty || kinds.isNotEmpty || unsyncedOnly;
+
   /// Only [groupId]'s items, or every group's when null.
   ItemQuery inGroup(String? groupId) => ItemQuery(
     text: text,
