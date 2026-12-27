@@ -7,7 +7,8 @@ import '../../core/services/stash_service.dart';
 import '../../core/widgets/title_bar.dart';
 import 'item_search_bar.dart';
 
-/// The desktop layout's title bar: search, as wide as the window buttons allow.
+/// The desktop layout's title bar, with search in the middle. The space around
+/// it drags the window.
 class HomeTopBar extends StatelessWidget {
   final FocusNode searchFocus;
 
@@ -19,6 +20,8 @@ class HomeTopBar extends StatelessWidget {
     required this.searchFocus,
     required this.sidebarWidth,
   });
+
+  static const _maxWidth = 560.0;
 
   @override
   Widget build(BuildContext context) {
@@ -32,6 +35,8 @@ class HomeTopBar extends StatelessWidget {
       model.setQuery(model.query.copyWith(text: ''));
     }
 
+    // The same room on both sides, so search is centred over the cards.
+    final side = max(max(0.0, buttons.left - sidebarWidth), buttons.right) + 12;
     return SizedBox(
       height: titleBarHeight,
       child: Stack(
@@ -39,48 +44,51 @@ class HomeTopBar extends StatelessWidget {
         children: [
           const WindowDragArea(),
           Padding(
-            padding: EdgeInsets.fromLTRB(
-              max(0, buttons.left - sidebarWidth) + 12,
-              6,
-              buttons.right + 12,
-              6,
-            ),
-            child: Material(
-              color: scheme.surfaceContainerHigh,
-              borderRadius: BorderRadius.circular(18),
-              clipBehavior: Clip.antiAlias,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: searchFocus.requestFocus,
-                child: Row(
-                  children: [
-                    const SizedBox(width: 12),
-                    Icon(
-                      Icons.search,
-                      size: 20,
-                      color: scheme.onSurfaceVariant,
+            padding: EdgeInsets.symmetric(horizontal: side, vertical: 6),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: _maxWidth,
+                  minHeight: double.infinity,
+                ),
+                child: Material(
+                  color: scheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(18),
+                  clipBehavior: Clip.antiAlias,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: searchFocus.requestFocus,
+                    child: Row(
+                      children: [
+                        const SizedBox(width: 12),
+                        Icon(
+                          Icons.search,
+                          size: 20,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: SearchField(
+                            focusNode: searchFocus,
+                            inBar: true,
+                            onClose: () {
+                              clear();
+                              searchFocus.unfocus();
+                            },
+                          ),
+                        ),
+                        if (searching)
+                          IconButton(
+                            tooltip: 'Clear search',
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: () {
+                              clear();
+                              searchFocus.requestFocus();
+                            },
+                          ),
+                      ],
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: SearchField(
-                        focusNode: searchFocus,
-                        inBar: true,
-                        onClose: () {
-                          clear();
-                          searchFocus.unfocus();
-                        },
-                      ),
-                    ),
-                    if (searching)
-                      IconButton(
-                        tooltip: 'Clear search',
-                        icon: const Icon(Icons.close, size: 18),
-                        onPressed: () {
-                          clear();
-                          searchFocus.requestFocus();
-                        },
-                      ),
-                  ],
+                  ),
                 ),
               ),
             ),
