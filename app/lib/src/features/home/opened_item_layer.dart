@@ -5,8 +5,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/desktop_layout.dart';
+import '../../core/services/stash_service.dart';
 import '../../core/widgets/title_bar.dart';
 import 'attachment_viewer.dart';
+import 'home_sidebar.dart' show filterTitle;
 import 'item_opener.dart';
 import 'item_viewer.dart';
 import 'viewer_frame.dart';
@@ -150,22 +152,22 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
     super.dispose();
   }
 
-  /// Long lines are hard to read, so a whole window gets wide margins.
-  EdgeInsets get _textPadding =>
-      widget.wide && widget.place == ItemPlace.fullscreen
-      ? EdgeInsets.symmetric(
-          horizontal: max(16, (widget.width - _textWidth) / 2),
-          vertical: 40,
-        )
-      : const EdgeInsets.all(16);
+  /// Fills the window like a page: left by going back, not by an X, which
+  /// would sit right next to the window's own.
+  bool get _isPage => widget.wide && widget.place == ItemPlace.fullscreen;
+
+  /// Long lines are hard to read, so a page gets wide margins.
+  double get _margin => _isPage ? max(16, (widget.width - _textWidth) / 2) : 16;
   static const _textWidth = 760.0;
 
   void _close() => context.read<ItemOpener>().close(context);
 
-  /// Leaves the edit first, then the item.
+  /// Leaves fullscreen first, then the edit, then the item.
   void _onEscape() {
     final edit = widget.opened.edit;
-    if (edit.editing) {
+    if (_isPage) {
+      context.read<DesktopLayout>().exitFullscreen();
+    } else if (edit.editing) {
       edit.leaveEditing(context);
     } else {
       _close();
@@ -190,14 +192,18 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
                 controller: edit,
                 frame: _frame,
                 onClose: _close,
-                textPadding: _textPadding,
+                textPadding: EdgeInsets.symmetric(
+                  horizontal: _margin,
+                  vertical: 16,
+                ),
+                quietStatus: _isPage,
               ),
       ),
     );
   }
 
-  /// Whether the status fits in the header.
-  bool get _roomy => widget.width >= 700;
+  /// Whether the status goes in the header. A page has it above the text.
+  bool get _statusInHeader => !_isPage && widget.width >= 700;
 
   /// The same widgets for every place, so the body keeps its state.
   Widget _frame(BuildContext context, ViewerBar bar, Widget body) {
@@ -215,7 +221,11 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
           _header(context, bar, fullscreen: fullscreen),
           Expanded(
             child: ViewerStatusRow(
-              status: _roomy ? null : bar.status,
+              status: _statusInHeader ? null : bar.status,
+              padding: _isPage
+                  ? EdgeInsets.fromLTRB(_margin, 24, _margin, 0)
+                  : const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              divided: !_isPage,
               body: body,
             ),
           ),
@@ -229,15 +239,32 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
     ViewerBar bar, {
     required bool fullscreen,
   }) {
+    final layout = context.read<DesktopLayout>();
     final buttons = fullscreen ? windowButtonInsets(context) : EdgeInsets.zero;
     final scheme = Theme.of(context).colorScheme;
-    final leading = widget.wide || bar.editing
+    final leading = _isPage
+        ? TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: scheme.onSurfaceVariant,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+            ),
+            icon: const Icon(Icons.arrow_back, size: 20),
+            label: Text(
+              context.select<ItemsModel, String>(filterTitle),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            onPressed: _close,
+          )
+        : widget.wide || bar.editing
         ? null
         : IconButton(
             tooltip: 'Back',
             icon: const Icon(Icons.arrow_back),
             onPressed: _close,
           );
+    // On a page, a note's own heading is title enough.
+    final titled = !_isPage || widget.opened.item.attachments.isNotEmpty;
     // Lets the window be dragged by it.
     final title = IgnorePointer(
       child: DefaultTextStyle.merge(
@@ -260,12 +287,16 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
             ),
             child: Row(
               children: [
-                if (leading != null) ...[leading, const SizedBox(width: 8)],
                 Expanded(
                   child: Row(
                     children: [
-                      Flexible(child: title),
-                      if (bar.status case final status? when _roomy) ...[
+                      if (leading != null) ...[
+                        Flexible(child: leading),
+                        const SizedBox(width: 8),
+                      ],
+                      if (titled) Flexible(child: title),
+                      if (bar.status case final status?
+                          when _statusInHeader) ...[
                         const SizedBox(width: 16),
                         status,
                       ],
@@ -289,22 +320,23 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
                       color: scheme.outlineVariant,
                     ),
                   ),
-                  for (final (place, icon, tooltip) in _places)
-                    if (place != widget.place)
-                      IconButton(
-                        tooltip: tooltip,
-                        icon: Icon(icon, size: 20),
-                        color: scheme.onSurfaceVariant,
-                        onPressed: () =>
-                            context.read<DesktopLayout>().setItemPlace(place),
-                      ),
-                  // Stays put while editing; asks before losing changes.
-                  IconButton(
-                    tooltip: 'Close',
-                    icon: const Icon(Icons.close, size: 20),
-                    color: scheme.onSurfaceVariant,
-                    onPressed: _close,
-                  ),
+                  if (_isPage)
+                    _viewButton(
+                      'Exit fullscreen',
+                      Icons.fullscreen_exit,
+                      layout.exitFullscreen,
+                    )
+                  else ...[
+                    for (final (place, icon, tooltip) in _places)
+                      if (place != widget.place)
+                        _viewButton(
+                          tooltip,
+                          icon,
+                          () => layout.setItemPlace(place),
+                        ),
+                    // Stays put while editing; asks before losing changes.
+                    _viewButton('Close', Icons.close, _close),
+                  ],
                 ],
               ],
             ),
@@ -313,6 +345,14 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
       ),
     );
   }
+
+  Widget _viewButton(String tooltip, IconData icon, VoidCallback onPressed) =>
+      IconButton(
+        tooltip: tooltip,
+        icon: Icon(icon, size: 20),
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+        onPressed: onPressed,
+      );
 
   static const _places = [
     (ItemPlace.modal, Icons.web_asset_outlined, 'Show over the cards'),

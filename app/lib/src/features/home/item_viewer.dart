@@ -94,6 +94,9 @@ class ItemViewer extends StatefulWidget {
   /// Around the text, which scrolls through the vertical part.
   final EdgeInsets textPadding;
 
+  /// Shows the item's status as small text instead of a chip.
+  final bool quietStatus;
+
   const ItemViewer({
     super.key,
     required this.item,
@@ -101,6 +104,7 @@ class ItemViewer extends StatefulWidget {
     required this.frame,
     required this.onClose,
     this.textPadding = const EdgeInsets.all(16),
+    this.quietStatus = false,
   });
 
   @override
@@ -404,6 +408,7 @@ class _ItemViewerState extends State<ItemViewer> {
             item: item,
             progress: progress,
             onRetry: item.synced ? null : () => service.retrySyncItem(item.id),
+            quiet: widget.quietStatus,
           ),
         ),
         const SizedBox(width: 8),

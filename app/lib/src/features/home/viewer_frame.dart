@@ -53,8 +53,16 @@ Widget viewerPageFrame(BuildContext context, ViewerBar bar, Widget body) =>
 class ViewerStatusRow extends StatelessWidget {
   final Widget? status;
   final Widget body;
+  final EdgeInsets padding;
+  final bool divided;
 
-  const ViewerStatusRow({super.key, required this.status, required this.body});
+  const ViewerStatusRow({
+    super.key,
+    required this.status,
+    required this.body,
+    this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+    this.divided = true,
+  });
 
   @override
   Widget build(BuildContext context) => Column(
@@ -62,10 +70,10 @@ class ViewerStatusRow extends StatelessWidget {
     children: [
       if (status case final status?) ...[
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          padding: padding,
           child: Align(alignment: Alignment.centerLeft, child: status),
         ),
-        const Divider(height: 1),
+        if (divided) const Divider(height: 1),
       ],
       Expanded(
         // Keeps its state as the status comes and goes.

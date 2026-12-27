@@ -16,6 +16,7 @@ class DesktopLayout extends ChangeNotifier {
 
   static const _sidebarKey = 'stash.sidebar_collapsed';
   static const _placeKey = 'stash.item_place';
+  static const _windowedKey = 'stash.item_place_windowed';
   static const _sideWidthKey = 'stash.side_width';
 
   static const _minSideWidth = 360.0;
@@ -25,6 +26,9 @@ class DesktopLayout extends ChangeNotifier {
   bool sidebarCollapsed = false;
 
   ItemPlace itemPlace = ItemPlace.modal;
+
+  /// Where an item goes when it leaves fullscreen.
+  ItemPlace _windowedPlace = ItemPlace.modal;
 
   double _sideWidth = 500;
 
@@ -38,6 +42,11 @@ class DesktopLayout extends ChangeNotifier {
     itemPlace =
         ItemPlace.values.asNameMap()[prefs.getString(_placeKey)] ??
         ItemPlace.modal;
+    if (itemPlace != ItemPlace.fullscreen) {
+      _windowedPlace = itemPlace;
+    } else if (prefs.getString(_windowedKey) == ItemPlace.side.name) {
+      _windowedPlace = ItemPlace.side;
+    }
     _sideWidth = prefs.getDouble(_sideWidthKey) ?? _sideWidth;
     notifyListeners();
   }
@@ -51,10 +60,14 @@ class DesktopLayout extends ChangeNotifier {
 
   Future<void> setItemPlace(ItemPlace place) async {
     itemPlace = place;
+    if (place != ItemPlace.fullscreen) _windowedPlace = place;
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_placeKey, place.name);
+    await prefs.setString(_windowedKey, _windowedPlace.name);
   }
+
+  Future<void> exitFullscreen() => setItemPlace(_windowedPlace);
 
   /// Not kept until [saveSideWidth], so a drag doesn't write on every move.
   void setSideWidth(double width) {

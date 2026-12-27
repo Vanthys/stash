@@ -8,11 +8,15 @@ class ItemStatusChip extends StatelessWidget {
   final TransferProgressInfo? progress;
   final VoidCallback? onRetry;
 
+  /// Small text without a background.
+  final bool quiet;
+
   const ItemStatusChip({
     super.key,
     required this.item,
     this.progress,
     this.onRetry,
+    this.quiet = false,
   });
 
   @override
@@ -27,33 +31,30 @@ class ItemStatusChip extends StatelessWidget {
       final pct = progress.fraction;
       return Tooltip(
         message: pct != null ? '$verb — ${(pct * 100).round()}%' : verb,
-        child: Chip(
-          visualDensity: VisualDensity.compact,
-          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          avatar: SizedBox(
+        child: _label(
+          context,
+          SizedBox(
             width: 16,
             height: 16,
             child: CircularProgressIndicator(strokeWidth: 2, value: pct),
           ),
-          label: Text(pct != null ? '$verb ${(pct * 100).round()}%' : verb),
-          padding: EdgeInsets.zero,
+          pct != null ? '$verb ${(pct * 100).round()}%' : verb,
         ),
       );
     }
 
     final synced = item.synced;
-    final chip = Chip(
-      visualDensity: VisualDensity.compact,
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      avatar: Icon(
+    final chip = _label(
+      context,
+      Icon(
         synced ? Icons.cloud_done_outlined : Icons.cloud_off_outlined,
         size: 16,
+        color: quiet ? scheme.onSurfaceVariant : null,
       ),
-      label: Text(synced ? 'Synced' : 'Local'),
-      backgroundColor: synced
+      synced ? 'Synced' : 'Local',
+      background: synced
           ? scheme.secondaryContainer
           : scheme.surfaceContainerHighest,
-      padding: EdgeInsets.zero,
     );
 
     if (synced || onRetry == null) {
@@ -73,4 +74,27 @@ class ItemStatusChip extends StatelessWidget {
       ),
     );
   }
+
+  Widget _label(
+    BuildContext context,
+    Widget icon,
+    String text, {
+    Color? background,
+  }) => quiet
+      ? Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            icon,
+            const SizedBox(width: 6),
+            Text(text, style: Theme.of(context).textTheme.bodySmall),
+          ],
+        )
+      : Chip(
+          visualDensity: VisualDensity.compact,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          avatar: icon,
+          label: Text(text),
+          backgroundColor: background,
+          padding: EdgeInsets.zero,
+        );
 }

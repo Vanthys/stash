@@ -421,6 +421,49 @@ void main() {
     variant: onLinux,
   );
 
+  testWidgets('fullscreen is left by going back or shrinking', (tester) async {
+    SharedPreferences.setMockInitialValues({'stash.item_place': 'side'});
+    await _pump(tester);
+    final back = find.descendant(
+      of: viewer,
+      matching: find.widgetWithIcon(TextButton, Icons.arrow_back),
+    );
+    await tester.tap(_tile('Kitchen'));
+    await tester.pumpAndSettle();
+    await open(tester, 'Note a');
+    await tester.tap(find.byTooltip('Fullscreen'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Close'), findsNothing);
+    expect(
+      find.descendant(of: back, matching: find.text('Kitchen')),
+      findsOneWidget,
+    );
+
+    // Escape shrinks it to where it was, keeping an edit, before closing.
+    await edit(tester, 'Draft');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(tester.getTopRight(viewer), const Offset(1280, 48));
+    expect(find.text('Draft'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discard'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Fullscreen'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Exit fullscreen'));
+    await tester.pumpAndSettle();
+    expect(tester.getTopRight(viewer), const Offset(1280, 48));
+
+    await tester.tap(find.byTooltip('Fullscreen'));
+    await tester.pumpAndSettle();
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(viewer, findsNothing);
+    expect(find.byType(ItemCard), findsNWidgets(2));
+  }, variant: onLinux);
+
   testWidgets('starting an edit leaves the text where it is', (tester) async {
     SharedPreferences.setMockInitialValues({'stash.item_place': 'fullscreen'});
     await _pump(tester);
