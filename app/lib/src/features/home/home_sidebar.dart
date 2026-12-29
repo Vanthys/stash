@@ -108,8 +108,8 @@ class HomeSidebar extends StatelessWidget {
   }
 }
 
-/// The groups: the named ones by name, so each keeps its place, then the
-/// latest of the others.
+/// The groups: the pinned ones, then the named ones by name, so each keeps its
+/// place, then the latest of the others.
 class _Groups extends StatefulWidget {
   final bool collapsed;
 
@@ -119,6 +119,8 @@ class _Groups extends StatefulWidget {
   State<_Groups> createState() => _GroupsState();
 }
 
+typedef _Group = (String, List<ItemView>);
+
 class _GroupsState extends State<_Groups> {
   static const _latest = 5;
 
@@ -127,10 +129,14 @@ class _GroupsState extends State<_Groups> {
   @override
   Widget build(BuildContext context) {
     final model = context.watch<ItemsModel>();
-    final openId = model.query.groupId;
-    final named = <(String, List<ItemView>)>[];
-    final unnamed = <(String, List<ItemView>)>[];
-    for (final MapEntry(key: id, value: members) in model.groups.entries) {
+    final groups = model.groups;
+    final pinned = [
+      for (final id in model.pinnedGroups)
+        if (groups.remove(id) case final members?) (id, members),
+    ];
+    final named = <_Group>[];
+    final unnamed = <_Group>[];
+    for (final MapEntry(key: id, value: members) in groups.entries) {
       (members.first.groupName == null ? unnamed : named).add((id, members));
     }
     named.sort((a, b) {
@@ -139,82 +145,97 @@ class _GroupsState extends State<_Groups> {
           .compareTo(groupTitle(b.$2).toLowerCase());
       return byName != 0 ? byName : a.$1.compareTo(b.$1);
     });
-    final layout = context.watch<DesktopLayout>();
-    final namedFolded = layout.isFolded(SidebarSection.named);
-    final unnamedFolded = layout.isFolded(SidebarSection.unnamed);
-    // The open group always shows, so the sidebar says where you are.
-    final shownNamed = [
-      for (final group in named)
-        if (!namedFolded || group.$1 == openId) group,
-    ];
-    final shownUnnamed = [
-      for (final (index, group) in unnamed.indexed)
-        if ((!unnamedFolded && (_showAll || index < _latest)) ||
-            group.$1 == openId)
-          group,
-    ];
-    final hidden = unnamed.length - shownUnnamed.length;
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (pinned.isNotEmpty)
+          _section(model, SidebarSection.pinned, 'Pinned', pinned),
         if (named.isNotEmpty)
-          _section(SidebarSection.named, 'Groups', named.length, [
-            for (final (id, members) in shownNamed) _tile(model, id, members),
-          ]),
+          _section(model, SidebarSection.named, 'Groups', named),
         if (unnamed.isNotEmpty)
           _section(
+            model,
             SidebarSection.unnamed,
-            named.isEmpty ? 'Groups' : 'Unnamed',
-            unnamed.length,
-            [
-              for (final (id, members) in shownUnnamed)
-                _tile(model, id, members),
-              if (!unnamedFolded &&
-                  (hidden > 0 || (_showAll && unnamed.length > _latest)))
-                SidebarTile(
-                  icon: _showAll ? Icons.expand_less : Icons.expand_more,
-                  label: _showAll ? 'Show fewer' : 'Show $hidden more',
-                  collapsed: widget.collapsed,
-                  onTap: () => setState(() => _showAll = !_showAll),
-                ),
-            ],
+            pinned.isEmpty && named.isEmpty ? 'Groups' : 'Unnamed',
+            unnamed,
+            limit: _latest,
           ),
       ],
     );
   }
 
+  /// Shows [limit] of the groups until asked for more, or all without one.
   Widget _section(
+    ItemsModel model,
     SidebarSection section,
     String label,
-    int count,
-    List<Widget> tiles,
-  ) {
-    final layout = context.read<DesktopLayout>();
+    List<_Group> groups, {
+    int? limit,
+  }) {
+    final layout = context.watch<DesktopLayout>();
+    final folded = layout.isFolded(section);
+    void toggle() => layout.toggleSection(section);
+    final limited = limit != null && groups.length > limit;
+    final shown = [
+      for (final (index, group) in groups.indexed)
+        if ((!folded && (!limited || _showAll || index < limit)) ||
+            // The open group always shows, so the sidebar says where you are.
+            group.$1 == model.query.groupId)
+          group,
+    ];
+    final hidden = groups.length - shown.length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!widget.collapsed)
-          _SectionHeading(
-            label: label,
-            count: count,
-            folded: layout.isFolded(section),
-            onToggle: () => layout.toggleSection(section),
-          )
-        else if (tiles.isNotEmpty)
-          const Divider(height: 17, indent: 8, endIndent: 8),
+        if (widget.collapsed)
+          const Divider(height: 17, indent: 8, endIndent: 8)
+        else
+          _OpensWhileDragging(
+            onOpen: folded ? toggle : null,
+            child: _SectionHeading(
+              label: label,
+              count: groups.length,
+              folded: folded,
+              onToggle: toggle,
+            ),
+          ),
         AnimatedSize(
           duration: Motion.short,
           curve: Motion.curve,
           alignment: Alignment.topCenter,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: tiles,
+            children: [
+              for (final (id, members) in shown) _tile(model, id, members),
+              if (folded) ...[
+                // Without a heading, the way to unfold it.
+                if (widget.collapsed && hidden > 0) _more(hidden, toggle),
+              ] else if (hidden > 0)
+                _more(hidden, () => setState(() => _showAll = true))
+              else if (limited && _showAll)
+                SidebarTile(
+                  icon: Icons.expand_less,
+                  label: 'Show fewer',
+                  collapsed: widget.collapsed,
+                  onTap: () => setState(() => _showAll = false),
+                ),
+            ],
           ),
         ),
       ],
     );
   }
+
+  Widget _more(int hidden, VoidCallback onShow) => _OpensWhileDragging(
+    onOpen: onShow,
+    child: SidebarTile(
+      icon: widget.collapsed ? null : Icons.expand_more,
+      leading: widget.collapsed ? _HiddenCount(hidden) : null,
+      label: 'Show $hidden more',
+      collapsed: widget.collapsed,
+      onTap: onShow,
+    ),
+  );
 
   Widget _tile(ItemsModel model, String id, List<ItemView> members) =>
       GroupPanelDropTarget(
@@ -228,11 +249,52 @@ class _GroupsState extends State<_Groups> {
           selected: model.query.groupId == id,
           dropping: drop == PanelDrop.add,
           onTap: () => model.openGroup(id),
+          onMenu: (position) => showGroupMenu(context, members, position),
         ),
       );
 }
 
-/// Folds the groups under it away. Holding an item over it unfolds them.
+/// How many groups the collapsed sidebar leaves out.
+class _HiddenCount extends StatelessWidget {
+  final int count;
+
+  const _HiddenCount(this.count);
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          '+$count',
+          style: theme.textTheme.labelMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Holding an item over it shows the groups it hides, to drop the item there.
+class _OpensWhileDragging extends StatelessWidget {
+  final VoidCallback? onOpen;
+  final Widget child;
+
+  const _OpensWhileDragging({required this.onOpen, required this.child});
+
+  @override
+  Widget build(BuildContext context) => DragTarget<ItemView>(
+    onWillAcceptWithDetails: (_) {
+      onOpen?.call();
+      return false;
+    },
+    builder: (_, _, _) => child,
+  );
+}
+
+/// Folds the groups under it away.
 class _SectionHeading extends StatelessWidget {
   final String label;
   final int count;
@@ -253,34 +315,28 @@ class _SectionHeading extends StatelessWidget {
     final style = theme.textTheme.labelMedium?.copyWith(color: color);
     return Padding(
       padding: const EdgeInsets.only(top: 10, bottom: 2),
-      child: DragTarget<ItemView>(
-        onWillAcceptWithDetails: (_) {
-          if (folded) onToggle();
-          return false;
-        },
-        builder: (context, _, _) => Semantics(
-          expanded: !folded,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: onToggle,
-            child: SizedBox(
-              height: 28,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: Row(
-                  children: [
-                    Text(label, style: style),
-                    const SizedBox(width: 4),
-                    AnimatedRotation(
-                      turns: folded ? -0.25 : 0,
-                      duration: Motion.short,
-                      curve: Motion.curve,
-                      child: Icon(Icons.expand_more, size: 16, color: color),
-                    ),
-                    const Spacer(),
-                    if (folded) Text('$count', style: style),
-                  ],
-                ),
+      child: Semantics(
+        expanded: !folded,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onToggle,
+          child: SizedBox(
+            height: 28,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(
+                children: [
+                  Text(label, style: style),
+                  const SizedBox(width: 4),
+                  AnimatedRotation(
+                    turns: folded ? -0.25 : 0,
+                    duration: Motion.short,
+                    curve: Motion.curve,
+                    child: Icon(Icons.expand_more, size: 16, color: color),
+                  ),
+                  const Spacer(),
+                  if (folded) Text('$count', style: style),
+                ],
               ),
             ),
           ),
@@ -380,6 +436,9 @@ class SidebarTile extends StatelessWidget {
   final bool busy;
   final VoidCallback? onTap;
 
+  /// Right-clicked, at this position on the screen.
+  final ValueChanged<Offset>? onMenu;
+
   const SidebarTile({
     super.key,
     this.icon,
@@ -391,6 +450,7 @@ class SidebarTile extends StatelessWidget {
     this.dropping = false,
     this.busy = false,
     required this.onTap,
+    this.onMenu,
   }) : assert((icon == null) != (leading == null));
 
   @override
@@ -413,6 +473,9 @@ class SidebarTile extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
+          onSecondaryTapUp: onMenu == null
+              ? null
+              : (details) => onMenu!(details.globalPosition),
           child: SizedBox(
             height: 36,
             child: Padding(

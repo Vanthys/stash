@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/motion.dart';
+import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/ui/confirm.dart';
 import '../../core/ui/item_kind.dart';
@@ -424,7 +425,7 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
   }
 }
 
-/// Renames or deletes a group.
+/// Pins, renames or deletes a group.
 class GroupMenu extends StatelessWidget {
   final List<ItemView> members;
 
@@ -441,60 +442,97 @@ class GroupMenu extends StatelessWidget {
     this.style,
   });
 
-  Future<void> _rename(BuildContext context) async {
-    final service = context.read<ItemsModel>();
-    final name = await showTextPrompt(
-      context,
-      title: 'Rename group',
-      confirmLabel: 'Rename',
-      initial: members.first.groupName ?? '',
-      hint: groupTitle(members),
-      helper: 'Leave empty to use the first item',
-    );
-    if (name != null) await service.renameGroup(members.first.groupId!, name);
-  }
-
-  Future<void> _confirmRemove(BuildContext context) async {
-    final service = context.read<ItemsModel>();
-    final groupId = members.first.groupId!;
-    final count = service.itemsInGroup(groupId).length;
-    final confirmed = await confirm(
-      context,
-      title: 'Remove group?',
-      content: 'All $count items in this group are removed on every device.',
-      confirmLabel: 'Remove all',
-    );
-    if (confirmed) await service.removeGroup(groupId);
-  }
-
   @override
   Widget build(BuildContext context) {
-    final error = Theme.of(context).colorScheme.error;
     return PopupMenuButton<VoidCallback>(
       icon: Icon(Icons.more_vert, size: iconSize, color: color),
       padding: EdgeInsets.zero,
       style: style,
       tooltip: 'More',
       onSelected: (action) => action(),
-      // `_`, not `context`: the actions run after the menu's route is gone.
-      itemBuilder: (_) => [
-        PopupMenuItem(
-          value: () => _rename(context),
-          child: const ListTile(
-            leading: Icon(Icons.drive_file_rename_outline),
-            title: Text('Rename group'),
-            contentPadding: EdgeInsets.zero,
-          ),
-        ),
-        PopupMenuItem(
-          value: () => _confirmRemove(context),
-          child: ListTile(
-            leading: Icon(Icons.delete_sweep_outlined, color: error),
-            title: Text('Delete group', style: TextStyle(color: error)),
-            contentPadding: EdgeInsets.zero,
-          ),
-        ),
-      ],
+      itemBuilder: (_) => _groupMenuItems(context, members),
     );
   }
+}
+
+/// The same menu where a group is right-clicked, at [position] on the screen.
+Future<void> showGroupMenu(
+  BuildContext context,
+  List<ItemView> members,
+  Offset position,
+) async {
+  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  final action = await showMenu<VoidCallback>(
+    context: context,
+    position: RelativeRect.fromRect(
+      overlay.globalToLocal(position) & Size.zero,
+      Offset.zero & overlay.size,
+    ),
+    items: _groupMenuItems(context, members),
+  );
+  if (context.mounted) action?.call();
+}
+
+/// The actions run on [context], as the menu's own is gone by then.
+List<PopupMenuEntry<VoidCallback>> _groupMenuItems(
+  BuildContext context,
+  List<ItemView> members,
+) {
+  final error = Theme.of(context).colorScheme.error;
+  final model = context.read<ItemsModel>();
+  final groupId = members.first.groupId!;
+  final pinned = model.pinnedGroups.contains(groupId);
+  return [
+    // Pins only show in the sidebar.
+    if (usesDesktopLayout(MediaQuery.sizeOf(context).width))
+      PopupMenuItem(
+        value: () => model.togglePinnedGroup(groupId),
+        child: ListTile(
+          leading: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
+          title: Text(pinned ? 'Unpin group' : 'Pin group'),
+          contentPadding: EdgeInsets.zero,
+        ),
+      ),
+    PopupMenuItem(
+      value: () => _rename(context, members),
+      child: const ListTile(
+        leading: Icon(Icons.drive_file_rename_outline),
+        title: Text('Rename group'),
+        contentPadding: EdgeInsets.zero,
+      ),
+    ),
+    PopupMenuItem(
+      value: () => _confirmRemove(context, groupId),
+      child: ListTile(
+        leading: Icon(Icons.delete_sweep_outlined, color: error),
+        title: Text('Delete group', style: TextStyle(color: error)),
+        contentPadding: EdgeInsets.zero,
+      ),
+    ),
+  ];
+}
+
+Future<void> _rename(BuildContext context, List<ItemView> members) async {
+  final service = context.read<ItemsModel>();
+  final name = await showTextPrompt(
+    context,
+    title: 'Rename group',
+    confirmLabel: 'Rename',
+    initial: members.first.groupName ?? '',
+    hint: groupTitle(members),
+    helper: 'Leave empty to use the first item',
+  );
+  if (name != null) await service.renameGroup(members.first.groupId!, name);
+}
+
+Future<void> _confirmRemove(BuildContext context, String groupId) async {
+  final service = context.read<ItemsModel>();
+  final count = service.itemsInGroup(groupId).length;
+  final confirmed = await confirm(
+    context,
+    title: 'Remove group?',
+    content: 'All $count items in this group are removed on every device.',
+    confirmLabel: 'Remove all',
+  );
+  if (confirmed) await service.removeGroup(groupId);
 }

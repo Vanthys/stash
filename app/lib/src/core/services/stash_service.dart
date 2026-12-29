@@ -309,6 +309,7 @@ class StashService extends ChangeNotifier {
     await step('clear prefs', () async {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_joinPendingKey);
+      await items.clearStored();
       await sync.clearStored();
       await devices.clearStored();
     });

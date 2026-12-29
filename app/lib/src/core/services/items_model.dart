@@ -20,6 +20,7 @@ class ItemsModel extends ChangeNotifier {
 
   static const _viewSortKey = 'stash.view_sort';
   static const _viewGroupKey = 'stash.view_group';
+  static const _pinnedKey = 'stash.pinned_groups';
 
   List<ItemView> items = [];
 
@@ -74,6 +75,29 @@ class ItemsModel extends ChangeNotifier {
     if (groupId != null && itemsInGroup(groupId).length < 2) {
       query = query.inGroup(null);
     }
+  }
+
+  /// Ids of the groups kept at the top of the sidebar, in the order they were
+  /// pinned. Only on this device for now.
+  List<String> pinnedGroups = const [];
+
+  Future<void> togglePinnedGroup(String groupId) async {
+    pinnedGroups = pinnedGroups.contains(groupId)
+        ? [
+            for (final id in pinnedGroups)
+              if (id != groupId) id,
+          ]
+        : [...pinnedGroups, groupId];
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_pinnedKey, pinnedGroups);
+  }
+
+  /// Forgets what belongs to the stash this device leaves.
+  Future<void> clearStored() async {
+    pinnedGroups = const [];
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_pinnedKey);
   }
 
   bool get isFiltering => query.groupId != null || query.picksItems;
@@ -196,6 +220,7 @@ class ItemsModel extends ChangeNotifier {
 
   Future<void> _loadView() async {
     final prefs = await SharedPreferences.getInstance();
+    pinnedGroups = prefs.getStringList(_pinnedKey) ?? const [];
     query = defaultItemQuery.copyWith(
       sort: SortOrder.values.asNameMap()[prefs.getString(_viewSortKey)],
       groupBy: GroupBy.values.asNameMap()[prefs.getString(_viewGroupKey)],

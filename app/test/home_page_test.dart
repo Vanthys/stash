@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -319,6 +320,71 @@ void main() {
     expect(_tile('Kitchen'), findsOneWidget);
     await gesture.up();
     await tester.pumpAndSettle();
+  }, variant: onLinux);
+
+  testWidgets('the collapsed sidebar counts what it hides', (tester) async {
+    final items = await _pump(tester);
+    items.items = [
+      ..._items,
+      for (var i = 1; i <= 7; i++)
+        for (final n in [1, 2]) _item('$i-$n', groupId: 'g$i', createdAtMs: i),
+    ];
+    items.setQuery(items.query);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Groups'));
+    await tester.tap(find.byTooltip('Collapse sidebar'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Kitchen'), findsNothing);
+    await tester.tap(find.text('+1'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Kitchen'), findsOneWidget);
+
+    expect(find.byTooltip('Note 1-1'), findsNothing);
+    await tester.tap(find.text('+2'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Note 1-1'), findsOneWidget);
+    expect(find.byTooltip('Show fewer'), findsOneWidget);
+  }, variant: onLinux);
+
+  testWidgets('a group can be pinned from its right-click menu', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    Future<void> choose(String action) async {
+      await tester.tap(_tile('Kitchen'), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(action));
+      await tester.pumpAndSettle();
+    }
+
+    await choose('Pin group');
+    expect(find.text('Pinned'), findsOneWidget);
+    expect(find.text('Groups'), findsNothing);
+    expect(_tile('Kitchen'), findsOneWidget);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getStringList('stash.pinned_groups'), ['kitchen']);
+
+    await choose('Unpin group');
+    expect(find.text('Pinned'), findsNothing);
+    expect(find.text('Groups'), findsOneWidget);
+
+    await choose('Pin group');
+    await items.clearStored();
+    expect(items.pinnedGroups, isEmpty);
+    expect(prefs.getStringList('stash.pinned_groups'), isNull);
+  }, variant: onLinux);
+
+  testWidgets('a narrow window has no pins to set', (tester) async {
+    await _pump(tester, size: const Size(900, 800));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(GroupCard),
+        matching: find.byTooltip('More'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Rename group'), findsOneWidget);
+    expect(find.text('Pin group'), findsNothing);
   }, variant: onLinux);
 
   test('a group is known by its initials or its emoji', () {
