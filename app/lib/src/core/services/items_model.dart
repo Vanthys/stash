@@ -344,14 +344,15 @@ class ItemsModel extends ChangeNotifier {
     }
   }
 
-  /// Each file as an item of its own, all in one new group. Text, if any,
-  /// becomes the group's first item, so it titles the group.
+  /// Each file as an item of its own, all in the group [groupId], or in a new
+  /// one. Text, if any, comes first, so it titles a new group.
   Future<void> addGroup({
     String text = '',
     required List<NewAttachment> files,
+    String? groupId,
     Duration? ttl,
   }) async {
-    final groupId = await newGroupId();
+    groupId ??= await newGroupId();
     if (text.trim().isNotEmpty) {
       await addItem(text: text, groupId: groupId, ttl: ttl);
     }

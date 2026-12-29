@@ -96,7 +96,12 @@ class ComposeDraft extends ChangeNotifier {
     try {
       final files = [..._files];
       if (separate) {
-        await items.addGroup(text: text.text, files: files, ttl: ttl);
+        await items.addGroup(
+          text: text.text,
+          files: files,
+          groupId: groupId,
+          ttl: ttl,
+        );
       } else {
         await items.addItem(
           text: text.text,

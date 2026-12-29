@@ -969,6 +969,85 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('a mouse drags a card at once, but a shaky click opens it', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    Future<TestGesture> press() => tester.startGesture(
+      tester.getCenter(card('Note d')),
+      kind: PointerDeviceKind.mouse,
+    );
+    var mouse = await press();
+    await mouse.moveBy(const Offset(3, 3));
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(find.byType(OpenedItemLayer), findsOneWidget);
+    expect(find.byTooltip('Fullscreen'), findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(find.byTooltip('Fullscreen'), findsNothing);
+
+    // Also after holding it down for a while.
+    mouse = await press();
+    await tester.pump(const Duration(seconds: 1));
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Fullscreen'), findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.escape);
+
+    mouse = await press();
+    await mouse.moveBy(const Offset(10, 0));
+    await tester.pump();
+    await mouse.moveTo(tester.getCenter(_tile('Kitchen')));
+    await tester.pump();
+    await mouse.up();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(items.itemsInGroup('kitchen'), hasLength(3));
+    expect(find.byTooltip('Fullscreen'), findsNothing);
+  }, variant: onLinux);
+
+  testWidgets('a finger scrolls the cards, and drags one after a long press', (
+    tester,
+  ) async {
+    final items = await _pump(tester, size: const Size(1280, 300));
+    final cards = tester.state<ScrollableState>(
+      find
+          .ancestor(
+            of: find.byType(ItemCard).first,
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.drag(card('Note d'), const Offset(0, -60));
+    await tester.pumpAndSettle();
+    expect(cards.position.pixels, greaterThan(0));
+    expect(items.itemsInGroup('kitchen'), hasLength(2));
+
+    cards.position.jumpTo(0);
+    await tester.pump();
+    await drag(tester, card('Note d'), _tile('Kitchen'));
+    expect(items.itemsInGroup('kitchen'), hasLength(3));
+  }, variant: onLinux);
+
+  testWidgets('separate items join the open group too', (tester) async {
+    final items = await _pump(tester);
+    items.openGroup('kitchen');
+    await tester.pumpAndSettle();
+    await newItem(tester);
+    final draft = tester.widget<ComposePane>(find.byType(ComposePane)).draft;
+    draft.addFiles([
+      for (final name in ['a.txt', 'b.txt'])
+        NewAttachment.fromFile(name: name, readBytes: () async => Uint8List(0)),
+    ]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Separate items'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(items.added, [('', 1, 'kitchen', null), ('', 1, 'kitchen', null)]);
+  }, variant: onLinux);
+
   testWidgets('a group card opens like a folder, and leads back', (
     tester,
   ) async {

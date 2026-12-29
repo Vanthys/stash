@@ -97,10 +97,11 @@ stash/
         │   │       ├── stash_service.dart  # Session: Rust handle, lifecycle, relay, routes events to the models
         │   │       ├── items_model.dart    # Items, query, attachments, transfer progress
         │   │       ├── sync_model.dart     # Sync status and the background loop
+        │   │       ├── desktop_layout.dart # Wide windows: sidebar, where items open
         │   │       ├── tray_service.dart   # Tray icon, keep running when closed, icon colour
         │   │       └── devices_model.dart  # Members, pending devices, nicknames
         │   └── features/            # Feature-first UI
-        │       ├── home/            # Item grid, cards & viewer
+        │       ├── home/            # Item grid, cards & viewer; sidebar and keyboard in wide windows
         │       ├── compose/         # Text / Link / File composer
         │       ├── onboarding/      # First launch, step by step: create or join, network and relay, first device
         │       ├── pairing/         # Pairing codes (QR), scanning, envelopes
