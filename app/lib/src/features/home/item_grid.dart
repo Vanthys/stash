@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
+import 'card_cursor.dart';
 import 'grid_layout.dart';
 import 'grid_sections.dart';
 import 'group_card.dart';
@@ -52,29 +53,35 @@ class _ItemGridState extends State<ItemGrid> {
     final model = context.read<ItemsModel>();
     // Only found while flat: other grouped items are in their group's card.
     final groupId = model.groupOf(item);
-    return ItemDropTarget(
+    return CursorTarget(
       key: ValueKey(item.id),
-      target: item,
-      child: DraggableItem(
-        item: item,
-        child: ItemCard(
+      cursorKey: CursorCard.itemKey(item.id),
+      child: ItemDropTarget(
+        target: item,
+        child: DraggableItem(
           item: item,
-          groupName: groupId == null
-              ? null
-              : groupTitle(model.itemsInGroup(groupId)),
-          // All of it, not just what the filter found.
-          onOpenGroup: () =>
-              model.setQuery(model.query.cleared().inGroup(groupId)),
+          child: ItemCard(
+            item: item,
+            groupName: groupId == null
+                ? null
+                : groupTitle(model.itemsInGroup(groupId)),
+            // All of it, not just what the filter found.
+            onOpenGroup: () =>
+                model.setQuery(model.query.cleared().inGroup(groupId)),
+          ),
         ),
       ),
     );
   }
 
   /// A card inside a group: dragged only, so nothing looks like it would make a group within the group.
-  Widget _memberItem(ItemView item) => DraggableItem(
+  Widget _memberItem(ItemView item) => CursorTarget(
     key: ValueKey(item.id),
-    item: item,
-    child: ItemCard(item: item),
+    cursorKey: CursorCard.itemKey(item.id),
+    child: DraggableItem(
+      item: item,
+      child: ItemCard(item: item),
+    ),
   );
 
   /// Expanded groups shrinking back into a card. They stay expanded until done.
@@ -112,15 +119,20 @@ class _ItemGridState extends State<ItemGrid> {
       key: ObjectKey(pending),
       label: pending.label,
     ),
-    CollapsedGroup<ItemView>(:final members) => ItemDropTarget(
+    CollapsedGroup<ItemView>(:final members) => CursorTarget(
       key: ValueKey('group:${members.first.groupId!}'),
-      target: members.first,
-      child: FadeIn(
-        enabled: _justCollapsed.contains(members.first.groupId!),
-        child: GroupCard(
-          members: members,
-          showsContents: widget.onOpenGroup != null,
-          onOpen: () => (widget.onOpenGroup ?? _toggle)(members.first.groupId!),
+      cursorKey: CursorCard.groupKey(members.first.groupId!),
+      inset: GroupCard.topCardInset,
+      child: ItemDropTarget(
+        target: members.first,
+        child: FadeIn(
+          enabled: _justCollapsed.contains(members.first.groupId!),
+          child: GroupCard(
+            members: members,
+            showsContents: widget.onOpenGroup != null,
+            onOpen: () =>
+                (widget.onOpenGroup ?? _toggle)(members.first.groupId!),
+          ),
         ),
       ),
     ),
@@ -143,16 +155,44 @@ class _ItemGridState extends State<ItemGrid> {
 
   static const _gridPadding = 12.0;
 
-  Widget _rowsSliver(List<Object> entries, GridMetrics metrics) {
-    // An expanded group spans as many columns as it has items, up to a full row.
-    final rows = packRows(
-      entries,
-      metrics.columns,
-      (entry) => switch (entry) {
-        ExpandedGroup(:final members) => members.length,
-        _ => 1,
-      },
+  /// An expanded group spans as many columns as it has items, up to a full row.
+  static List<List<GridCell<Object>>> _pack(
+    List<Object> entries,
+    int columns,
+  ) => packRows(
+    entries,
+    columns,
+    (entry) => switch (entry) {
+      ExpandedGroup(:final members) => members.length,
+      _ => 1,
+    },
+  );
+
+  /// Tells the keyboard's cursor where the cards are. Only where groups open
+  /// as pages: an expanded one doesn't fit into rows.
+  void _layOutCursor(Iterable<List<GridCell<Object>>> rows) {
+    final cursor = context.read<CardCursor?>();
+    if (cursor == null) return;
+    cursor.layOut(
+      [
+        if (widget.onOpenGroup != null)
+          for (final row in rows)
+            if (_cursorCards(row) case final cards when cards.isNotEmpty) cards,
+      ],
+      groupId: widget.openGroupId,
+      flat: widget.flat,
     );
+  }
+
+  static List<CursorCard> _cursorCards(List<GridCell<Object>> row) => [
+    for (final (column, cell) in row.indexed)
+      if (cell.entry case final ItemView item)
+        CursorCard.item(item, column)
+      else if (cell.entry case CollapsedGroup<ItemView>(:final members))
+        CursorCard.group(members, column),
+  ];
+
+  Widget _rowsSliver(List<List<GridCell<Object>>> rows, GridMetrics metrics) {
     return SliverList.separated(
       itemCount: rows.length,
       separatorBuilder: (context, _) => const SizedBox(height: GridMetrics.gap),
@@ -168,6 +208,7 @@ class _ItemGridState extends State<ItemGrid> {
   @override
   Widget build(BuildContext context) {
     if (widget.stashEmpty) {
+      _layOutCursor(const []);
       return const _EmptyState(
         child: Text(
           'Nothing here yet. Tap + to add a note, link, or files.',
@@ -196,6 +237,7 @@ class _ItemGridState extends State<ItemGrid> {
       sectionOf: model.newItemSection,
     );
     if (grid.isEmpty && widget.filtering) {
+      _layOutCursor(const []);
       final service = context.read<ItemsModel>();
       return _EmptyState(
         child: Column(
@@ -220,13 +262,17 @@ class _ItemGridState extends State<ItemGrid> {
     final scroll = LayoutBuilder(
       builder: (context, box) {
         final metrics = GridMetrics(box.maxWidth - 2 * _gridPadding);
+        final rows = [
+          for (final group in grid) _pack(group.entries, metrics.columns),
+        ];
+        _layOutCursor(rows.expand((rows) => rows));
         return CustomScrollView(
           // Back from a group or a filter, the cards are where they were.
           key: PageStorageKey('cards:${widget.openGroupId}:${widget.flat}'),
           // So pull-to-refresh works with few items.
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
-            for (final group in grid) ...[
+            for (final (index, group) in grid.indexed) ...[
               if (group.label.isNotEmpty)
                 SliverToBoxAdapter(
                   key: ValueKey('header:${group.key}'),
@@ -241,7 +287,7 @@ class _ItemGridState extends State<ItemGrid> {
               SliverPadding(
                 key: ValueKey('grid:${group.key}'),
                 padding: const EdgeInsets.all(_gridPadding),
-                sliver: _rowsSliver(group.entries, metrics),
+                sliver: _rowsSliver(rows[index], metrics),
               ),
             ],
           ],

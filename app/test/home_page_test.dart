@@ -1,5 +1,9 @@
 import 'package:flutter/gestures.dart'
-    show kDoubleTapMinTime, kDoubleTapTimeout, kSecondaryButton;
+    show
+        kDoubleTapMinTime,
+        kDoubleTapTimeout,
+        kSecondaryButton,
+        PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -14,6 +18,7 @@ import 'package:stash/src/core/services/tray_service.dart';
 import 'package:stash/src/core/services/update_checker.dart';
 import 'package:stash/src/core/services/window_chrome.dart';
 import 'package:stash/src/core/theme.dart';
+import 'package:stash/src/features/home/card_cursor.dart';
 import 'package:stash/src/features/home/group_badge.dart';
 import 'package:stash/src/features/home/group_card.dart';
 import 'package:stash/src/features/home/group_title.dart';
@@ -31,9 +36,11 @@ ItemView _item(
   String? groupName,
   bool synced = true,
   int createdAtMs = 0,
+  String? text,
 }) => ItemView(
   id: id,
-  text: kind == ItemKind.link ? 'https://example.com/$id' : 'Note $id',
+  text:
+      text ?? (kind == ItemKind.link ? 'https://example.com/$id' : 'Note $id'),
   attachments: const [],
   groupId: groupId,
   groupName: groupName,
@@ -66,6 +73,20 @@ class _FakeItems extends ItemsModel {
       if (found.isNotEmpty) ItemGroup(key: 'all', label: '', items: found),
     ];
     notifyListeners();
+  }
+
+  @override
+  Future<bool> editText(String id, String text) async {
+    final old = itemById(id)!;
+    onUpsert(_item(id, text: text, groupId: old.groupId));
+    setQuery(query);
+    return true;
+  }
+
+  @override
+  Future<void> removeItems(List<String> ids) async {
+    ids.forEach(onRemoved);
+    setQuery(query);
   }
 
   @override
@@ -143,6 +164,27 @@ Future<_FakeItems> _pump(
   );
   await tester.pumpAndSettle();
   return items;
+}
+
+/// The key of the card the cursor is on.
+String? _cursor(WidgetTester tester) {
+  final target = find.ancestor(
+    of: find.byKey(const ValueKey('cursor')),
+    matching: find.byType(CursorTarget),
+  );
+  if (target.evaluate().isEmpty) return null;
+  return tester.widget<CursorTarget>(target).cursorKey;
+}
+
+Future<void> _press(
+  WidgetTester tester,
+  LogicalKeyboardKey key, {
+  LogicalKeyboardKey? holding,
+}) async {
+  if (holding != null) await tester.sendKeyDownEvent(holding);
+  await tester.sendKeyEvent(key);
+  if (holding != null) await tester.sendKeyUpEvent(holding);
+  await tester.pumpAndSettle();
 }
 
 Finder _tile(String label) => find.widgetWithText(SidebarTile, label);
@@ -350,7 +392,7 @@ void main() {
     items.setQuery(items.query);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Groups'));
-    await tester.tap(find.byTooltip('Collapse sidebar'));
+    await tester.tap(find.byTooltip('Collapse sidebar (Ctrl+B)'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Kitchen'), findsNothing);
     await tester.tap(find.text('+1'));
@@ -469,6 +511,192 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
   }, variant: onLinux);
 
+  testWidgets('a note is found, opened and edited by keyboard alone', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    await _press(
+      tester,
+      LogicalKeyboardKey.keyF,
+      holding: LogicalKeyboardKey.controlLeft,
+    );
+    tester.testTextInput.enterText('Note d');
+    await tester.pumpAndSettle();
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    expect(_cursor(tester), 'item:d');
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(find.byType(ItemViewer), findsOneWidget);
+
+    await _press(tester, LogicalKeyboardKey.keyE);
+    tester.testTextInput.enterText('Note d, edited');
+    await tester.pumpAndSettle();
+    await _press(
+      tester,
+      LogicalKeyboardKey.keyS,
+      holding: LogicalKeyboardKey.controlLeft,
+    );
+    expect(items.itemById('d')!.text, 'Note d, edited');
+
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(find.byType(ItemViewer), findsNothing);
+    expect(_cursor(tester), 'item:d');
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(items.query.text, isEmpty);
+  }, variant: onLinux);
+
+  testWidgets('the arrows go through the cards, and into groups and back', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    expect(_cursor(tester), isNull);
+    await _press(tester, LogicalKeyboardKey.arrowRight);
+    expect(_cursor(tester), 'group:kitchen');
+    await _press(tester, LogicalKeyboardKey.arrowRight);
+    expect(_cursor(tester), 'item:c');
+    await _press(tester, LogicalKeyboardKey.arrowUp);
+    expect(_cursor(tester), 'item:c', reason: 'there is only one row');
+    await _press(tester, LogicalKeyboardKey.arrowLeft);
+
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(items.query.groupId, 'kitchen');
+    expect(_cursor(tester), 'item:a');
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(items.query.groupId, isNull);
+    expect(_cursor(tester), 'group:kitchen');
+
+    // The mouse takes over, and the arrows go on from what it opened.
+    await tester.tap(find.byType(ItemCard).last);
+    await tester.pumpAndSettle();
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(_cursor(tester), isNull);
+    await _press(tester, LogicalKeyboardKey.arrowLeft);
+    expect(_cursor(tester), 'item:c');
+  }, variant: onLinux);
+
+  testWidgets('the cards scroll along with the arrows', (tester) async {
+    final items = await _pump(tester);
+    items.items = [for (var i = 0; i < 100; i++) _item('$i')];
+    items.setQuery(items.query);
+    await tester.pumpAndSettle();
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    expect(_cursor(tester), 'item:0');
+    final grid = tester.getRect(find.byType(ItemGrid));
+    for (var i = 0; i < 12; i++) {
+      await _press(tester, LogicalKeyboardKey.arrowDown);
+      final card = tester.getRect(find.byKey(const ValueKey('cursor')));
+      expect(card.top, greaterThanOrEqualTo(grid.top));
+      expect(card.bottom, lessThanOrEqualTo(grid.bottom));
+    }
+    final columns = int.parse(_cursor(tester)!.split(':').last) ~/ 12;
+    expect(_cursor(tester), 'item:${columns * 12}');
+
+    // Scrolled away from, it starts over with what is in view.
+    await tester.drag(find.byType(ItemGrid), const Offset(0, 5000));
+    await tester.pumpAndSettle();
+    await _press(tester, LogicalKeyboardKey.arrowDown);
+    expect(_cursor(tester), 'item:0');
+  }, variant: onLinux);
+
+  testWidgets('Delete removes the card and goes on to the next', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    await _press(tester, LogicalKeyboardKey.arrowRight);
+    await _press(tester, LogicalKeyboardKey.arrowRight);
+    await _press(tester, LogicalKeyboardKey.delete);
+    expect(find.text('Remove item?'), findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.enter);
+    expect(items.itemById('c'), isNull);
+    expect(_cursor(tester), 'item:d');
+    await _press(tester, LogicalKeyboardKey.delete);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(items.itemById('d'), isNotNull);
+  }, variant: onLinux);
+
+  testWidgets('Alt with an arrow goes to the next item while one is open', (
+    tester,
+  ) async {
+    await _pump(tester);
+    await tester.tap(find.byType(ItemCard).first);
+    await tester.pumpAndSettle();
+    String open() => tester.widget<ItemViewer>(find.byType(ItemViewer)).item.id;
+    expect(open(), 'c');
+    Future<void> alt(LogicalKeyboardKey key) =>
+        _press(tester, key, holding: LogicalKeyboardKey.altLeft);
+    await alt(LogicalKeyboardKey.arrowDown);
+    expect(open(), 'd');
+    await alt(LogicalKeyboardKey.arrowDown);
+    expect(open(), 'd', reason: 'it is the last');
+    await alt(LogicalKeyboardKey.arrowUp);
+    expect(open(), 'c');
+  }, variant: onLinux);
+
+  testWidgets('typing is not taken for shortcuts', (tester) async {
+    final items = await _pump(tester);
+    await _press(tester, LogicalKeyboardKey.arrowRight);
+    await _press(tester, LogicalKeyboardKey.arrowRight);
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    await _press(tester, LogicalKeyboardKey.keyE);
+    await _press(tester, LogicalKeyboardKey.delete);
+    expect(find.byType(ItemViewer), findsNothing);
+    expect(find.byType(AlertDialog), findsNothing);
+
+    // A click elsewhere gives them back.
+    await tester.tapAt(const Offset(900, 700));
+    await tester.pumpAndSettle();
+    await _press(
+      tester,
+      LogicalKeyboardKey.keyB,
+      holding: LogicalKeyboardKey.controlLeft,
+    );
+    expect(
+      tester.getSize(find.byType(HomeSidebar)).width,
+      HomeSidebar.collapsedWidth,
+    );
+    await _press(
+      tester,
+      LogicalKeyboardKey.keyN,
+      holding: LogicalKeyboardKey.controlLeft,
+    );
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(items.items, hasLength(4));
+  }, variant: onLinux);
+
+  testWidgets('a card shows its actions on hover and its menu on right-click', (
+    tester,
+  ) async {
+    await _pump(tester);
+    final card = find.byType(ItemCard).last;
+    final edit = find.descendant(of: card, matching: find.byTooltip('Edit'));
+    expect(edit, findsNothing);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(card));
+    await tester.pumpAndSettle();
+    expect(edit, findsOneWidget);
+    await mouse.moveTo(Offset.zero);
+    await tester.pumpAndSettle();
+    expect(edit, findsNothing);
+    await mouse.removePointer();
+
+    await tester.tap(card, buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit note'), findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.escape);
+    await _press(tester, LogicalKeyboardKey.escape);
+
+    // The same menu, from the keyboard.
+    await _press(tester, LogicalKeyboardKey.arrowLeft);
+    await _press(
+      tester,
+      LogicalKeyboardKey.f10,
+      holding: LogicalKeyboardKey.shiftLeft,
+    );
+    expect(find.text('Open link'), findsOneWidget);
+  }, variant: onLinux);
+
   testWidgets('a narrow window has no pins to set', (tester) async {
     await _pump(tester, size: const Size(900, 800));
     await tester.tap(
@@ -495,7 +723,7 @@ void main() {
 
   testWidgets('collapsing the sidebar is remembered', (tester) async {
     await _pump(tester);
-    await tester.tap(find.byTooltip('Collapse sidebar'));
+    await tester.tap(find.byTooltip('Collapse sidebar (Ctrl+B)'));
     await tester.pumpAndSettle();
     expect(
       tester.getSize(find.byType(HomeSidebar)).width,

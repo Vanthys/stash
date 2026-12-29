@@ -8,6 +8,7 @@ import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/ui/confirm.dart';
 import '../../core/ui/item_kind.dart';
+import '../../core/ui/menu.dart';
 import '../../core/widgets/text_prompt_dialog.dart';
 import 'attachment_thumbnail.dart';
 import 'grid_layout.dart';
@@ -35,6 +36,9 @@ class GroupCard extends StatelessWidget {
 
   /// Previews several of the items, not just the first.
   final bool showsContents;
+
+  /// Where the card on top of the stack is.
+  static const topCardInset = EdgeInsets.only(top: 8);
 
   const GroupCard({
     super.key,
@@ -67,6 +71,8 @@ class GroupCard extends StatelessWidget {
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: onOpen,
+              onSecondaryTapUp: (details) =>
+                  showGroupMenu(context, members, details.globalPosition),
               child: Padding(
                 padding: const EdgeInsets.all(12),
                 child: Column(
@@ -466,18 +472,7 @@ Future<void> showGroupMenu(
   BuildContext context,
   List<ItemView> members,
   Offset position,
-) async {
-  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
-  final action = await showMenu<VoidCallback>(
-    context: context,
-    position: RelativeRect.fromRect(
-      overlay.globalToLocal(position) & Size.zero,
-      Offset.zero & overlay.size,
-    ),
-    items: _groupMenuItems(context, members),
-  );
-  if (context.mounted) action?.call();
-}
+) => showActionMenu(context, position, _groupMenuItems(context, members));
 
 /// The actions run on [context], as the menu's own is gone by then.
 List<PopupMenuEntry<VoidCallback>> _groupMenuItems(
@@ -485,41 +480,38 @@ List<PopupMenuEntry<VoidCallback>> _groupMenuItems(
   List<ItemView> members, {
   VoidCallback? onRename,
 }) {
-  final error = Theme.of(context).colorScheme.error;
   final model = context.read<ItemsModel>();
   final groupId = members.first.groupId!;
   final pinned = model.pinnedGroups.contains(groupId);
+  final wide = usesDesktopLayout(MediaQuery.sizeOf(context).width);
   return [
     // Pins only show in the sidebar.
-    if (usesDesktopLayout(MediaQuery.sizeOf(context).width))
-      PopupMenuItem(
-        value: () => model.togglePinnedGroup(groupId),
-        child: ListTile(
-          leading: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
-          title: Text(pinned ? 'Unpin group' : 'Pin group'),
-          contentPadding: EdgeInsets.zero,
-        ),
+    if (wide)
+      actionMenuItem(
+        icon: pinned ? Icons.push_pin : Icons.push_pin_outlined,
+        label: pinned ? 'Unpin group' : 'Pin group',
+        onSelected: () => model.togglePinnedGroup(groupId),
       ),
-    PopupMenuItem(
-      value: onRename ?? () => _rename(context, members),
-      child: const ListTile(
-        leading: Icon(Icons.drive_file_rename_outline),
-        title: Text('Rename group'),
-        contentPadding: EdgeInsets.zero,
-      ),
+    actionMenuItem(
+      icon: Icons.drive_file_rename_outline,
+      label: 'Rename group',
+      shortcut: wide ? 'E' : null,
+      onSelected: onRename ?? () => promptGroupName(context, members),
     ),
-    PopupMenuItem(
-      value: () => _confirmRemove(context, groupId),
-      child: ListTile(
-        leading: Icon(Icons.delete_sweep_outlined, color: error),
-        title: Text('Delete group', style: TextStyle(color: error)),
-        contentPadding: EdgeInsets.zero,
-      ),
+    actionMenuItem(
+      icon: Icons.delete_sweep_outlined,
+      label: 'Delete group',
+      shortcut: wide ? 'Del' : null,
+      color: Theme.of(context).colorScheme.error,
+      onSelected: () => confirmRemoveGroup(context, groupId),
     ),
   ];
 }
 
-Future<void> _rename(BuildContext context, List<ItemView> members) async {
+Future<void> promptGroupName(
+  BuildContext context,
+  List<ItemView> members,
+) async {
   final service = context.read<ItemsModel>();
   final name = await showTextPrompt(
     context,
@@ -532,7 +524,7 @@ Future<void> _rename(BuildContext context, List<ItemView> members) async {
   if (name != null) await service.renameGroup(members.first.groupId!, name);
 }
 
-Future<void> _confirmRemove(BuildContext context, String groupId) async {
+Future<void> confirmRemoveGroup(BuildContext context, String groupId) async {
   final service = context.read<ItemsModel>();
   final count = service.itemsInGroup(groupId).length;
   final confirmed = await confirm(

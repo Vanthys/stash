@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/ui/actions.dart';
 import '../../core/ui/confirm.dart';
+import '../../core/ui/shortcuts.dart';
 import '../../core/ui/snack.dart';
 import '../../core/ui/status_banner.dart';
 import '../../core/widgets/title_bar.dart';
@@ -17,11 +18,13 @@ import '../compose/compose.dart';
 import '../settings/settings_page.dart';
 import '../settings/updates_section.dart';
 import '../settings/whats_new.dart';
+import 'card_cursor.dart';
 import 'group_card.dart';
 import 'group_title.dart';
 import 'home_drop_target.dart';
 import 'home_sidebar.dart';
 import 'home_top_bar.dart';
+import 'item_card.dart';
 import 'item_drag.dart';
 import 'item_grid.dart';
 import 'item_opener.dart';
@@ -38,7 +41,14 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   bool _searching = false;
   final _searchFocus = FocusNode();
-  final _focus = FocusNode(debugLabel: 'home');
+
+  /// A scope, so that leaving a text field leads back here and the shortcuts
+  /// keep working.
+  final _focus = FocusScopeNode(debugLabel: 'home');
+
+  /// The cards as one stop for Tab. The arrows go on from there.
+  final _cardsFocus = FocusNode(debugLabel: 'cards');
+  final _cursor = CardCursor();
   final _opener = ItemOpener();
 
   /// Keeps the cards and their place when the layout changes.
@@ -74,7 +84,9 @@ class _HomePageState extends State<HomePage> {
     unawaited(_trayRequests?.cancel());
     _trayItems?.removeListener(_updateTrayLatest);
     _searchFocus.dispose();
+    _cardsFocus.dispose();
     _focus.dispose();
+    _cursor.dispose();
     _opener.dispose();
     super.dispose();
   }
@@ -114,8 +126,128 @@ class _HomePageState extends State<HomePage> {
 
   void _onOpenedItem() {
     setState(() {});
-    // The closed item had the focus; the shortcuts need it here.
-    if (_opener.current == null) _focus.requestFocus();
+    if (_opener.current case final opened?) {
+      _cursor.follow(opened.item.id);
+    } else {
+      // The closed item had the focus; the shortcuts need it here.
+      _focusCards();
+    }
+  }
+
+  void _focusCards() {
+    // Asked for focus, a scope would pass it on to what last had it.
+    _focus.focusedChild?.unfocus();
+    if (!_focus.hasPrimaryFocus) _focus.requestFocus();
+  }
+
+  late final _shortcuts = <ShortcutActivator, VoidCallback>{
+    commandKey(LogicalKeyboardKey.keyF): _openSearch,
+    commandKey(LogicalKeyboardKey.keyN): () => showComposeSheet(context),
+  };
+
+  late final _wideShortcuts = <ShortcutActivator, VoidCallback>{
+    commandKey(LogicalKeyboardKey.keyB): () {
+      if (!_covered) context.read<DesktopLayout>().toggleSidebar();
+    },
+    const SingleActivator(LogicalKeyboardKey.escape): _onEscape,
+  };
+
+  /// Only with the focus on the cards, so a button or a text field that has
+  /// it gets these keys itself.
+  late final _cardShortcuts = <ShortcutActivator, VoidCallback>{
+    const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+        _cursor.moveBy(-1),
+    const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+        _cursor.moveBy(1),
+    const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+        _cursor.moveByRow(-1),
+    const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+        _cursor.moveByRow(1),
+    for (final key in [
+      LogicalKeyboardKey.enter,
+      LogicalKeyboardKey.numpadEnter,
+    ])
+      SingleActivator(key, includeRepeats: false): _openCard,
+    const SingleActivator(LogicalKeyboardKey.keyE, includeRepeats: false):
+        _editCard,
+    for (final key in deleteKeys)
+      SingleActivator(key, includeRepeats: false): _removeCard,
+    const SingleActivator(LogicalKeyboardKey.contextMenu): _showCardMenu,
+    const SingleActivator(LogicalKeyboardKey.f10, shift: true): _showCardMenu,
+  };
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    final onCards = _focus.hasPrimaryFocus || _cardsFocus.hasPrimaryFocus;
+    return runShortcut({
+      ..._shortcuts,
+      if (_wide) ..._wideShortcuts,
+      if (_wide && onCards) ..._cardShortcuts,
+    }, event);
+  }
+
+  void _openCard() {
+    final (card, context) = _cursor.current ?? (null, null);
+    if (card == null || context == null) return;
+    if (card.isGroup) {
+      context.read<ItemsModel>().openGroup(card.items.first.groupId);
+    } else {
+      openItem(context, card.items.single);
+    }
+  }
+
+  void _editCard() {
+    final (card, context) = _cursor.current ?? (null, null);
+    if (card == null || context == null) return;
+    if (card.isGroup) {
+      promptGroupName(context, card.items);
+    } else {
+      openItem(context, card.items.single, edit: true);
+    }
+  }
+
+  void _removeCard() {
+    final (card, context) = _cursor.current ?? (null, null);
+    if (card == null || context == null) return;
+    if (card.isGroup) {
+      confirmRemoveGroup(context, card.items.first.groupId!);
+    } else {
+      confirmRemoveItem(context, card.items.single.id);
+    }
+  }
+
+  void _showCardMenu() {
+    final (card, context) = _cursor.current ?? (null, null);
+    if (card == null || context == null) return;
+    final box = context.findRenderObject()! as RenderBox;
+    final center = box.localToGlobal(box.size.center(Offset.zero));
+    if (card.isGroup) {
+      showGroupMenu(context, card.items, center);
+    } else {
+      showItemMenu(context, card.items.single, center);
+    }
+  }
+
+  /// One step out: of a button, the open item, the filters, then the group.
+  void _onEscape() {
+    final model = context.read<ItemsModel>();
+    final query = model.query;
+    if (!_focus.hasPrimaryFocus && !_cardsFocus.hasPrimaryFocus) {
+      _focusCards();
+    } else if (_opener.current != null) {
+      _opener.close(context);
+    } else if (query.picksItems) {
+      model.setQuery(query.cleared().inGroup(query.groupId));
+    } else if (query.groupId != null) {
+      model.openGroup(null);
+    } else {
+      _cursor.hide();
+    }
+  }
+
+  /// From the search to what it found.
+  void _leaveSearch() {
+    _focusCards();
+    _cursor.toFirst();
   }
 
   /// Whether an open item is in front of the cards.
@@ -228,16 +360,24 @@ class _HomePageState extends State<HomePage> {
             child: RefreshIndicator(
               onRefresh: () => syncNowAndReport(context),
               child: HomeDropTarget(
-                child: ItemGrid(
-                  groups: items.results,
-                  pending: items.pendingItems,
-                  query: items.query,
-                  stashEmpty: !hasItems && items.pendingItems.isEmpty,
-                  filtering: items.isFiltering,
-                  openGroupId: items.resultsQuery.groupId,
-                  // What a filter finds shouldn't hide inside a group.
-                  flat: wide && items.resultsQuery.picksItems,
-                  onOpenGroup: wide ? items.openGroup : null,
+                child: Focus(
+                  focusNode: _cardsFocus,
+                  canRequestFocus: wide,
+                  descendantsAreFocusable: !wide,
+                  onFocusChange: (focused) {
+                    if (focused) _cursor.show();
+                  },
+                  child: ItemGrid(
+                    groups: items.results,
+                    pending: items.pendingItems,
+                    query: items.query,
+                    stashEmpty: !hasItems && items.pendingItems.isEmpty,
+                    filtering: items.isFiltering,
+                    openGroupId: items.resultsQuery.groupId,
+                    // What a filter finds shouldn't hide inside a group.
+                    flat: wide && items.resultsQuery.picksItems,
+                    onOpenGroup: wide ? items.openGroup : null,
+                  ),
                 ),
               ),
             ),
@@ -268,18 +408,18 @@ class _HomePageState extends State<HomePage> {
               onPaste: _composeFromClipboard,
             ),
           },
-          child: CallbackShortcuts(
-            bindings: {
-              const SingleActivator(LogicalKeyboardKey.keyF, control: true):
-                  _openSearch,
-              const SingleActivator(LogicalKeyboardKey.keyF, meta: true):
-                  _openSearch,
-            },
-            child: Focus(
-              focusNode: _focus,
-              autofocus: true,
-              child: ChangeNotifierProvider.value(
-                value: _opener,
+          child: FocusScope(
+            node: _focus,
+            autofocus: true,
+            onKeyEvent: _onKey,
+            // The mouse shows for itself where it is.
+            child: Listener(
+              onPointerDown: (_) => _cursor.hide(),
+              child: MultiProvider(
+                providers: [
+                  ChangeNotifierProvider.value(value: _opener),
+                  ChangeNotifierProvider.value(value: _cursor),
+                ],
                 child: Scaffold(
                   // An item carried over from a wide window has its own.
                   appBar: wide || opened
@@ -337,7 +477,11 @@ class _HomePageState extends State<HomePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              HomeTopBar(searchFocus: _searchFocus, sidebarWidth: sidebarWidth),
+              HomeTopBar(
+                searchFocus: _searchFocus,
+                onLeaveSearch: _leaveSearch,
+                sidebarWidth: sidebarWidth,
+              ),
               Expanded(child: content),
             ],
           ),

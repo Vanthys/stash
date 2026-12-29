@@ -6,9 +6,12 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/ui/shortcuts.dart';
 import '../../core/widgets/title_bar.dart';
 import 'attachment_viewer.dart';
+import 'card_cursor.dart';
 import 'home_sidebar.dart' show placeTitle;
+import 'item_card.dart';
 import 'item_opener.dart';
 import 'item_viewer.dart';
 import 'viewer_frame.dart';
@@ -174,11 +177,47 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
     }
   }
 
+  ItemView get _item => widget.opened.item;
+
+  /// The next or previous card's item, in the same place.
+  void _openNext(int step) {
+    final next = context.read<CardCursor>().itemFrom(_item.id, step);
+    if (next != null) openItem(context, next);
+  }
+
+  Future<void> _remove() async {
+    if (await confirmRemoveItem(context, _item.id) && mounted) _close();
+  }
+
+  late final _keys = <ShortcutActivator, VoidCallback>{
+    const SingleActivator(LogicalKeyboardKey.keyE): () =>
+        openItem(context, _item, edit: true),
+    for (final key in deleteKeys) SingleActivator(key): _remove,
+    const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true): () =>
+        _openNext(1),
+    const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): () =>
+        _openNext(-1),
+  };
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (event is KeyDownEvent) _onEscape();
+      return KeyEventResult.handled;
+    }
+    // An edit needs the rest for itself.
+    if (!widget.wide || widget.opened.edit.editing) {
+      return KeyEventResult.ignored;
+    }
+    return runShortcut(_keys, event);
+  }
+
   @override
   Widget build(BuildContext context) {
     final OpenedItem(:item, :attachmentOnly, :edit) = widget.opened;
-    return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): _onEscape},
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _onKey,
       child: FocusScope(
         node: _focus,
         child: attachmentOnly

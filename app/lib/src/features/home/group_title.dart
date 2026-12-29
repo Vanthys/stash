@@ -97,7 +97,7 @@ class _GroupTitleState extends State<GroupTitle> {
     }
     widget.onEditing(false);
     // Back to the page, for its shortcuts.
-    _focus.unfocus(disposition: UnfocusDisposition.previouslyFocusedChild);
+    _focus.unfocus();
   }
 
   @override

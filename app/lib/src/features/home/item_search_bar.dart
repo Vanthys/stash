@@ -12,6 +12,9 @@ class SearchField extends StatefulWidget {
   final FocusNode focusNode;
   final VoidCallback onClose;
 
+  /// Goes from the search to what it found.
+  final VoidCallback? onLeave;
+
   /// In a bar that is always there: waits for focus, and leaves the
   /// background to the bar.
   final bool inBar;
@@ -20,6 +23,7 @@ class SearchField extends StatefulWidget {
     super.key,
     required this.focusNode,
     required this.onClose,
+    this.onLeave,
     this.inBar = false,
   });
 
@@ -59,12 +63,14 @@ class _SearchFieldState extends State<SearchField> {
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): widget.onClose,
+        const SingleActivator(LogicalKeyboardKey.arrowDown): ?widget.onLeave,
       },
       child: TextField(
         controller: _controller,
         focusNode: widget.focusNode,
         autofocus: !widget.inBar,
         textInputAction: TextInputAction.search,
+        onEditingComplete: widget.onLeave,
         decoration: InputDecoration(
           hintText: 'Search notes, links and files',
           border: InputBorder.none,

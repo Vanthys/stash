@@ -5,6 +5,7 @@ import '../../core/motion.dart';
 import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/ui/actions.dart';
+import '../../core/ui/shortcuts.dart';
 import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/title_bar.dart';
 import 'group_badge.dart';
@@ -364,7 +365,9 @@ class _Header extends StatelessWidget {
             child: Row(
               children: [
                 IconButton(
-                  tooltip: collapsed ? 'Expand sidebar' : 'Collapse sidebar',
+                  tooltip:
+                      '${collapsed ? 'Expand' : 'Collapse'} sidebar '
+                      '(${commandLabel('B')})',
                   icon: const Icon(Icons.menu, size: 20),
                   onPressed: context.read<DesktopLayout>().toggleSidebar,
                 ),
@@ -403,7 +406,7 @@ class _NewButton extends StatelessWidget {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
     );
     return Tooltip(
-      message: 'New item',
+      message: 'New item (${commandLabel('N')})',
       child: FilledButton(
         style: style,
         onPressed: onPressed,

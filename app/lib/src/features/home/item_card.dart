@@ -4,10 +4,12 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/ui/actions.dart';
 import '../../core/ui/confirm.dart';
 import '../../core/ui/item_kind.dart';
+import '../../core/ui/menu.dart';
 import '../../core/utils/relative_time.dart';
 import 'attachment_thumbnail.dart';
 import 'attachment_viewer.dart';
@@ -171,62 +173,48 @@ class ItemCard extends StatelessWidget {
     );
   }
 
-  Widget _actionsMenu(BuildContext context, ItemsModel service) {
+  Widget _actionsMenu(BuildContext context) {
     return PopupMenuButton<VoidCallback>(
       icon: const Icon(Icons.more_vert, size: 18),
       padding: EdgeInsets.zero,
       tooltip: 'More',
       onSelected: (action) => action(),
       // `_`, not `context`: the actions run after the menu's route is gone.
-      itemBuilder: (_) => [
-        PopupMenuItem(
-          value: () => openItem(context, item, edit: true),
-          child: ListTile(
-            leading: const Icon(Icons.edit_outlined),
-            title: Text(item.attachments.isEmpty ? 'Edit' : 'Edit text'),
-            contentPadding: EdgeInsets.zero,
+      itemBuilder: (_) => _itemMenuItems(context, item),
+    );
+  }
+
+  /// What a mouse can do without opening the menu.
+  Widget _hoverActions(BuildContext context) {
+    Widget action(String tooltip, IconData icon, VoidCallback onPressed) =>
+        IconButton(
+          tooltip: tooltip,
+          icon: Icon(icon, size: 16),
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+          style: IconButton.styleFrom(
+            fixedSize: const Size.square(28),
+            minimumSize: Size.zero,
+            padding: EdgeInsets.zero,
+            visualDensity: VisualDensity.standard,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
-        ),
-        if (item.text.isNotEmpty)
-          PopupMenuItem(
-            value: () => copyText(context, item.text),
-            child: const ListTile(
-              leading: Icon(Icons.copy),
-              title: Text('Copy'),
-              contentPadding: EdgeInsets.zero,
-            ),
-          ),
+          onPressed: onPressed,
+        );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
         if (_kind == ItemKind.link)
-          PopupMenuItem(
-            value: () => openLink(context, item.text),
-            child: const ListTile(
-              leading: Icon(Icons.open_in_new),
-              title: Text('Open link'),
-              contentPadding: EdgeInsets.zero,
-            ),
-          ),
-        if (service.groupOf(item) != null)
-          PopupMenuItem(
-            value: () => service.setItemsGroup([item.id], null),
-            child: const ListTile(
-              leading: Icon(Icons.output),
-              title: Text('Remove from group'),
-              contentPadding: EdgeInsets.zero,
-            ),
-          ),
-        PopupMenuItem(
-          value: () => confirmRemoveItem(context, item.id),
-          child: ListTile(
-            leading: Icon(
-              Icons.delete_outline,
-              color: Theme.of(context).colorScheme.error,
-            ),
-            title: Text(
-              'Delete',
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-            contentPadding: EdgeInsets.zero,
-          ),
+          action(
+            'Open link',
+            Icons.open_in_new,
+            () => openLink(context, item.text),
+          )
+        else if (item.text.isNotEmpty)
+          action('Copy', Icons.copy, () => copyText(context, item.text)),
+        action(
+          item.attachments.isEmpty ? 'Edit' : 'Edit text',
+          Icons.edit_outlined,
+          () => openItem(context, item, edit: true),
         ),
       ],
     );
@@ -245,7 +233,12 @@ class ItemCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: Stack(
         children: [
-          Positioned.fill(child: _body(context, service, progress)),
+          Positioned.fill(
+            child: _Hover(
+              builder: (hovering) =>
+                  _body(context, service, progress, hovering),
+            ),
+          ),
           if (item.expiresAtMs != null)
             Positioned(
               top: 6,
@@ -290,9 +283,13 @@ class ItemCard extends StatelessWidget {
     BuildContext context,
     ItemsModel service,
     ValueListenable<TransferProgressInfo?> progress,
+    ValueNotifier<bool> hovering,
   ) {
     return InkWell(
       onTap: () => openItem(context, item),
+      onSecondaryTapUp: (details) =>
+          showItemMenu(context, item, details.globalPosition),
+      onHover: (over) => hovering.value = over,
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -330,20 +327,30 @@ class ItemCard extends StatelessWidget {
                 ),
                 const SizedBox(width: 4),
                 Expanded(
-                  child: Tooltip(
-                    message: formatAbsolute(
-                      DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
-                    ),
-                    child: Text(
-                      formatRelative(
+                  child: ValueListenableBuilder(
+                    valueListenable: hovering,
+                    // There isn't room for both.
+                    builder: (context, over, time) => over
+                        ? Align(
+                            alignment: Alignment.centerRight,
+                            child: _hoverActions(context),
+                          )
+                        : time!,
+                    child: Tooltip(
+                      message: formatAbsolute(
                         DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
                       ),
-                      style: Theme.of(context).textTheme.bodySmall,
-                      overflow: TextOverflow.ellipsis,
+                      child: Text(
+                        formatRelative(
+                          DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
+                        ),
+                        style: Theme.of(context).textTheme.bodySmall,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                 ),
-                _actionsMenu(context, service),
+                _actionsMenu(context),
               ],
             ),
           ],
@@ -353,14 +360,89 @@ class ItemCard extends StatelessWidget {
   }
 }
 
-Future<void> confirmRemoveItem(BuildContext context, String id) async {
+/// Tells whether the mouse is over a card, without rebuilding all of it.
+class _Hover extends StatefulWidget {
+  final Widget Function(ValueNotifier<bool> hovering) builder;
+
+  const _Hover({required this.builder});
+
+  @override
+  State<_Hover> createState() => _HoverState();
+}
+
+class _HoverState extends State<_Hover> {
+  final _hovering = ValueNotifier(false);
+
+  @override
+  void dispose() {
+    _hovering.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(_hovering);
+}
+
+/// An item's menu where it is right-clicked, at [position] on the screen.
+Future<void> showItemMenu(
+  BuildContext context,
+  ItemView item,
+  Offset position,
+) => showActionMenu(context, position, _itemMenuItems(context, item));
+
+/// The actions run on [context], as the menu's own is gone by then.
+List<PopupMenuEntry<VoidCallback>> _itemMenuItems(
+  BuildContext context,
+  ItemView item,
+) {
+  final model = context.read<ItemsModel>();
+  final wide = usesDesktopLayout(MediaQuery.sizeOf(context).width);
+  return [
+    actionMenuItem(
+      icon: Icons.edit_outlined,
+      label: item.attachments.isEmpty ? 'Edit' : 'Edit text',
+      shortcut: wide ? 'E' : null,
+      onSelected: () => openItem(context, item, edit: true),
+    ),
+    if (item.text.isNotEmpty)
+      actionMenuItem(
+        icon: Icons.copy,
+        label: 'Copy',
+        onSelected: () => copyText(context, item.text),
+      ),
+    if (item.kind == ItemKind.link)
+      actionMenuItem(
+        icon: Icons.open_in_new,
+        label: 'Open link',
+        onSelected: () => openLink(context, item.text),
+      ),
+    if (model.groupOf(item) != null)
+      actionMenuItem(
+        icon: Icons.output,
+        label: 'Remove from group',
+        onSelected: () => model.setItemsGroup([item.id], null),
+      ),
+    actionMenuItem(
+      icon: Icons.delete_outline,
+      label: 'Delete',
+      shortcut: wide ? 'Del' : null,
+      color: Theme.of(context).colorScheme.error,
+      onSelected: () => confirmRemoveItem(context, item.id),
+    ),
+  ];
+}
+
+/// False if it stays.
+Future<bool> confirmRemoveItem(BuildContext context, String id) async {
   final service = context.read<ItemsModel>();
   final confirmed = await confirm(
     context,
     title: 'Remove item?',
     confirmLabel: 'Remove',
+    enterConfirms: true,
   );
   if (confirmed) await service.removeItem(id);
+  return confirmed;
 }
 
 /// Up to four attachments in a grid, the last one marked with how many more there are.

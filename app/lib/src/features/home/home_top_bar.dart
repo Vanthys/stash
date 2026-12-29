@@ -12,12 +12,16 @@ import 'item_search_bar.dart';
 class HomeTopBar extends StatelessWidget {
   final FocusNode searchFocus;
 
+  /// Goes from the search to the cards it found.
+  final VoidCallback onLeaveSearch;
+
   /// How much of the window's start the sidebar takes.
   final double sidebarWidth;
 
   const HomeTopBar({
     super.key,
     required this.searchFocus,
+    required this.onLeaveSearch,
     required this.sidebarWidth,
   });
 
@@ -71,6 +75,7 @@ class HomeTopBar extends StatelessWidget {
                           child: SearchField(
                             focusNode: searchFocus,
                             inBar: true,
+                            onLeave: onLeaveSearch,
                             onClose: () {
                               clear();
                               searchFocus.unfocus();
