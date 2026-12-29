@@ -11,6 +11,8 @@ import '../../core/ui/corners.dart';
 import '../../core/ui/item_kind.dart';
 import '../../core/ui/menu.dart';
 import '../../core/ui/platform.dart';
+import '../../core/ui/snack.dart';
+import '../../core/utils/describe_error.dart';
 import '../../core/widgets/text_prompt_dialog.dart';
 import 'attachment_thumbnail.dart';
 import 'grid_layout.dart';
@@ -534,7 +536,6 @@ Future<void> promptGroupName(
   BuildContext context,
   List<ItemView> members,
 ) async {
-  final service = context.read<ItemsModel>();
   final name = await showTextPrompt(
     context,
     title: 'Rename group',
@@ -543,7 +544,24 @@ Future<void> promptGroupName(
     hint: firstItemTitle(members),
     helper: 'Leave empty to use the first item',
   );
-  if (name != null) await service.renameGroup(members.first.groupId!, name);
+  if (name != null && context.mounted) {
+    await renameGroup(context, members.first.groupId!, name);
+  }
+}
+
+/// Renames a group, and says so if that fails.
+Future<void> renameGroup(
+  BuildContext context,
+  String groupId,
+  String name,
+) async {
+  try {
+    await context.read<ItemsModel>().renameGroup(groupId, name);
+  } catch (e) {
+    if (context.mounted) {
+      context.showSnack("Couldn't rename the group: ${describeError(e)}");
+    }
+  }
 }
 
 Future<void> confirmRemoveGroup(BuildContext context, String groupId) async {

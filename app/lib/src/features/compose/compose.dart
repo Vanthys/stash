@@ -75,7 +75,9 @@ class _ComposeSheetState extends State<_ComposeSheet> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _draft,
-    builder: (context, _) => _form(context),
+    // Adding may still fail, and then this is the only copy.
+    builder: (context, _) =>
+        PopScope(canPop: !_draft.busy, child: _form(context)),
   );
 
   Widget _form(BuildContext context) {
@@ -110,6 +112,7 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                       minLines: 3,
                       maxLines: 8,
                       autofocus: true,
+                      enabled: !busy,
                       decoration: const InputDecoration(
                         hintText: 'Write a note or paste a link…',
                         border: OutlineInputBorder(),

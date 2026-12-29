@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'dart:async';
+
 import 'package:flutter/gestures.dart'
     show
         kDoubleTapMinTime,
@@ -30,6 +33,7 @@ import 'package:stash/src/features/home/home_top_bar.dart';
 import 'package:stash/src/features/home/item_card.dart';
 import 'package:stash/src/features/home/opened_item_layer.dart';
 import 'package:stash/src/features/home/item_grid.dart';
+import 'package:stash/src/features/home/item_opener.dart';
 import 'package:stash/src/features/home/item_viewer.dart';
 
 ItemView _item(
@@ -85,12 +89,18 @@ class _FakeItems extends ItemsModel {
     String? groupId,
     Duration? ttl,
   }) async {
+    if (adding case final adding?) await adding.future;
     added.add((text, files.length, groupId, ttl));
     onUpsert(_item('new', text: text, groupId: groupId));
     setQuery(query);
   }
 
   final added = <(String, int, String?, Duration?)>[];
+
+  /// Holds up adding an item until it completes, or fails.
+  Completer<void>? adding;
+
+  bool renamesFail = false;
 
   @override
   Future<bool> editText(String id, String text) async {
@@ -108,6 +118,7 @@ class _FakeItems extends ItemsModel {
 
   @override
   Future<void> renameGroup(String groupId, String name) async {
+    if (renamesFail) throw const FileSystemException('disk full');
     for (final old in itemsInGroup(groupId)) {
       onUpsert(
         _item(
@@ -1027,6 +1038,131 @@ void main() {
     await tester.pump();
     await drag(tester, card('Note d'), _tile('Kitchen'));
     expect(items.itemsInGroup('kitchen'), hasLength(3));
+  }, variant: onLinux);
+
+  testWidgets('a rename stays with the group it was started on', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    for (final id in ['x', 'y']) {
+      items.onUpsert(_item(id, groupId: 'garden', groupName: 'Garden'));
+    }
+    items.openGroup('kitchen');
+    await tester.pumpAndSettle();
+    final field = find.descendant(
+      of: find.byType(GroupTitle),
+      matching: find.byType(TextField),
+    );
+    await tester.tap(find.byTooltip('Rename group'));
+    await tester.pumpAndSettle();
+    await tester.enterText(field, 'Cooking');
+    items.openGroup('garden');
+    await tester.pumpAndSettle();
+    expect(field, findsNothing);
+    expect(items.itemById('x')!.groupName, 'Garden');
+    expect(items.itemById('a')!.groupName, 'Cooking');
+    await tester.pump(const Duration(milliseconds: 250));
+  }, variant: onLinux);
+
+  testWidgets('a rename that fails says so', (tester) async {
+    final items = await _pump(tester)
+      ..renamesFail = true;
+    items.openGroup('kitchen');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Rename group'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(GroupTitle),
+        matching: find.byType(TextField),
+      ),
+      'Cooking',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('disk full'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(GroupTitle),
+        matching: find.text('Kitchen'),
+      ),
+      findsOneWidget,
+    );
+  }, variant: onLinux);
+
+  testWidgets('a new item stays open until it is added', (tester) async {
+    final items = await _pump(tester);
+    final adding = items.adding = Completer<void>();
+    await newItem(tester);
+    tester.testTextInput.enterText('Precious');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(ComposePane), findsOneWidget);
+
+    adding.completeError(const FileSystemException('disk full'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('disk full'), findsOneWidget);
+    expect(find.text('Precious'), findsOneWidget);
+  }, variant: onLinux);
+
+  testWidgets('the sheet stays open until its item is added', (tester) async {
+    final items = await _pump(tester, size: const Size(400, 800));
+    final adding = items.adding = Completer<void>();
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Precious');
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).enabled,
+      isFalse,
+      reason: 'more text would be lost',
+    );
+    await tester.tapAt(const Offset(200, 20));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byType(BottomSheet), findsOneWidget);
+    await tester.fling(find.text('New item'), const Offset(0, 400), 2000);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Precious'), findsOneWidget);
+
+    adding.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(items.added.single.$1, 'Precious');
+    await tester.pump(const Duration(milliseconds: 250));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('a pasted item is only asked about once it was changed', (
+    tester,
+  ) async {
+    await _pump(tester);
+    final opener = tester
+        .element(find.byType(OpenedItemLayer))
+        .read<ItemOpener>();
+    Future<void> paste() async {
+      await opener.compose(
+        tester.element(find.byType(OpenedItemLayer)),
+        text: 'From the clipboard',
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await paste();
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ComposePane), findsNothing);
+
+    await paste();
+    await tester.tap(find.text('Burn after a while'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1 week'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('Discard this item?'), findsOneWidget);
   }, variant: onLinux);
 
   testWidgets('separate items join the open group too', (tester) async {

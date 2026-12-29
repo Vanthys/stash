@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
 import '../../core/ui/corners.dart';
@@ -36,6 +35,10 @@ class _GroupTitleState extends State<GroupTitle> {
   /// does, so losing the focus on the way out doesn't save again.
   bool _active = false;
 
+  /// What the edit started from. The group shown can change before it ends.
+  String? _groupId;
+  String _oldName = '';
+
   /// The name on its way to being stored, so the old one doesn't flash up.
   String? _saving;
 
@@ -52,6 +55,12 @@ class _GroupTitleState extends State<GroupTitle> {
     super.didUpdateWidget(oldWidget);
     if (widget.members.first.groupId != oldWidget.members.first.groupId) {
       _saving = null;
+      if (_active) {
+        // Tells the parent, which is building right now.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _finish(save: true);
+        });
+      }
     }
     if (widget.editing && !oldWidget.editing) _start();
   }
@@ -65,7 +74,9 @@ class _GroupTitleState extends State<GroupTitle> {
 
   void _start() {
     _active = true;
-    final name = widget.members.first.groupName ?? '';
+    final first = widget.members.first;
+    final name = _oldName = first.groupName ?? '';
+    _groupId = first.groupId;
     _controller.value = TextEditingValue(
       text: name,
       selection: TextSelection(baseOffset: 0, extentOffset: name.length),
@@ -83,22 +94,19 @@ class _GroupTitleState extends State<GroupTitle> {
   void _finish({required bool save}) {
     if (!_active) return;
     _active = false;
-    final first = widget.members.first;
     final name = _controller.text.trim();
-    if (save && name != (first.groupName ?? '')) {
-      setState(() => _saving = name);
-      unawaited(
-        context
-            .read<ItemsModel>()
-            .renameGroup(first.groupId!, name)
-            .whenComplete(() {
-              if (mounted) setState(() => _saving = null);
-            }),
-      );
-    }
+    if (save && name != _oldName) unawaited(_store(_groupId!, name));
     widget.onEditing(false);
     // Back to the page, for its shortcuts.
     _focus.unfocus();
+  }
+
+  Future<void> _store(String groupId, String name) async {
+    if (widget.members.first.groupId == groupId) {
+      setState(() => _saving = name);
+    }
+    await renameGroup(context, groupId, name);
+    if (mounted) setState(() => _saving = null);
   }
 
   @override

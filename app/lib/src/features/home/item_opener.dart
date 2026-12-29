@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
 import '../../core/ui/confirm.dart';
+import '../../core/ui/snack.dart';
 import '../compose/compose_draft.dart';
 import 'item_viewer_controller.dart';
 
@@ -40,6 +41,11 @@ class OpenedDraft extends Opened {
 
   @override
   Future<bool> leave(BuildContext context) async {
+    // It may still fail, and then this is the only copy.
+    if (draft.busy) {
+      context.showSnack('Still adding this item');
+      return false;
+    }
     if (!draft.dirty) return true;
     return await confirm(
           context,

@@ -54,9 +54,11 @@ class ComposeDraft extends ChangeNotifier {
 
   bool get isEmpty => text.text.trim().isEmpty && _files.isEmpty;
 
-  /// Whether leaving it loses anything.
-  bool get dirty => !busy && !isEmpty && !(_files.isEmpty && _unchanged);
-  bool get _unchanged => text.text == _initialText;
+  /// Whether leaving it loses anything. Text it was opened with, as from the
+  /// clipboard, doesn't count by itself.
+  bool get dirty =>
+      !isEmpty &&
+      (_files.isNotEmpty || text.text != _initialText || ttl != null);
 
   void addFiles(Iterable<NewAttachment> files) {
     if (busy) return;
