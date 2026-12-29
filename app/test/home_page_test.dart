@@ -1,4 +1,5 @@
-import 'package:flutter/gestures.dart' show kSecondaryButton;
+import 'package:flutter/gestures.dart'
+    show kDoubleTapMinTime, kDoubleTapTimeout, kSecondaryButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,6 +16,7 @@ import 'package:stash/src/core/services/window_chrome.dart';
 import 'package:stash/src/core/theme.dart';
 import 'package:stash/src/features/home/group_badge.dart';
 import 'package:stash/src/features/home/group_card.dart';
+import 'package:stash/src/features/home/group_title.dart';
 import 'package:stash/src/features/home/home_page.dart';
 import 'package:stash/src/features/home/home_sidebar.dart';
 import 'package:stash/src/features/home/home_top_bar.dart';
@@ -64,6 +66,22 @@ class _FakeItems extends ItemsModel {
       if (found.isNotEmpty) ItemGroup(key: 'all', label: '', items: found),
     ];
     notifyListeners();
+  }
+
+  @override
+  Future<void> renameGroup(String groupId, String name) async {
+    for (final old in itemsInGroup(groupId)) {
+      onUpsert(
+        _item(
+          old.id,
+          kind: old.kind,
+          groupId: groupId,
+          groupName: name.isEmpty ? null : name,
+          synced: old.synced,
+        ),
+      );
+    }
+    setQuery(query);
   }
 
   @override
@@ -372,6 +390,83 @@ void main() {
     await items.clearStored();
     expect(items.pinnedGroups, isEmpty);
     expect(prefs.getStringList('stash.pinned_groups'), isNull);
+  }, variant: onLinux);
+
+  testWidgets('an open group is renamed in place', (tester) async {
+    final items = await _pump(tester);
+    items.openGroup('kitchen');
+    await tester.pumpAndSettle();
+    final title = find.byType(GroupTitle);
+    final field = find.descendant(of: title, matching: find.byType(TextField));
+    String? name() => items.itemById('a')!.groupName;
+    final pencil = find.byTooltip('Rename group');
+    Future<void> edit(String text) async {
+      await tester.tap(pencil);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, text);
+    }
+
+    final label = find.descendant(of: title, matching: find.text('Kitchen'));
+    final before = tester.getTopLeft(label);
+    await tester.tap(label);
+    await tester.pumpAndSettle(kDoubleTapTimeout);
+    expect(field, findsNothing);
+    await tester.tap(label);
+    await tester.pump(kDoubleTapMinTime);
+    await tester.tap(label);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(
+        find.descendant(of: title, matching: find.byType(EditableText)),
+      ),
+      before,
+    );
+    await tester.enterText(field, 'Cooking');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(field, findsNothing);
+    expect(name(), 'Cooking');
+
+    // The page has its shortcuts back.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+
+    await edit('Never mind');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(field, findsNothing);
+    expect(name(), 'Cooking');
+    expect(items.query.groupId, 'kitchen');
+
+    // A click elsewhere saves, also when it leaves the group.
+    await edit('Food');
+    await tester.tap(_tile('All items'));
+    await tester.pumpAndSettle();
+    expect(name(), 'Food');
+    expect(items.query.groupId, isNull);
+
+    items.openGroup('kitchen');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rename group'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.enterText(field, '');
+    await tester.pump();
+    // Resizing keeps what was typed.
+    tester.view.physicalSize = const Size(1000, 800);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(name(), isNull);
+    expect(find.descendant(of: title, matching: find.text('Note a')), findsOne);
+    // The change's delayed query.
+    await tester.pump(const Duration(milliseconds: 250));
   }, variant: onLinux);
 
   testWidgets('a narrow window has no pins to set', (tester) async {

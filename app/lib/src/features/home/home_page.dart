@@ -18,6 +18,7 @@ import '../settings/settings_page.dart';
 import '../settings/updates_section.dart';
 import '../settings/whats_new.dart';
 import 'group_card.dart';
+import 'group_title.dart';
 import 'home_drop_target.dart';
 import 'home_sidebar.dart';
 import 'home_top_bar.dart';
@@ -421,8 +422,19 @@ class _HomePageState extends State<HomePage> {
 
 /// Names where the cards below are from, with their filters and how they're
 /// sorted. In a group, also the way back.
-class _CardsHeader extends StatelessWidget {
+class _CardsHeader extends StatefulWidget {
   const _CardsHeader();
+
+  @override
+  State<_CardsHeader> createState() => _CardsHeaderState();
+}
+
+class _CardsHeaderState extends State<_CardsHeader> {
+  /// The group whose name is being edited.
+  String? _renaming;
+
+  /// Global, as the title moves when the filters get a row of their own.
+  final _titleKey = GlobalKey();
 
   @override
   Widget build(BuildContext context) {
@@ -441,6 +453,10 @@ class _CardsHeader extends StatelessWidget {
             foregroundColor: muted,
             textStyle: style,
             padding: const EdgeInsets.symmetric(horizontal: 8),
+            // As the group's name next to it.
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
             side: hovering
                 ? BorderSide(color: theme.colorScheme.primary, width: 2)
                 : null,
@@ -451,14 +467,23 @@ class _CardsHeader extends StatelessWidget {
         ),
       ),
       Icon(Icons.chevron_right, size: 20, color: muted),
-      const SizedBox(width: 8),
     ];
-    final title = Text(
-      placeTitle(model),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: style?.copyWith(fontWeight: FontWeight.w600),
-    );
+    final titleStyle = style?.copyWith(fontWeight: FontWeight.w600);
+    final title = members.isEmpty
+        ? Text(
+            placeTitle(model),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: titleStyle,
+          )
+        : GroupTitle(
+            key: _titleKey,
+            members: members,
+            style: titleStyle,
+            editing: _renaming == groupId,
+            onEditing: (editing) =>
+                setState(() => _renaming = editing ? groupId : null),
+          );
     return LayoutBuilder(
       builder: (context, box) {
         final oneRow = box.maxWidth >= _oneRowWidth;
@@ -478,9 +503,18 @@ class _CardsHeader extends StatelessWidget {
                     const Expanded(child: PlaceFilterChips()),
                     const SizedBox(width: 8),
                   ] else
-                    Expanded(child: title),
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: title,
+                      ),
+                    ),
                   if (members.isNotEmpty)
-                    GroupMenu(members: members, iconSize: 24),
+                    GroupMenu(
+                      members: members,
+                      iconSize: 24,
+                      onRename: () => setState(() => _renaming = groupId),
+                    ),
                   const ViewMenu(),
                 ],
               ),

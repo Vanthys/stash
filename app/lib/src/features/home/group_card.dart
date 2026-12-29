@@ -13,12 +13,14 @@ import 'attachment_thumbnail.dart';
 import 'grid_layout.dart';
 import 'item_drag.dart';
 
-/// A group's name if it has one, else taken from its first item: the first
-/// line of its text, or its first attachment's name.
-String groupTitle(List<ItemView> members) {
+/// A group's name if it has one, else taken from its first item.
+String groupTitle(List<ItemView> members) =>
+    members.first.groupName ?? firstItemTitle(members);
+
+/// What a group without a name is called: the first line of its first item's
+/// text, or its first attachment's name.
+String firstItemTitle(List<ItemView> members) {
   final first = members.first;
-  final name = first.groupName;
-  if (name != null) return name;
   final line = first.text.trim().split('\n').first.trim();
   if (line.isNotEmpty) return line;
   if (first.attachments.isNotEmpty) return first.attachments.first.name;
@@ -434,12 +436,16 @@ class GroupMenu extends StatelessWidget {
   final Color? color;
   final ButtonStyle? style;
 
+  /// Renames it in place. Without, a dialog asks for the name.
+  final VoidCallback? onRename;
+
   const GroupMenu({
     super.key,
     required this.members,
     this.iconSize = 18,
     this.color,
     this.style,
+    this.onRename,
   });
 
   @override
@@ -450,7 +456,7 @@ class GroupMenu extends StatelessWidget {
       style: style,
       tooltip: 'More',
       onSelected: (action) => action(),
-      itemBuilder: (_) => _groupMenuItems(context, members),
+      itemBuilder: (_) => _groupMenuItems(context, members, onRename: onRename),
     );
   }
 }
@@ -476,8 +482,9 @@ Future<void> showGroupMenu(
 /// The actions run on [context], as the menu's own is gone by then.
 List<PopupMenuEntry<VoidCallback>> _groupMenuItems(
   BuildContext context,
-  List<ItemView> members,
-) {
+  List<ItemView> members, {
+  VoidCallback? onRename,
+}) {
   final error = Theme.of(context).colorScheme.error;
   final model = context.read<ItemsModel>();
   final groupId = members.first.groupId!;
@@ -494,7 +501,7 @@ List<PopupMenuEntry<VoidCallback>> _groupMenuItems(
         ),
       ),
     PopupMenuItem(
-      value: () => _rename(context, members),
+      value: onRename ?? () => _rename(context, members),
       child: const ListTile(
         leading: Icon(Icons.drive_file_rename_outline),
         title: Text('Rename group'),
@@ -519,7 +526,7 @@ Future<void> _rename(BuildContext context, List<ItemView> members) async {
     title: 'Rename group',
     confirmLabel: 'Rename',
     initial: members.first.groupName ?? '',
-    hint: groupTitle(members),
+    hint: firstItemTitle(members),
     helper: 'Leave empty to use the first item',
   );
   if (name != null) await service.renameGroup(members.first.groupId!, name);
