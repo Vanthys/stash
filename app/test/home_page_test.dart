@@ -690,6 +690,10 @@ void main() {
     await mouse.addPointer(location: tester.getCenter(card));
     await tester.pumpAndSettle();
     expect(edit, findsOneWidget);
+    final more = find.descendant(of: card, matching: find.byTooltip('More'));
+    expect(tester.getSize(more), const Size.square(28));
+    expect(tester.getSize(more), tester.getSize(edit));
+    expect(tester.getCenter(more).dy, tester.getCenter(edit).dy);
     await mouse.moveTo(Offset.zero);
     await tester.pumpAndSettle();
     expect(edit, findsNothing);

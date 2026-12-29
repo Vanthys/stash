@@ -15,6 +15,7 @@ import '../../core/utils/relative_time.dart';
 import 'attachment_thumbnail.dart';
 import 'attachment_viewer.dart';
 import 'burn_badge.dart';
+import 'group_card.dart';
 import 'item_opener.dart';
 import 'item_viewer.dart';
 import 'link_preview_card.dart';
@@ -176,8 +177,9 @@ class ItemCard extends StatelessWidget {
 
   Widget _actionsMenu(BuildContext context) {
     return PopupMenuButton<VoidCallback>(
-      icon: const Icon(Icons.more_vert, size: 18),
+      icon: Icon(Icons.more_vert, size: cardActionIconSize),
       padding: EdgeInsets.zero,
+      style: cardMenuStyle,
       tooltip: 'More',
       onSelected: (action) => action(),
       // `_`, not `context`: the actions run after the menu's route is gone.
@@ -190,15 +192,9 @@ class ItemCard extends StatelessWidget {
     Widget action(String tooltip, IconData icon, VoidCallback onPressed) =>
         IconButton(
           tooltip: tooltip,
-          icon: Icon(icon, size: 16),
+          icon: Icon(icon, size: cardActionIconSize),
           color: Theme.of(context).colorScheme.onSurfaceVariant,
-          style: IconButton.styleFrom(
-            fixedSize: const Size.square(28),
-            minimumSize: Size.zero,
-            padding: EdgeInsets.zero,
-            visualDensity: VisualDensity.standard,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
+          style: cardActionStyle,
           onPressed: onPressed,
         );
     return Row(

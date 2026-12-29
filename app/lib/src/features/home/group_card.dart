@@ -10,6 +10,7 @@ import '../../core/ui/confirm.dart';
 import '../../core/ui/corners.dart';
 import '../../core/ui/item_kind.dart';
 import '../../core/ui/menu.dart';
+import '../../core/ui/platform.dart';
 import '../../core/widgets/text_prompt_dialog.dart';
 import 'attachment_thumbnail.dart';
 import 'grid_layout.dart';
@@ -114,7 +115,11 @@ class GroupCard extends StatelessWidget {
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
                         ),
-                        GroupMenu(members: members),
+                        GroupMenu(
+                          members: members,
+                          iconSize: cardActionIconSize,
+                          style: cardMenuStyle,
+                        ),
                       ],
                     ),
                   ],
@@ -433,6 +438,20 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
     );
   }
 }
+
+/// The small buttons at the bottom of a card.
+final cardActionStyle = IconButton.styleFrom(
+  fixedSize: const Size.square(28),
+  minimumSize: Size.zero,
+  padding: EdgeInsets.zero,
+  visualDensity: VisualDensity.standard,
+  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+);
+
+/// A finger needs a larger menu button than a mouse. Null for the default.
+ButtonStyle? get cardMenuStyle => isDesktop ? cardActionStyle : null;
+
+double get cardActionIconSize => isDesktop ? 16 : 18;
 
 /// Pins, renames or deletes a group.
 class GroupMenu extends StatelessWidget {
