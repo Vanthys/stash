@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -8,55 +6,83 @@ import '../../core/services/stash_service.dart';
 import '../../core/ui/platform.dart';
 import '../../core/ui/snack.dart';
 
-class HomeDropTarget extends StatefulWidget {
+/// Adds files dropped on the cards. Everything dropped at once becomes one item.
+class HomeDropTarget extends StatelessWidget {
+  /// Off while a new item is open, which takes the files itself.
+  final bool enabled;
   final Widget child;
 
-  const HomeDropTarget({super.key, required this.child});
+  const HomeDropTarget({super.key, this.enabled = true, required this.child});
 
   @override
-  State<HomeDropTarget> createState() => _HomeDropTargetState();
+  Widget build(BuildContext context) => FileDropTarget(
+    label: 'Drop to add to stash',
+    enabled: enabled,
+    onDrop: (files) async {
+      final service = context.read<ItemsModel>();
+      try {
+        await service.addItem(groupId: service.query.groupId, files: files);
+      } catch (e) {
+        if (context.mounted) {
+          context.showSnack('Failed to add the dropped files: $e');
+        }
+      }
+    },
+    child: child,
+  );
 }
 
-class _HomeDropTargetState extends State<HomeDropTarget> {
+/// Takes files dragged in from other apps, and says so with [label].
+class FileDropTarget extends StatefulWidget {
+  final String label;
+  final bool enabled;
+  final ValueChanged<List<NewAttachment>> onDrop;
+  final Widget child;
+
+  const FileDropTarget({
+    super.key,
+    required this.label,
+    this.enabled = true,
+    required this.onDrop,
+    required this.child,
+  });
+
+  @override
+  State<FileDropTarget> createState() => _FileDropTargetState();
+}
+
+class _FileDropTargetState extends State<FileDropTarget> {
   bool _dragging = false;
 
   bool get _supportsDrop => hostIsDesktop;
 
-  /// Everything dropped at once becomes one item.
-  Future<void> _handleDrop(DropDoneDetails details) async {
+  void _onDrop(DropDoneDetails details) {
     if (details.files.isEmpty) return;
-    final service = context.read<ItemsModel>();
-    try {
-      await service.addItem(
-        groupId: service.query.groupId,
-        files: [
-          for (final file in details.files)
-            NewAttachment.fromFile(
-              name: file.name,
-              readBytes: file.readAsBytes,
-              path: file.path,
-            ),
-        ],
-      );
-    } catch (e) {
-      if (mounted) context.showSnack('Failed to add the dropped files: $e');
-    }
+    widget.onDrop([
+      for (final file in details.files)
+        NewAttachment.fromFile(
+          name: file.name,
+          readBytes: file.readAsBytes,
+          path: file.path,
+        ),
+    ]);
   }
 
   @override
   Widget build(BuildContext context) {
     if (!_supportsDrop) return widget.child;
     return DropTarget(
+      enable: widget.enabled,
       onDragEntered: (_) => setState(() => _dragging = true),
       onDragExited: (_) => setState(() => _dragging = false),
       onDragDone: (details) {
         setState(() => _dragging = false);
-        unawaited(_handleDrop(details));
+        _onDrop(details);
       },
       child: Stack(
         children: [
           widget.child,
-          if (_dragging)
+          if (_dragging && widget.enabled)
             Positioned.fill(
               child: IgnorePointer(
                 child: ColoredBox(
@@ -85,7 +111,7 @@ class _HomeDropTargetState extends State<HomeDropTarget> {
                               color: Theme.of(context).colorScheme.primary,
                             ),
                             const SizedBox(width: 12),
-                            const Text('Drop to add to stash'),
+                            Text(widget.label),
                           ],
                         ),
                       ),

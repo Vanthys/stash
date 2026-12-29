@@ -98,7 +98,7 @@ class _HomePageState extends State<HomePage> {
   Future<void> _onTrayRequest(TrayRequest request) async {
     switch (request) {
       case TrayRequest.newNote:
-        if (!composeSheetOpen) await showComposeSheet(context);
+        await _compose();
       case TrayRequest.paste:
         await _composeFromClipboard();
       case TrayRequest.copyLatest:
@@ -112,10 +112,22 @@ class _HomePageState extends State<HomePage> {
   /// Ctrl+V outside a text field, and the tray's Paste: compose, filled in
   /// with the clipboard's text.
   Future<void> _composeFromClipboard() async {
-    if (composeSheetOpen) return;
+    if (_composing) return;
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     if (!mounted) return;
-    await showComposeSheet(context, text: data?.text ?? '');
+    await _compose(text: data?.text ?? '');
+  }
+
+  bool get _composing => composeSheetOpen || _opener.current is OpenedDraft;
+
+  /// Where items open in wide windows, in a sheet otherwise.
+  Future<void> _compose({String text = ''}) async {
+    if (_composing) return;
+    if (_wide) {
+      await _opener.compose(context, text: text);
+    } else {
+      await showComposeSheet(context, text: text);
+    }
   }
 
   /// Text fields keep Ctrl+V for themselves.
@@ -126,9 +138,9 @@ class _HomePageState extends State<HomePage> {
 
   void _onOpenedItem() {
     setState(() {});
-    if (_opener.current case final opened?) {
-      _cursor.follow(opened.item.id);
-    } else {
+    if (_opener.currentItem case final item?) {
+      _cursor.follow(item.id);
+    } else if (_opener.current == null) {
       // The closed item had the focus; the shortcuts need it here.
       _focusCards();
     }
@@ -142,7 +154,7 @@ class _HomePageState extends State<HomePage> {
 
   late final _shortcuts = <ShortcutActivator, VoidCallback>{
     commandKey(LogicalKeyboardKey.keyF): _openSearch,
-    commandKey(LogicalKeyboardKey.keyN): () => showComposeSheet(context),
+    commandKey(LogicalKeyboardKey.keyN): _compose,
   };
 
   late final _wideShortcuts = <ShortcutActivator, VoidCallback>{
@@ -360,6 +372,7 @@ class _HomePageState extends State<HomePage> {
             child: RefreshIndicator(
               onRefresh: () => syncNowAndReport(context),
               child: HomeDropTarget(
+                enabled: _opener.current is! OpenedDraft,
                 child: Focus(
                   focusNode: _cardsFocus,
                   canRequestFocus: wide,
@@ -449,7 +462,7 @@ class _HomePageState extends State<HomePage> {
                   floatingActionButton: wide || opened
                       ? null
                       : FloatingActionButton(
-                          onPressed: () => showComposeSheet(context),
+                          onPressed: _compose,
                           child: const Icon(Icons.add),
                         ),
                 ),
@@ -469,10 +482,7 @@ class _HomePageState extends State<HomePage> {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        HomeSidebar(
-          onNew: () => showComposeSheet(context),
-          onSettings: _openSettings,
-        ),
+        HomeSidebar(onNew: _compose, onSettings: _openSettings),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,

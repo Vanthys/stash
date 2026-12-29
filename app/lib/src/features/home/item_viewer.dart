@@ -232,7 +232,7 @@ class _ItemViewerState extends State<ItemViewer> {
         Padding(
           // As in the viewer, so starting an edit doesn't move the text.
           padding: widget.textPadding + const EdgeInsets.only(top: 8),
-          child: _NoteTextScale(
+          child: NoteTextScale(
             child: NoteSourceField(
               controller: _controller.text!,
               child: TextField(
@@ -465,7 +465,7 @@ class _ItemViewerState extends State<ItemViewer> {
 
   Widget _textBody(ItemView item) {
     if (item.kind != ItemKind.link) {
-      return _NoteTextScale(child: NoteMarkdownSliver(data: item.text));
+      return NoteTextScale(child: NoteMarkdownSliver(data: item.text));
     }
     final uri = Uri.tryParse(item.text.trim());
     return SliverToBoxAdapter(
@@ -493,10 +493,10 @@ class _ItemViewerState extends State<ItemViewer> {
 
 /// Scales the text below it by the note size from [ThemeSettings], on top of
 /// the system's text size. Formulas follow, as they size from it too.
-class _NoteTextScale extends StatelessWidget {
+class NoteTextScale extends StatelessWidget {
   final Widget child;
 
-  const _NoteTextScale({required this.child});
+  const NoteTextScale({super.key, required this.child});
 
   @override
   Widget build(BuildContext context) {

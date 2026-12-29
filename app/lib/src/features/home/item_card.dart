@@ -225,7 +225,7 @@ class ItemCard extends StatelessWidget {
     final service = context.read<ItemsModel>();
     final progress = service.transferProgress(item.id);
     final opened = context.select<ItemOpener?, bool>(
-      (opener) => opener?.current?.item.id == item.id,
+      (opener) => opener?.currentItem?.id == item.id,
     );
     final scheme = Theme.of(context).colorScheme;
     return Card(

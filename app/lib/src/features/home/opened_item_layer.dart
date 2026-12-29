@@ -8,6 +8,7 @@ import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/ui/shortcuts.dart';
 import '../../core/widgets/title_bar.dart';
+import '../compose/compose_pane.dart';
 import 'attachment_viewer.dart';
 import 'card_cursor.dart';
 import 'home_sidebar.dart' show placeTitle;
@@ -121,7 +122,7 @@ class OpenedItemLayer extends StatelessWidget {
 }
 
 class _OpenedItemView extends StatefulWidget {
-  final OpenedItem opened;
+  final Opened opened;
   final ItemPlace place;
   final bool wide;
   final double width;
@@ -167,36 +168,33 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
 
   /// Leaves fullscreen first, then the edit, then the item.
   void _onEscape() {
-    final edit = widget.opened.edit;
     if (_isPage) {
       context.read<DesktopLayout>().exitFullscreen();
-    } else if (edit.editing) {
+    } else if (widget.opened case OpenedItem(:final edit) when edit.editing) {
       edit.leaveEditing(context);
     } else {
       _close();
     }
   }
 
-  ItemView get _item => widget.opened.item;
-
   /// The next or previous card's item, in the same place.
-  void _openNext(int step) {
-    final next = context.read<CardCursor>().itemFrom(_item.id, step);
+  void _openNext(ItemView item, int step) {
+    final next = context.read<CardCursor>().itemFrom(item.id, step);
     if (next != null) openItem(context, next);
   }
 
-  Future<void> _remove() async {
-    if (await confirmRemoveItem(context, _item.id) && mounted) _close();
+  Future<void> _remove(ItemView item) async {
+    if (await confirmRemoveItem(context, item.id) && mounted) _close();
   }
 
-  late final _keys = <ShortcutActivator, VoidCallback>{
+  Map<ShortcutActivator, VoidCallback> _keys(ItemView item) => {
     const SingleActivator(LogicalKeyboardKey.keyE): () =>
-        openItem(context, _item, edit: true),
-    for (final key in deleteKeys) SingleActivator(key): _remove,
+        openItem(context, item, edit: true),
+    for (final key in deleteKeys) SingleActivator(key): () => _remove(item),
     const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true): () =>
-        _openNext(1),
+        _openNext(item, 1),
     const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): () =>
-        _openNext(-1),
+        _openNext(item, -1),
   };
 
   KeyEventResult _onKey(FocusNode _, KeyEvent event) {
@@ -204,39 +202,45 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
       if (event is KeyDownEvent) _onEscape();
       return KeyEventResult.handled;
     }
-    // An edit needs the rest for itself.
-    if (!widget.wide || widget.opened.edit.editing) {
-      return KeyEventResult.ignored;
-    }
-    return runShortcut(_keys, event);
+    return switch (widget.opened) {
+      OpenedItem(:final item, :final edit) when widget.wide && !edit.editing =>
+        runShortcut(_keys(item), event),
+      // Writing needs the rest for itself.
+      _ => KeyEventResult.ignored,
+    };
   }
 
   @override
   Widget build(BuildContext context) {
-    final OpenedItem(:item, :attachmentOnly, :edit) = widget.opened;
+    final textPadding = EdgeInsets.symmetric(horizontal: _margin, vertical: 16);
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
       onKeyEvent: _onKey,
       child: FocusScope(
         node: _focus,
-        child: attachmentOnly
-            ? AttachmentViewer(
-                itemId: item.id,
-                attachments: item.attachments,
-                frame: _frame,
-              )
-            : ItemViewer(
-                item: item,
-                controller: edit,
-                frame: _frame,
-                onClose: _close,
-                textPadding: EdgeInsets.symmetric(
-                  horizontal: _margin,
-                  vertical: 16,
-                ),
-                quietStatus: _isPage,
-              ),
+        child: switch (widget.opened) {
+          OpenedDraft(:final draft) => ComposePane(
+            draft: draft,
+            frame: _frame,
+            onAdded: context.read<ItemOpener>().done,
+            textPadding: textPadding,
+            namesPlace: _isPage,
+          ),
+          OpenedItem(:final item, attachmentOnly: true) => AttachmentViewer(
+            itemId: item.id,
+            attachments: item.attachments,
+            frame: _frame,
+          ),
+          OpenedItem(:final item, :final edit) => ItemViewer(
+            item: item,
+            controller: edit,
+            frame: _frame,
+            onClose: _close,
+            textPadding: textPadding,
+            quietStatus: _isPage,
+          ),
+        },
       ),
     );
   }
@@ -303,7 +307,12 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
             onPressed: _close,
           );
     // On a page, a note's own heading is title enough.
-    final titled = !_isPage || widget.opened.item.attachments.isNotEmpty;
+    final titled =
+        !_isPage ||
+        switch (widget.opened) {
+          OpenedItem(:final item) => item.attachments.isNotEmpty,
+          OpenedDraft() => true,
+        };
     // Lets the window be dragged by it.
     final title = IgnorePointer(
       child: DefaultTextStyle.merge(

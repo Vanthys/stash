@@ -18,6 +18,7 @@ import 'package:stash/src/core/services/tray_service.dart';
 import 'package:stash/src/core/services/update_checker.dart';
 import 'package:stash/src/core/services/window_chrome.dart';
 import 'package:stash/src/core/theme.dart';
+import 'package:stash/src/features/compose/compose_pane.dart';
 import 'package:stash/src/features/home/card_cursor.dart';
 import 'package:stash/src/features/home/group_badge.dart';
 import 'package:stash/src/features/home/group_card.dart';
@@ -74,6 +75,20 @@ class _FakeItems extends ItemsModel {
     ];
     notifyListeners();
   }
+
+  @override
+  Future<void> addItem({
+    String text = '',
+    List<NewAttachment> files = const [],
+    String? groupId,
+    Duration? ttl,
+  }) async {
+    added.add((text, files.length, groupId, ttl));
+    onUpsert(_item('new', text: text, groupId: groupId));
+    setQuery(query);
+  }
+
+  final added = <(String, int, String?, Duration?)>[];
 
   @override
   Future<bool> editText(String id, String text) async {
@@ -659,7 +674,7 @@ void main() {
       LogicalKeyboardKey.keyN,
       holding: LogicalKeyboardKey.controlLeft,
     );
-    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.byType(ComposePane), findsOneWidget);
     expect(items.items, hasLength(4));
   }, variant: onLinux);
 
@@ -695,6 +710,109 @@ void main() {
       holding: LogicalKeyboardKey.shiftLeft,
     );
     expect(find.text('Open link'), findsOneWidget);
+  }, variant: onLinux);
+
+  Future<void> newItem(WidgetTester tester) => _press(
+    tester,
+    LogicalKeyboardKey.keyN,
+    holding: LogicalKeyboardKey.controlLeft,
+  );
+
+  testWidgets('a new item is written where items open, and joins the group', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    items.openGroup('kitchen');
+    await tester.pumpAndSettle();
+    await newItem(tester);
+    expect(find.text('New item in Kitchen'), findsOneWidget);
+    final add = find.widgetWithText(FilledButton, 'Add');
+    expect(tester.widget<FilledButton>(add).onPressed, isNull);
+
+    tester.testTextInput.enterText('Buy leeks');
+    final draft = tester.widget<ComposePane>(find.byType(ComposePane)).draft;
+    draft.addFiles([
+      for (final name in ['a.txt', 'b.txt'])
+        NewAttachment.fromFile(name: name, readBytes: () async => Uint8List(0)),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Separate items'), findsOneWidget);
+    await tester.tap(find.byTooltip('Delete').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Separate items'), findsNothing);
+    await tester.tap(find.text('Burn after a while'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Burn after 1 hour'));
+    await tester.pumpAndSettle();
+    expect(find.text('Burns after 1 hour'), findsOneWidget);
+
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(items.added, [
+      ('Buy leeks', 1, 'kitchen', const Duration(hours: 1)),
+    ]);
+    expect(find.byType(ComposePane), findsNothing);
+    expect(find.byType(AlertDialog), findsNothing);
+    // The change's delayed query.
+    await tester.pump(const Duration(milliseconds: 250));
+  }, variant: onLinux);
+
+  testWidgets('a new item can be added by keyboard, or dropped', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    await newItem(tester);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(find.byType(ComposePane), findsNothing, reason: 'it was empty');
+
+    await newItem(tester);
+    tester.testTextInput.enterText('One');
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(find.text('Discard this item?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('One'), findsOneWidget);
+    await _press(
+      tester,
+      LogicalKeyboardKey.enter,
+      holding: LogicalKeyboardKey.controlLeft,
+    );
+    expect(items.added, [('One', 0, null, null)]);
+
+    // The keys are back with the cards.
+    await _press(tester, LogicalKeyboardKey.arrowRight);
+    expect(_cursor(tester), isNotNull);
+    await tester.pump(const Duration(milliseconds: 250));
+  }, variant: onLinux);
+
+  testWidgets('a new item goes along to fullscreen and a narrow window', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    await newItem(tester);
+    tester.testTextInput.enterText('Long note');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Fullscreen'));
+    await tester.pumpAndSettle();
+    expect(find.text('Long note'), findsOneWidget);
+    await newItem(tester);
+    expect(find.text('Long note'), findsOneWidget, reason: 'one at a time');
+    tester.view.physicalSize = const Size(700, 800);
+    await tester.pumpAndSettle();
+    expect(find.text('Long note'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    await tester.pumpAndSettle();
+    expect(items.added, hasLength(1));
+
+    await newItem(tester);
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.byType(ComposePane), findsNothing);
+    await tester.enterText(find.byType(TextField), 'Sheet');
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(items.added.last, ('Sheet', 0, null, null));
+    await tester.pump(const Duration(milliseconds: 250));
   }, variant: onLinux);
 
   testWidgets('a narrow window has no pins to set', (tester) async {
