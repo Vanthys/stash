@@ -23,7 +23,7 @@ class _LeaveTileState extends State<LeaveTile> {
     final navigator = Navigator.of(context, rootNavigator: true);
     final confirmed = await confirm(
       context,
-      icon: Icons.logout,
+      icon: Icons.logout_outlined,
       title: 'Leave this stash?',
       content:
           'Your other devices are told that this device left, and its identity, keys, relay settings and '
@@ -66,7 +66,7 @@ class _LeaveTileState extends State<LeaveTile> {
               dimension: 24,
               child: CircularProgressIndicator(strokeWidth: 2),
             )
-          : Icon(Icons.logout, color: color),
+          : Icon(Icons.logout_outlined, color: color),
       title: Text('Leave stash', style: TextStyle(color: color)),
       subtitle: const Text(
         'Removes this device from its stash and deletes the items on it',

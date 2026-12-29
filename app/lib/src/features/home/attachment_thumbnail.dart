@@ -151,11 +151,7 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
           ),
           if (kind == ItemKind.video)
             const Center(
-              child: Icon(
-                Icons.play_circle_fill,
-                size: 36,
-                color: Colors.white70,
-              ),
+              child: Icon(Icons.play_circle, size: 36, color: Colors.white70),
             ),
         ],
       ),

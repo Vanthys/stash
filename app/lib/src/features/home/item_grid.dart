@@ -318,7 +318,7 @@ class _PendingItemCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Icon(Icons.attach_file, size: 28),
+            const Icon(Icons.insert_drive_file_outlined, size: 28),
             const SizedBox(height: 8),
             Expanded(
               child: Text(

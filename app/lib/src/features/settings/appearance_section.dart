@@ -31,17 +31,17 @@ class AppearanceBody extends StatelessWidget {
               ButtonSegment(
                 value: ThemeMode.system,
                 label: Text('System'),
-                icon: Icon(Icons.brightness_auto),
+                icon: Icon(Icons.brightness_auto_outlined),
               ),
               ButtonSegment(
                 value: ThemeMode.light,
                 label: Text('Light'),
-                icon: Icon(Icons.light_mode),
+                icon: Icon(Icons.light_mode_outlined),
               ),
               ButtonSegment(
                 value: ThemeMode.dark,
                 label: Text('Dark'),
-                icon: Icon(Icons.dark_mode),
+                icon: Icon(Icons.dark_mode_outlined),
               ),
             ],
             selected: {settings.amoled ? ThemeMode.dark : settings.themeMode},
@@ -72,7 +72,7 @@ class AppearanceBody extends StatelessWidget {
                 _Swatch(
                   tooltip: 'System colors',
                   color: lightDynamic.primary,
-                  icon: Icons.auto_awesome,
+                  icon: Icons.auto_awesome_outlined,
                   selected: settings.useSystemColors,
                   onTap: () => settings.setUseSystemColors(true),
                 ),

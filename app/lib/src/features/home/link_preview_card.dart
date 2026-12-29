@@ -58,13 +58,13 @@ class _Favicon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final url = this.url;
-    if (url == null) return Icon(Icons.public, size: size);
+    if (url == null) return Icon(Icons.language, size: size);
     return Image.network(
       url.toString(),
       width: size,
       height: size,
       errorBuilder: (context, error, stackTrace) =>
-          Icon(Icons.public, size: size),
+          Icon(Icons.language, size: size),
     );
   }
 }

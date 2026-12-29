@@ -54,7 +54,9 @@ class _RelayFieldsState extends State<RelayFields> {
             border: const OutlineInputBorder(),
             suffixIcon: IconButton(
               icon: Icon(
-                _obscurePassphrase ? Icons.visibility_off : Icons.visibility,
+                _obscurePassphrase
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined,
               ),
               onPressed: () =>
                   setState(() => _obscurePassphrase = !_obscurePassphrase),
