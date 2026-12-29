@@ -3,9 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/ui/corners.dart';
+import '../../core/ui/platform.dart';
 import '../../core/widgets/title_bar.dart';
-import '../../core/services/app_log.dart';
-import '../../core/services/link_preview.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/services/theme_settings.dart';
 import '../../core/services/tray_service.dart';
@@ -39,7 +38,6 @@ class _SettingsPageState extends State<SettingsPage> {
     SettingsGroup group,
     StashService service,
     ThemeSettings theme,
-    LinkPreviewService links,
   ) {
     switch (group) {
       case SettingsGroup.appearance:
@@ -50,17 +48,17 @@ class _SettingsPageState extends State<SettingsPage> {
                 ThemeMode.light => 'Light',
                 ThemeMode.dark => 'Dark',
               };
-        return '$mode · ${theme.useSystemColors ? 'system colors' : '${theme.accent.label} accent'}';
+        return '$mode, ${theme.useSystemColors ? 'system colors' : '${theme.accent.label.toLowerCase()} accent'}';
       case SettingsGroup.sync:
         if (!service.hasRelay) {
           return service.sync.lanSyncOn
-              ? 'No relay · syncs on this network'
-              : 'No relay · items stay on this device';
+              ? 'No relay, syncs on this network'
+              : 'No relay, items stay on this device';
         }
         if (service.sync.syncError != null) {
-          return 'Relay problem · tap for details';
+          return 'Relay problem, $tapVerb for details';
         }
-        return 'Relay configured · background sync ${service.sync.backgroundSyncOn ? 'on' : 'off'}';
+        return 'Relay configured, background sync ${service.sync.backgroundSyncOn ? 'on' : 'off'}';
       case SettingsGroup.devices:
         final count = service.devices.members.length;
         final pending = service.devices.members
@@ -68,52 +66,41 @@ class _SettingsPageState extends State<SettingsPage> {
               (m) => !m.isSelf && service.devices.isPendingMember(m.deviceId),
             )
             .length;
-        return '$count device${count == 1 ? '' : 's'}${pending > 0 ? ' · $pending waiting to connect' : ''}';
-      case SettingsGroup.links:
-        return links.enabled ? 'On' : 'Off';
+        return '$count device${count == 1 ? '' : 's'}${pending > 0 ? ', $pending waiting to connect' : ''}';
       case SettingsGroup.desktop:
         final tray = context.read<TrayService>();
         final name = defaultTargetPlatform == TargetPlatform.macOS
             ? 'Menu bar'
             : 'Tray';
         if (!tray.available || !tray.enabled) return 'Window and $name';
-        return tray.closeToTray ? '$name on · keeps running' : '$name on';
-      case SettingsGroup.logs:
-        final n = AppLog.instance.entries.length;
-        return n == 0 ? 'Nothing logged yet' : '$n entries';
-      case SettingsGroup.debug:
-        return 'Diagnostics and maintenance';
-      case SettingsGroup.updates:
-        return updatesSummary(context.read<UpdateChecker>());
+        return tray.closeToTray ? '$name on, keeps running' : '$name on';
+      case SettingsGroup.troubleshooting:
+        return 'Diagnostics and logs';
       case SettingsGroup.about:
-        return 'Version, source and licenses';
-      case SettingsGroup.leave:
-        return 'Remove this device from its stash and start over';
+        return updatesSummary(context.read<UpdateChecker>());
     }
   }
 
   Widget _tile(
     SettingsGroup group,
     StashService service,
-    ThemeSettings theme,
-    LinkPreviewService links, {
+    ThemeSettings theme, {
     required bool selected,
     required VoidCallback onTap,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    final danger = group == SettingsGroup.leave;
     final warn =
         group == SettingsGroup.sync &&
         service.hasRelay &&
         service.sync.syncError != null;
-    final color = danger || warn ? scheme.error : null;
+    final color = warn ? scheme.error : null;
     return ListTile(
       leading: Icon(group.icon, color: color),
       title: Text(
         group.title,
         style: color == null ? null : TextStyle(color: color),
       ),
-      subtitle: Text(_summary(group, service, theme, links)),
+      subtitle: Text(_summary(group, service, theme)),
       selected: selected,
       selectedTileColor: scheme.secondaryContainer,
       selectedColor: scheme.onSecondaryContainer,
@@ -165,8 +152,7 @@ class _SettingsPageState extends State<SettingsPage> {
     context.watch<SyncModel>();
     context.watch<DevicesModel>();
     final theme = context.watch<ThemeSettings>();
-    final links = context.watch<LinkPreviewService>();
-    // For the updates summary.
+    // For the summary of About.
     context.watch<UpdateChecker>();
     // For the tray summary.
     if (TrayService.platformHasTray) context.watch<TrayService>();
@@ -188,7 +174,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 group,
                 service,
                 theme,
-                links,
                 selected: wide && group == _selected,
                 onTap: wide
                     ? () => setState(() => _selected = group)

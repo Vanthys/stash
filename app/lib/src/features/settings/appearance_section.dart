@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../core/icon/design.dart' show IconTint;
 import '../../core/icon/render.dart';
 import '../../core/services/app_icon.dart';
+import '../../core/services/link_preview.dart';
 import '../../core/services/theme_settings.dart';
 import '../../core/ui/corners.dart';
 
@@ -89,7 +90,27 @@ class AppearanceBody extends StatelessWidget {
         ),
         if (AppIcon.supported) const _IconPicker(),
         const SizedBox(height: 16),
+        const _LinkPreviewsSwitch(),
+        const SizedBox(height: 16),
       ],
+    );
+  }
+}
+
+class _LinkPreviewsSwitch extends StatelessWidget {
+  const _LinkPreviewsSwitch();
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = context.watch<LinkPreviewService>();
+    return SwitchListTile(
+      title: const Text('Link previews'),
+      subtitle: const Text(
+        'Shows the title and image of links. This device asks the linked site '
+        'for them as soon as the item is shown, even if you never open it.',
+      ),
+      value: settings.enabled,
+      onChanged: settings.setEnabled,
     );
   }
 }

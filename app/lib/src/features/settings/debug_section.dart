@@ -7,8 +7,6 @@ import 'package:provider/provider.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/ui/actions.dart';
 import '../../core/ui/fonts.dart';
-import '../../core/ui/snack.dart';
-import '../../core/utils/describe_error.dart';
 
 /// Never shows the relay passphrase or key material.
 class DebugBody extends StatefulWidget {
@@ -63,15 +61,6 @@ class _DebugBodyState extends State<DebugBody> {
     ];
   }
 
-  Future<void> _run(String what, Future<String> Function() action) async {
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      messenger.showMessage(await action());
-    } catch (e) {
-      messenger.showMessage('$what failed: ${describeError(e)}');
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final service = context.watch<StashService>();
@@ -99,29 +88,14 @@ class _DebugBodyState extends State<DebugBody> {
               ),
             ),
           const SizedBox(height: 16),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              FilledButton.tonalIcon(
-                onPressed: () async {
-                  final text = rows.map((r) => '${r.$1}: ${r.$2}').join('\n');
-                  await copyText(context, text, message: 'Diagnostics copied');
-                },
-                icon: const Icon(Icons.copy),
-                label: const Text('Copy diagnostics'),
-              ),
-              OutlinedButton.icon(
-                onPressed: service.sync.syncing
-                    ? null
-                    : () => _run('Sync', () async {
-                        await service.sync.syncNow();
-                        return 'Sync finished';
-                      }),
-                icon: const Icon(Icons.sync),
-                label: const Text('Sync now'),
-              ),
-            ],
+          FilledButton.tonalIcon(
+            onPressed: () => copyText(
+              context,
+              rows.map((r) => '${r.$1}: ${r.$2}').join('\n'),
+              message: 'Diagnostics copied',
+            ),
+            icon: const Icon(Icons.copy),
+            label: const Text('Copy diagnostics'),
           ),
         ],
       ),

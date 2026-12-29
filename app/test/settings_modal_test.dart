@@ -233,8 +233,8 @@ void main() {
 
   testWidgets('leaving the stash closes it', (tester) async {
     await _open(tester);
-    await _tap(tester, _group('Leave stash'));
-    await _tap(tester, find.text('Leave stash and start over'));
+    await _tap(tester, _group('Devices'));
+    await _tap(tester, find.text('Leave stash'));
     await _tap(tester, find.text('Leave stash').last);
     expect(_stash.left, isTrue);
     expect(_modal, findsNothing);

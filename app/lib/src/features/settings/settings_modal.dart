@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/services/update_checker.dart';
 import '../../core/ui/corners.dart';
 import '../../core/ui/leave_guard.dart';
 import '../../core/widgets/sidebar_tile.dart';
@@ -177,6 +178,7 @@ class _SettingsModalState extends State<SettingsModal> {
     final scheme = Theme.of(context).colorScheme;
     final service = context.watch<StashService>();
     context.watch<SyncModel>();
+    final update = context.watch<UpdateChecker>().available;
     final relayProblem = service.hasRelay && service.sync.syncError != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -208,10 +210,18 @@ class _SettingsModalState extends State<SettingsModal> {
                   label: group.title,
                   collapsed: collapsed,
                   selected: group == _group,
-                  color:
-                      group == SettingsGroup.leave ||
-                          group == SettingsGroup.sync && relayProblem
+                  color: group == SettingsGroup.sync && relayProblem
                       ? scheme.error
+                      : null,
+                  trailing: group == SettingsGroup.about && update != null
+                      ? Tooltip(
+                          message: '${update.version} available',
+                          child: Icon(
+                            Icons.system_update_outlined,
+                            size: 16,
+                            color: scheme.primary,
+                          ),
+                        )
                       : null,
                   onTap: () => _select(group),
                 ),

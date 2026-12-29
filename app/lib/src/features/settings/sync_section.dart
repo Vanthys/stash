@@ -7,6 +7,7 @@ import '../../core/services/update_checker.dart';
 import '../../core/ui/actions.dart';
 import '../../core/ui/confirm.dart';
 import '../../core/ui/corners.dart';
+import '../../core/ui/platform.dart';
 import '../../core/ui/snack.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
@@ -41,15 +42,16 @@ class _RelayStatus extends StatelessWidget {
       icon = Icons.cloud_off_outlined;
       title = 'No relay configured';
       detail = service.sync.lanSyncOn
-          ? 'Devices sync when they share a network. Tap to add a relay for '
+          ? 'Devices sync when they share a network. $tapVerbCapital to add a relay for '
                 'syncing from anywhere.'
-          : 'Items stay on this device and nothing syncs. Tap to add a relay.';
+          : 'Items stay on this device and nothing syncs. $tapVerbCapital to add a relay.';
       background = scheme.surfaceContainerHighest;
       foreground = scheme.onSurface;
     } else if (service.sync.relayPassphraseRejected) {
       icon = Icons.key_off_outlined;
       title = 'Passphrase not accepted';
-      detail = "The relay doesn't accept this device's passphrase. Tap to change it.";
+      detail =
+          "The relay doesn't accept this device's passphrase. $tapVerbCapital to change it.";
       background = scheme.errorContainer;
       foreground = scheme.onErrorContainer;
     } else if (service.sync.syncError != null) {
@@ -146,14 +148,17 @@ class _SyncSection extends StatelessWidget {
           subtitle: lastSync == null
               ? const Text('Never synced yet')
               : Text(
-                  'Last: ${path == SyncPathView.direct ? 'direct' : 'relay'} · '
-                  '${summary?.applied ?? 0} applied, ${summary?.rejected ?? 0} rejected · '
-                  '${formatRelative(lastSync)}'
+                  'Last synced ${formatRelative(lastSync)}, '
+                  '${path == SyncPathView.direct ? 'directly' : 'through the relay'}\n'
+                  '${summary?.applied ?? 0} applied, ${summary?.rejected ?? 0} rejected'
                   '${(summary?.incompatible ?? 0) > 0 ? '\n${summary!.incompatible} from a device on another version, update the apps to match${updateAvailable ? '. An update is available.' : ''}' : ''}',
                 ),
           trailing: service.syncing
-              ? const CircularProgressIndicator()
-              : const Icon(Icons.chevron_right),
+              ? const SizedBox.square(
+                  dimension: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : null,
           onTap: service.syncing ? null : () => syncNowAndReport(context),
         ),
         if (context.watch<StashService>().hasRelay)
@@ -215,7 +220,7 @@ class _SyncSection extends StatelessWidget {
         title: 'Turn off background sync?',
         content:
             "Your other devices won't count on this one reading the relay. "
-            'It gets their changes when you tap Sync now or when both are on '
+            'It gets their changes when you $tapVerb Sync now or when both are on '
             'the same network, so it can fall behind.',
         confirmLabel: 'Turn off',
       );

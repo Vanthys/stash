@@ -23,9 +23,8 @@ class LogsBody extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      count == 0
-                          ? 'No entries'
-                          : '$count entries · newest first',
+                      'Logs',
+                      style: Theme.of(context).textTheme.labelLarge,
                     ),
                   ),
                   TextButton.icon(
@@ -48,10 +47,13 @@ class LogsBody extends StatelessWidget {
                   ),
                 ],
               ),
+              Text(
+                count == 0
+                    ? 'Nothing logged yet'
+                    : '$count ${count == 1 ? 'entry' : 'entries'}, newest first',
+              ),
               const SizedBox(height: 8),
-              if (count == 0)
-                const Text('Nothing has been logged yet.')
-              else
+              if (count > 0)
                 SelectableText(
                   log.text,
                   style: const TextStyle(
