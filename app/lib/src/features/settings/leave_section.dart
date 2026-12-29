@@ -18,7 +18,8 @@ class _LeaveSectionState extends State<LeaveSection> {
 
   Future<void> _confirmAndLeave() async {
     final service = context.read<StashService>();
-    final navigator = Navigator.of(context);
+    // The app's, not the one inside the settings modal.
+    final navigator = Navigator.of(context, rootNavigator: true);
     final confirmed = await confirm(
       context,
       icon: Icons.logout,

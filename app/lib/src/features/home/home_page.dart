@@ -15,6 +15,7 @@ import '../../core/services/stash_service.dart';
 import '../../core/services/update_checker.dart';
 import '../../core/services/tray_service.dart';
 import '../compose/compose.dart';
+import '../settings/settings_modal.dart';
 import '../settings/settings_page.dart';
 import '../settings/updates_section.dart';
 import '../settings/whats_new.dart';
@@ -152,9 +153,13 @@ class _HomePageState extends State<HomePage> {
     if (!_focus.hasPrimaryFocus) _focus.requestFocus();
   }
 
+  /// The settings are in front of everything.
+  bool _inSettings = false;
+
   late final _shortcuts = <ShortcutActivator, VoidCallback>{
     commandKey(LogicalKeyboardKey.keyF): _openSearch,
     commandKey(LogicalKeyboardKey.keyN): _compose,
+    commandKey(LogicalKeyboardKey.comma): _openSettings,
   };
 
   late final _wideShortcuts = <ShortcutActivator, VoidCallback>{
@@ -282,9 +287,17 @@ class _HomePageState extends State<HomePage> {
     service.setQuery(service.query.cleared());
   }
 
-  void _openSettings({bool focusRelay = false}) => Navigator.of(context).push(
-    MaterialPageRoute(builder: (_) => SettingsPage(focusRelay: focusRelay)),
-  );
+  Future<void> _openSettings({bool focusRelay = false}) async {
+    if (!_wide) {
+      await Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => SettingsPage(focusRelay: focusRelay)),
+      );
+      return;
+    }
+    setState(() => _inSettings = true);
+    await showSettingsModal(context, focusRelay: focusRelay);
+    if (mounted) setState(() => _inSettings = false);
+  }
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -372,7 +385,7 @@ class _HomePageState extends State<HomePage> {
             child: RefreshIndicator(
               onRefresh: () => syncNowAndReport(context),
               child: HomeDropTarget(
-                enabled: _opener.current is! OpenedDraft,
+                enabled: _opener.current is! OpenedDraft && !_inSettings,
                 child: Focus(
                   focusNode: _cardsFocus,
                   canRequestFocus: wide,

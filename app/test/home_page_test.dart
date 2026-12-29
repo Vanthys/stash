@@ -21,6 +21,7 @@ import 'package:stash/src/core/services/tray_service.dart';
 import 'package:stash/src/core/services/update_checker.dart';
 import 'package:stash/src/core/services/window_chrome.dart';
 import 'package:stash/src/core/theme.dart';
+import 'package:stash/src/core/widgets/sidebar_tile.dart';
 import 'package:stash/src/features/compose/burn_picker.dart';
 import 'package:stash/src/features/compose/compose_pane.dart';
 import 'package:stash/src/features/home/card_cursor.dart';
@@ -36,6 +37,8 @@ import 'package:stash/src/features/home/opened_item_layer.dart';
 import 'package:stash/src/features/home/item_grid.dart';
 import 'package:stash/src/features/home/item_opener.dart';
 import 'package:stash/src/features/home/item_viewer.dart';
+import 'package:stash/src/features/settings/settings_modal.dart';
+import 'package:stash/src/features/settings/settings_page.dart';
 
 ItemView _item(
   String id, {
@@ -209,6 +212,7 @@ Future<_FakeItems> _pump(
         ChangeNotifierProvider.value(value: session),
         ListenableProvider<ItemsModel>.value(value: items),
         ListenableProvider<SyncModel>.value(value: session.sync),
+        ListenableProvider<DevicesModel>.value(value: session.devices),
         ChangeNotifierProvider.value(value: chrome),
         ChangeNotifierProvider.value(value: theme),
         ChangeNotifierProvider.value(value: layout),
@@ -275,6 +279,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(HomeSidebar), findsNothing);
     expect(find.byType(FloatingActionButton), findsOneWidget);
+  }, variant: onLinux);
+
+  testWidgets('settings open over the cards, or as a page when narrow', (
+    tester,
+  ) async {
+    await _pump(tester);
+    Future<void> shortcut() => _press(
+      tester,
+      LogicalKeyboardKey.comma,
+      holding: LogicalKeyboardKey.controlLeft,
+    );
+    await tester.tap(_tile('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsModal), findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.escape);
+    expect(find.byType(SettingsModal), findsNothing);
+
+    // The cards have the keys back.
+    await _press(tester, LogicalKeyboardKey.arrowRight);
+    expect(_cursor(tester), isNotNull);
+    await shortcut();
+    expect(find.byType(SettingsModal), findsOneWidget);
+    await _press(tester, LogicalKeyboardKey.escape);
+
+    tester.view.physicalSize = const Size(900, 800);
+    await tester.pumpAndSettle();
+    await shortcut();
+    expect(find.byType(SettingsModal), findsNothing);
+    expect(find.byType(SettingsPage), findsOneWidget);
   }, variant: onLinux);
 
   testWidgets('a click anywhere on the search bar focuses it', (tester) async {
