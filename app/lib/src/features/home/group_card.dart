@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../core/motion.dart';
 import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/theme.dart';
 import '../../core/ui/confirm.dart';
 import '../../core/ui/corners.dart';
 import '../../core/ui/item_kind.dart';
@@ -55,19 +56,26 @@ class GroupCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final cover = members.first;
-    // The two offset cards behind make it read as a stack.
+    // The two offset cards behind make it read as a stack, closer to the
+    // page's color the further back they are.
     return Stack(
       children: [
         Positioned.fill(
           left: 8,
           right: 8,
-          child: Card(color: scheme.surfaceContainerHighest),
+          child: Card(color: scheme.surfaceContainer),
         ),
         Positioned.fill(
           top: 4,
           left: 4,
           right: 4,
-          child: Card(color: scheme.surfaceContainerHigh),
+          child: Card(
+            color: Color.lerp(
+              scheme.surfaceContainer,
+              scheme.surfaceContainerHigh,
+              0.5,
+            ),
+          ),
         ),
         Positioned.fill(
           top: 8,
@@ -181,7 +189,7 @@ class _GroupContents extends StatelessWidget {
       padding: const EdgeInsets.all(6),
       clipBehavior: Clip.hardEdge,
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest,
+        color: theme.colorScheme.inset,
         borderRadius: Corners.part,
       ),
       child: Text(

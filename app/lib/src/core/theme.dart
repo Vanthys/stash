@@ -6,6 +6,12 @@ import 'ui/menu.dart';
 import 'ui/platform.dart';
 import 'widgets/title_bar.dart' show titleBarHeight;
 
+extension InsetColor on ColorScheme {
+  /// What is set into a card. On the page's side of the card's color, so it
+  /// stands out more, not less, as hovering tints the card.
+  Color get inset => surfaceContainerLow;
+}
+
 /// `amoled` makes the dark background pure black, with containers slightly
 /// lifted so they stay distinguishable. `systemScheme` overrides `seedColor`
 /// and `variant`.

@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/theme.dart';
 import '../../core/ui/actions.dart';
 import '../../core/ui/corners.dart';
 import '../../core/ui/fonts.dart';
@@ -127,7 +128,7 @@ class _Styles {
       blockSpacing: compact ? 4 : 8,
       link: scheme.primary,
       muted: scheme.onSurfaceVariant,
-      codeBackground: scheme.surfaceContainerHighest,
+      codeBackground: compact ? scheme.inset : scheme.surfaceContainerHighest,
       border: scheme.outlineVariant,
     );
   }
