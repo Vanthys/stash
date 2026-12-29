@@ -169,7 +169,7 @@ class _JoinPanelState extends State<JoinPanel> {
                   ),
                   SizedBox(width: 12),
                   Flexible(
-                    child: Text('Waiting for another device to scan this...'),
+                    child: Text('Waiting for another device to scan this…'),
                   ),
                 ],
               ),

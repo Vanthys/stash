@@ -70,7 +70,7 @@ class _NearbyInviteSectionState extends State<NearbyInviteSection> {
       body = PairingCodeCard(
         nearby: nearby,
         title: nearby.peerName == null
-            ? 'Connecting...'
+            ? 'Connecting…'
             : 'Pairing with "${nearby.peerName}"',
       );
     } else if (nearby.pairables.isEmpty) {
@@ -225,7 +225,7 @@ class PairingCodeCard extends StatelessWidget {
             ],
             const SizedBox(height: 16),
             if (nearby.waiting)
-              const _Searching('Waiting for the other device...')
+              const _Searching('Waiting for the other device…')
             else if (code != null)
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,

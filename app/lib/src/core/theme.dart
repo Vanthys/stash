@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'ui/corners.dart';
 import 'ui/fonts.dart';
+import 'ui/menu.dart';
 import 'ui/platform.dart';
 import 'widgets/title_bar.dart' show titleBarHeight;
 
@@ -34,6 +35,7 @@ ThemeData stashTheme(
   }
   // Mobile sizes look oversized with a mouse, so desktop app bars are denser.
   final desktop = isDesktop;
+  final iconSize = desktop ? 20.0 : null;
   const control = RoundedRectangleBorder(borderRadius: Corners.control);
   const surface = RoundedRectangleBorder(borderRadius: Corners.surface);
   return ThemeData(
@@ -50,10 +52,10 @@ ThemeData stashTheme(
       toolbarHeight: desktop ? titleBarHeight : null,
       // Colors as in the Material 3 defaults, which these replace whole.
       iconTheme: desktop
-          ? IconThemeData(size: 20, color: scheme.onSurface)
+          ? IconThemeData(size: iconSize, color: scheme.onSurface)
           : null,
       actionsIconTheme: desktop
-          ? IconThemeData(size: 20, color: scheme.onSurfaceVariant)
+          ? IconThemeData(size: iconSize, color: scheme.onSurfaceVariant)
           : null,
     ),
     cardTheme: CardThemeData(
@@ -78,12 +80,24 @@ ThemeData stashTheme(
       style: TextButton.styleFrom(shape: control),
     ),
     iconButtonTheme: IconButtonThemeData(
-      style: IconButton.styleFrom(shape: control),
+      style: IconButton.styleFrom(shape: control, iconSize: iconSize),
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: SegmentedButton.styleFrom(shape: control),
     ),
-    popupMenuTheme: const PopupMenuThemeData(shape: surface),
+    // As the icon buttons, which it stands next to.
+    popupMenuTheme: PopupMenuThemeData(
+      shape: surface,
+      iconSize: iconSize,
+      iconColor: scheme.onSurfaceVariant,
+    ),
+    menuButtonTheme: MenuButtonThemeData(
+      style: MenuItemButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        minimumSize: Size(64, menuItemHeight),
+        visualDensity: VisualDensity.standard,
+      ),
+    ),
     menuTheme: const MenuThemeData(
       style: MenuStyle(shape: WidgetStatePropertyAll(surface)),
     ),

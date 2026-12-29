@@ -31,9 +31,8 @@ class PairingCode extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         TextButton.icon(
-          onPressed: () =>
-              copyText(context, code, message: 'Copied to clipboard'),
-          icon: const Icon(Icons.copy, size: 16),
+          onPressed: () => copyText(context, code),
+          icon: const Icon(Icons.copy),
           label: const Text('Copy code'),
         ),
       ],

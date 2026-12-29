@@ -137,9 +137,10 @@ class _DeviceTile extends StatelessWidget {
       context,
       title: 'Remove device?',
       content: service.isPendingMember(member.deviceId)
-          ? 'This device never finished joining. Removing it also rotates the group\'s encryption key.'
-          : 'This device will lose access to the group. The group\'s encryption key rotates immediately.',
+          ? 'This device never finished joining. Removing it also changes the stash\'s encryption key.'
+          : 'This device will lose access to the stash. The stash\'s encryption key changes right away.',
       confirmLabel: 'Remove',
+      destructive: true,
     );
     if (!confirmed || !context.mounted) return;
     // The removal drops this tile from the list before it returns.

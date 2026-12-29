@@ -209,9 +209,11 @@ class _ItemGridState extends State<ItemGrid> {
   Widget build(BuildContext context) {
     if (widget.stashEmpty) {
       _layOutCursor(const []);
-      return const _EmptyState(
+      return _EmptyState(
         child: Text(
-          'Nothing here yet. Tap + to add a note, link, or files.',
+          // Wide windows have a labelled button instead.
+          'Nothing here yet. ${widget.onOpenGroup == null ? 'Tap +' : 'Click New'} '
+          'to add a note, link, or files.',
           textAlign: TextAlign.center,
         ),
       );

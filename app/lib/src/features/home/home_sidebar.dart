@@ -369,7 +369,7 @@ class _Header extends StatelessWidget {
                   tooltip:
                       '${collapsed ? 'Expand' : 'Collapse'} sidebar '
                       '(${commandLabel('B')})',
-                  icon: const Icon(Icons.menu, size: 20),
+                  icon: const Icon(Icons.menu),
                   onPressed: context.read<DesktopLayout>().toggleSidebar,
                 ),
                 if (!collapsed) ...[
@@ -404,7 +404,6 @@ class _NewButton extends StatelessWidget {
       minimumSize: const Size(40, 40),
       padding: const EdgeInsets.symmetric(horizontal: 10),
       alignment: Alignment.centerLeft,
-      shape: RoundedRectangleBorder(borderRadius: Corners.control),
     );
     return Tooltip(
       message: 'New item (${commandLabel('N')})',

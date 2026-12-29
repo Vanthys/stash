@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/corners.dart';
+import '../../core/ui/menu.dart';
 import '../../core/utils/relative_time.dart';
 import 'compose_draft.dart';
 
@@ -155,8 +156,7 @@ class BurnChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final scheme = Theme.of(context).colorScheme;
     final ttl = draft.ttl;
     final color = ttl == null ? scheme.onSurface : scheme.onTertiaryContainer;
     final custom = ttl != null && !ttlPresets.contains(ttl);
@@ -169,14 +169,9 @@ class BurnChip extends StatelessWidget {
     return MenuAnchor(
       alignmentOffset: const Offset(0, 4),
       menuChildren: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
-          child: Text(
-            'Disappears from every device after',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(12, 4, 12, 8),
+          child: MenuHeading('Disappears from every device after'),
         ),
         for (final preset in ttlPresets)
           choice(formatTtl(preset), preset == ttl, () => draft.ttl = preset),

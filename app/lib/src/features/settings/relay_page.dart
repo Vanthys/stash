@@ -93,7 +93,7 @@ class _RelayPageState extends State<RelayPage> {
     if (_olderRelay) {
       return "Not reported";
     }
-    return _checking ? 'Checking...' : '—';
+    return _checking ? 'Checking…' : '—';
   }
 
   String get _protocolLine {
@@ -106,7 +106,7 @@ class _RelayPageState extends State<RelayPage> {
   }
 
   String get _statusLine {
-    if (_checking) return 'Checking...';
+    if (_checking) return 'Checking…';
     if (_error != null) return _error!;
     if (_health?.passphraseProblem(hasPassphrase: _private)
         case final problem?) {
@@ -225,7 +225,7 @@ class _RelayPageState extends State<RelayPage> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.refresh),
-                    label: Text(_checking ? 'Checking...' : 'Check now'),
+                    label: Text(_checking ? 'Checking…' : 'Check now'),
                   ),
                 ],
               ],
@@ -311,7 +311,7 @@ class _RelayEditPageState extends State<RelayEditPage> {
         actions: [
           TextButton(
             onPressed: !_loaded || _saving ? null : _save,
-            child: Text(_saving ? 'Saving...' : 'Save'),
+            child: Text(_saving ? 'Saving…' : 'Save'),
           ),
         ],
       ),

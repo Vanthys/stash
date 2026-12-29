@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/motion.dart';
 import '../../core/services/attachment_store.dart';
 import '../../core/services/previews.dart';
 import '../../core/services/stash_service.dart';
@@ -138,7 +139,7 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
                 );
               }
               return AnimatedSwitcher(
-                duration: const Duration(milliseconds: 250),
+                duration: Motion.medium,
                 layoutBuilder: (current, previous) => Stack(
                   fit: StackFit.expand,
                   children: [...previous, ?current],

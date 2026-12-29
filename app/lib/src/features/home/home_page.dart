@@ -569,6 +569,7 @@ class _HomePageState extends State<HomePage> {
       title: 'Reset this device?',
       content: 'Deletes all local data. Items stay on the devices still in the stash.',
       confirmLabel: 'Reset',
+      destructive: true,
     );
     if (confirmed) await stash.resetLocalData();
   }
@@ -662,7 +663,6 @@ class _CardsHeaderState extends State<_CardsHeader> {
                   if (members.isNotEmpty)
                     GroupMenu(
                       members: members,
-                      iconSize: 24,
                       onRename: () => setState(() => _renaming = groupId),
                     ),
                   const ViewMenu(),

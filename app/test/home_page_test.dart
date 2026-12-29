@@ -28,6 +28,7 @@ import 'package:stash/src/features/home/home_page.dart';
 import 'package:stash/src/features/home/home_sidebar.dart';
 import 'package:stash/src/features/home/home_top_bar.dart';
 import 'package:stash/src/features/home/item_card.dart';
+import 'package:stash/src/features/home/opened_item_layer.dart';
 import 'package:stash/src/features/home/item_grid.dart';
 import 'package:stash/src/features/home/item_viewer.dart';
 
@@ -620,7 +621,7 @@ void main() {
     await _press(tester, LogicalKeyboardKey.arrowRight);
     await _press(tester, LogicalKeyboardKey.arrowRight);
     await _press(tester, LogicalKeyboardKey.delete);
-    expect(find.text('Remove item?'), findsOneWidget);
+    expect(find.text('Delete item?'), findsOneWidget);
     await _press(tester, LogicalKeyboardKey.enter);
     expect(items.itemById('c'), isNull);
     expect(_cursor(tester), 'item:d');
@@ -677,6 +678,33 @@ void main() {
     );
     expect(find.byType(ComposePane), findsOneWidget);
     expect(items.items, hasLength(4));
+  }, variant: onLinux);
+
+  testWidgets('buttons next to each other look alike', (tester) async {
+    await _pump(tester);
+    // As painted: what a button's icon ends up with, wherever it's set.
+    (double, Color) look(Finder button) {
+      final icon = find.descendant(of: button, matching: find.byType(RichText));
+      final style = tester.widget<RichText>(icon).text.style!;
+      return (style.fontSize!, style.color!);
+    }
+
+    await tester.tap(_tile('Kitchen'));
+    await tester.pumpAndSettle();
+    final sort = look(find.byTooltip('Sort and group'));
+    expect(sort.$1, 20);
+    expect(look(find.byTooltip('More').first), sort);
+
+    await tester.tap(find.byType(ItemCard).first);
+    await tester.pumpAndSettle();
+    final header = find.byType(OpenedItemLayer);
+    for (final tooltip in ['Edit', 'Copy', 'Fullscreen', 'Close']) {
+      final button = find.descendant(
+        of: header,
+        matching: find.byTooltip(tooltip),
+      );
+      expect(look(button.last), sort, reason: tooltip);
+    }
   }, variant: onLinux);
 
   testWidgets('a card shows its actions on hover and its menu on right-click', (

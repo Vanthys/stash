@@ -396,12 +396,7 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
   }
 
   Widget _viewButton(String tooltip, IconData icon, VoidCallback onPressed) =>
-      IconButton(
-        tooltip: tooltip,
-        icon: Icon(icon, size: 20),
-        color: Theme.of(context).colorScheme.onSurfaceVariant,
-        onPressed: onPressed,
-      );
+      IconButton(tooltip: tooltip, icon: Icon(icon), onPressed: onPressed);
 
   static const _places = [
     (ItemPlace.modal, Icons.web_asset_outlined, 'Show over the cards'),

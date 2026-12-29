@@ -71,7 +71,7 @@ class ItemDropTarget extends StatelessWidget {
                 ? null
                 : Border.all(
                     color: Theme.of(context).colorScheme.primary,
-                    width: 3,
+                    width: 2,
                   ),
           ),
           child: child,

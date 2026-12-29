@@ -91,7 +91,7 @@ class _ComposeSheetState extends State<_ComposeSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Add to stash', style: Theme.of(context).textTheme.titleLarge),
+          Text('New item', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 16),
           // Scrolls between the title and Add, so many attachments can't push Add off screen.
           Flexible(
@@ -111,7 +111,7 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                       maxLines: 8,
                       autofocus: true,
                       decoration: const InputDecoration(
-                        hintText: 'Write a note or paste a link...',
+                        hintText: 'Write a note or paste a link…',
                         border: OutlineInputBorder(),
                       ),
                     ),
@@ -150,7 +150,7 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                   if (files.length > 1)
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('Add as separate items'),
+                      title: const Text('Separate items'),
                       subtitle: const Text(
                         'Each file becomes its own item, grouped together',
                       ),
@@ -205,7 +205,12 @@ class _ComposeSheetState extends State<_ComposeSheet> {
           const SizedBox(height: 16),
           FilledButton(
             onPressed: busy ? null : _submit,
-            child: busy ? const CircularProgressIndicator() : const Text('Add'),
+            child: busy
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Text('Add'),
           ),
         ],
       ),

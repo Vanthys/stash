@@ -17,6 +17,7 @@ import 'attachment_viewer.dart';
 import 'burn_badge.dart';
 import 'group_card.dart';
 import 'item_opener.dart';
+import 'item_status.dart';
 import 'item_viewer.dart';
 import 'link_preview_card.dart';
 import 'note_markdown.dart';
@@ -167,17 +168,18 @@ class ItemCard extends StatelessWidget {
           : Theme.of(context).colorScheme.error,
     );
     if (synced) {
-      return Tooltip(message: 'Sent to the group', child: icon);
+      return Tooltip(message: syncedNote, child: icon);
     }
     return Tooltip(
-      message: 'Local only — tap to retry',
+      message: retrySyncNote,
       child: InkWell(onTap: () => service.retrySyncItem(item.id), child: icon),
     );
   }
 
   Widget _actionsMenu(BuildContext context) {
     return PopupMenuButton<VoidCallback>(
-      icon: Icon(Icons.more_vert, size: cardActionIconSize),
+      icon: const Icon(Icons.more_vert),
+      iconSize: cardActionIconSize,
       padding: EdgeInsets.zero,
       style: cardMenuStyle,
       tooltip: 'More',
@@ -434,8 +436,10 @@ Future<bool> confirmRemoveItem(BuildContext context, String id) async {
   final service = context.read<ItemsModel>();
   final confirmed = await confirm(
     context,
-    title: 'Remove item?',
-    confirmLabel: 'Remove',
+    title: 'Delete item?',
+    content: 'It is deleted on every device.',
+    confirmLabel: 'Delete',
+    destructive: true,
     enterConfirms: true,
   );
   if (confirmed) await service.removeItem(id);

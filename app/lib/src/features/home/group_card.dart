@@ -104,7 +104,7 @@ class GroupCard extends StatelessWidget {
                     Row(
                       children: [
                         Icon(
-                          Icons.layers_outlined,
+                          Icons.folder_outlined,
                           size: 14,
                           color: scheme.onSurfaceVariant,
                         ),
@@ -341,7 +341,7 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
                     ),
                     PanelDrop.stay => Border.all(
                       color: scheme.primary.withValues(alpha: 0.5),
-                      width: 1.5,
+                      width: 2,
                     ),
                   },
                 ),
@@ -376,7 +376,7 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
           child: Row(
             children: [
               const SizedBox(width: 6),
-              Icon(Icons.layers_outlined, size: 18, color: onColor),
+              Icon(Icons.folder_outlined, size: 18, color: onColor),
               const SizedBox(width: 8),
               // One Expanded for title and badge, so the buttons end at the right edge.
               Expanded(
@@ -458,7 +458,7 @@ class GroupMenu extends StatelessWidget {
   final List<ItemView> members;
 
   /// [style] lets it match an icon button next to it.
-  final double iconSize;
+  final double? iconSize;
   final Color? color;
   final ButtonStyle? style;
 
@@ -468,7 +468,7 @@ class GroupMenu extends StatelessWidget {
   const GroupMenu({
     super.key,
     required this.members,
-    this.iconSize = 18,
+    this.iconSize,
     this.color,
     this.style,
     this.onRename,
@@ -477,7 +477,9 @@ class GroupMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return PopupMenuButton<VoidCallback>(
-      icon: Icon(Icons.more_vert, size: iconSize, color: color),
+      icon: const Icon(Icons.more_vert),
+      iconSize: iconSize,
+      iconColor: color,
       padding: EdgeInsets.zero,
       style: style,
       tooltip: 'More',
@@ -513,13 +515,13 @@ List<PopupMenuEntry<VoidCallback>> _groupMenuItems(
         onSelected: () => model.togglePinnedGroup(groupId),
       ),
     actionMenuItem(
-      icon: Icons.drive_file_rename_outline,
+      icon: Icons.edit_outlined,
       label: 'Rename group',
       shortcut: wide ? 'E' : null,
       onSelected: onRename ?? () => promptGroupName(context, members),
     ),
     actionMenuItem(
-      icon: Icons.delete_sweep_outlined,
+      icon: Icons.delete_outline,
       label: 'Delete group',
       shortcut: wide ? 'Del' : null,
       color: Theme.of(context).colorScheme.error,
@@ -549,9 +551,10 @@ Future<void> confirmRemoveGroup(BuildContext context, String groupId) async {
   final count = service.itemsInGroup(groupId).length;
   final confirmed = await confirm(
     context,
-    title: 'Remove group?',
-    content: 'All $count items in this group are removed on every device.',
-    confirmLabel: 'Remove all',
+    title: 'Delete group?',
+    content: 'All $count items in this group are deleted on every device.',
+    confirmLabel: 'Delete all',
+    destructive: true,
   );
   if (confirmed) await service.removeGroup(groupId);
 }

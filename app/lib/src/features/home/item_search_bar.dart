@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
 import '../../core/ui/item_kind.dart';
+import '../../core/ui/menu.dart';
 
 class SearchField extends StatefulWidget {
   final FocusNode focusNode;
@@ -117,7 +118,7 @@ List<Widget> _filterChips(
       ),
     if (unsynced)
       FilterChip(
-        avatar: const Icon(Icons.cloud_upload_outlined, size: 18),
+        avatar: const Icon(Icons.cloud_off_outlined, size: 18),
         label: const Text('Not synced'),
         selected: query.unsyncedOnly,
         backgroundColor: color,
@@ -221,7 +222,6 @@ class ViewMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     final service = context.watch<ItemsModel>();
     final query = service.query;
-    final header = Theme.of(context).textTheme.labelMedium;
     return PopupMenuButton<Object>(
       tooltip: 'Sort and group',
       icon: const Icon(Icons.sort),
@@ -234,25 +234,21 @@ class ViewMenu extends StatelessWidget {
         PopupMenuItem(
           enabled: false,
           height: 32,
-          child: Text('Sort', style: header),
+          child: const MenuHeading('Sort'),
         ),
         for (final MapEntry(:key, :value) in _sorts.entries)
-          CheckedPopupMenuItem(
-            value: key,
-            checked: query.sort == key,
-            child: Text(value),
-          ),
+          choiceMenuItem(value: key, label: value, chosen: query.sort == key),
         const PopupMenuDivider(),
         PopupMenuItem(
           enabled: false,
           height: 32,
-          child: Text('Group', style: header),
+          child: const MenuHeading('Group'),
         ),
         for (final MapEntry(:key, :value) in _groups.entries)
-          CheckedPopupMenuItem(
+          choiceMenuItem(
             value: key,
-            checked: query.groupBy == key,
-            child: Text(value),
+            label: value,
+            chosen: query.groupBy == key,
           ),
       ],
     );

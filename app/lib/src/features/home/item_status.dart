@@ -4,6 +4,10 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/ui/corners.dart';
 
+const syncedNote = 'Sent to your other devices, directly or through the relay';
+const _notSyncedNote = 'Not synced yet, only on this device';
+const retrySyncNote = '$_notSyncedNote. Tap to retry.';
+
 class ItemStatusChip extends StatelessWidget {
   final ItemView item;
   final TransferProgressInfo? progress;
@@ -50,9 +54,14 @@ class ItemStatusChip extends StatelessWidget {
       Icon(
         synced ? Icons.cloud_done_outlined : Icons.cloud_off_outlined,
         size: 16,
-        color: quiet ? scheme.onSurfaceVariant : null,
+        // Stands out on a card as well.
+        color: !synced
+            ? scheme.error
+            : quiet
+            ? scheme.onSurfaceVariant
+            : null,
       ),
-      synced ? 'Synced' : 'Local',
+      synced ? 'Synced' : 'Not synced',
       background: synced
           ? scheme.secondaryContainer
           : scheme.surfaceContainerHighest,
@@ -60,14 +69,12 @@ class ItemStatusChip extends StatelessWidget {
 
     if (synced || onRetry == null) {
       return Tooltip(
-        message: synced
-            ? 'Sent to the group (direct or via relay)'
-            : "Not sent yet - only on this device so far",
+        message: synced ? syncedNote : _notSyncedNote,
         child: chip,
       );
     }
     return Tooltip(
-      message: "Not sent yet - tap to retry",
+      message: retrySyncNote,
       child: InkWell(
         borderRadius: Corners.control,
         onTap: onRetry,

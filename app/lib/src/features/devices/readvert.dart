@@ -23,7 +23,7 @@ class _ResyncAllButtonState extends State<ResyncAllButton> {
       final count = await service.resyncAll();
       if (mounted) {
         context.showSnack(
-          'Re-sent $count item${count == 1 ? '' : 's'} to the group',
+          'Re-sent $count item${count == 1 ? '' : 's'} to your devices',
         );
       }
     } on ApiError catch (e) {

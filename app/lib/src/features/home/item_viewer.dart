@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../core/ui/actions.dart';
 import '../../core/ui/confirm.dart';
 import '../../core/ui/platform.dart';
+import '../../core/ui/shortcuts.dart';
 import '../../core/ui/snack.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/services/theme_settings.dart';
@@ -222,9 +223,12 @@ class _ItemViewerState extends State<ItemViewer> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       ),
                     )
-                  : FilledButton(
-                      onPressed: _controller.dirty ? _saveEdit : null,
-                      child: const Text('Save'),
+                  : Tooltip(
+                      message: isDesktop ? commandLabel('S') : '',
+                      child: FilledButton(
+                        onPressed: _controller.dirty ? _saveEdit : null,
+                        child: const Text('Save'),
+                      ),
                     ),
             ),
           ],
@@ -335,7 +339,7 @@ class _ItemViewerState extends State<ItemViewer> {
             ),
           if (item.kind == ItemKind.link)
             IconButton(
-              tooltip: 'Open',
+              tooltip: 'Open link',
               icon: const Icon(Icons.open_in_new),
               onPressed: () => openLink(context, _text),
             ),
