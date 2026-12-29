@@ -12,6 +12,7 @@ import 'package:stash/src/core/services/tray_service.dart';
 import 'package:stash/src/core/services/update_checker.dart';
 import 'package:stash/src/core/services/window_chrome.dart';
 import 'package:stash/src/core/theme.dart';
+import 'package:stash/src/features/home/group_badge.dart';
 import 'package:stash/src/features/home/group_card.dart';
 import 'package:stash/src/features/home/home_page.dart';
 import 'package:stash/src/features/home/home_sidebar.dart';
@@ -26,13 +27,14 @@ ItemView _item(
   String? groupId,
   String? groupName,
   bool synced = true,
+  int createdAtMs = 0,
 }) => ItemView(
   id: id,
   text: kind == ItemKind.link ? 'https://example.com/$id' : 'Note $id',
   attachments: const [],
   groupId: groupId,
   groupName: groupName,
-  createdAtMs: 0,
+  createdAtMs: createdAtMs,
   modifiedAtMs: 0,
   synced: synced,
   kind: kind,
@@ -246,6 +248,89 @@ void main() {
     expect(find.byType(ItemCard), findsNWidgets(3));
     expect(label, findsNothing);
   }, variant: onLinux);
+
+  testWidgets('named groups come first, by name, then the latest others', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    items.items = [
+      for (final (index, name) in ['work', 'Lisbon', 'Kitchen'].indexed)
+        for (final n in [1, 2])
+          _item('$name$n', groupId: name, groupName: name, createdAtMs: index),
+      for (var i = 1; i <= 7; i++)
+        for (final n in [1, 2]) _item('$i-$n', groupId: 'g$i', createdAtMs: i),
+    ];
+    items.setQuery(items.query);
+    await tester.pumpAndSettle();
+    List<String> labels() => [
+      for (final tile in tester.widgetList<SidebarTile>(
+        find.descendant(
+          of: find.byType(ListView),
+          matching: find.byType(SidebarTile),
+        ),
+      ))
+        tile.label,
+    ];
+    const named = ['All items', 'Kitchen', 'Lisbon', 'work'];
+    final latest = [for (var i = 7; i > 2; i--) 'Note $i-1'];
+    expect(labels(), [...named, ...latest, 'Show 2 more']);
+
+    items.openGroup('g1');
+    await tester.pumpAndSettle();
+    expect(labels(), [...named, ...latest, 'Note 1-1', 'Show 1 more']);
+
+    await tester.tap(_tile('Show 1 more'));
+    await tester.pumpAndSettle();
+    expect(labels(), [
+      ...named,
+      ...latest,
+      'Note 2-1',
+      'Note 1-1',
+      'Show fewer',
+    ]);
+  }, variant: onLinux);
+
+  testWidgets('a section folds away, except for the open group', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    await tester.tap(find.text('Groups'));
+    await tester.pumpAndSettle();
+    expect(_tile('Kitchen'), findsNothing);
+    final reloaded = DesktopLayout();
+    await reloaded.load();
+    expect(reloaded.isFolded(SidebarSection.named), isTrue);
+    expect(reloaded.isFolded(SidebarSection.unnamed), isFalse);
+
+    items.openGroup('kitchen');
+    await tester.pumpAndSettle();
+    expect(_tile('Kitchen'), findsOneWidget);
+    items.openGroup(null);
+    await tester.pumpAndSettle();
+    expect(_tile('Kitchen'), findsNothing);
+
+    // Held over the heading, a card can still reach the groups.
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(ItemCard).last),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    await gesture.moveTo(tester.getCenter(find.text('Groups')));
+    await tester.pumpAndSettle();
+    expect(_tile('Kitchen'), findsOneWidget);
+    await gesture.up();
+    await tester.pumpAndSettle();
+  }, variant: onLinux);
+
+  test('a group is known by its initials or its emoji', () {
+    expect(groupInitials('Kitchen'), 'Ki');
+    expect(groupInitials('road trip 2026'), 'Rt');
+    expect(groupInitials('  élan'), 'Él');
+    expect(groupInitials('🍋 Recipes'), '🍋');
+    expect(groupInitials('🇵🇹 Lisbon'), '🇵🇹');
+    expect(groupInitials('x'), 'X');
+    expect(groupInitials('…'), '');
+    expect(groupInitials(''), '');
+  });
 
   testWidgets('collapsing the sidebar is remembered', (tester) async {
     await _pump(tester);

@@ -10,11 +10,15 @@ bool usesDesktopLayout(double width) =>
 /// Where the desktop layout shows an open item.
 enum ItemPlace { modal, side, fullscreen }
 
+/// The parts of the sidebar's groups that fold away.
+enum SidebarSection { named, unnamed }
+
 /// How the desktop layout is arranged on this device. Kept between launches.
 class DesktopLayout extends ChangeNotifier {
   static const minWidth = 1000.0;
 
   static const _sidebarKey = 'stash.sidebar_collapsed';
+  static const _foldedKey = 'stash.sidebar_folded';
   static const _placeKey = 'stash.item_place';
   static const _windowedKey = 'stash.item_place_windowed';
   static const _sideWidthKey = 'stash.side_width';
@@ -24,6 +28,10 @@ class DesktopLayout extends ChangeNotifier {
 
   /// Shows only the sidebar's icons.
   bool sidebarCollapsed = false;
+
+  Set<SidebarSection> _folded = {};
+
+  bool isFolded(SidebarSection section) => _folded.contains(section);
 
   ItemPlace itemPlace = ItemPlace.modal;
 
@@ -39,6 +47,11 @@ class DesktopLayout extends ChangeNotifier {
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     sidebarCollapsed = prefs.getBool(_sidebarKey) ?? false;
+    final folded = prefs.getStringList(_foldedKey) ?? const [];
+    _folded = {
+      for (final section in SidebarSection.values)
+        if (folded.contains(section.name)) section,
+    };
     itemPlace =
         ItemPlace.values.asNameMap()[prefs.getString(_placeKey)] ??
         ItemPlace.modal;
@@ -56,6 +69,13 @@ class DesktopLayout extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_sidebarKey, sidebarCollapsed);
+  }
+
+  Future<void> toggleSection(SidebarSection section) async {
+    if (!_folded.remove(section)) _folded.add(section);
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_foldedKey, [for (final s in _folded) s.name]);
   }
 
   Future<void> setItemPlace(ItemPlace place) async {
