@@ -24,6 +24,7 @@ import 'package:stash/src/core/theme.dart';
 import 'package:stash/src/features/compose/burn_picker.dart';
 import 'package:stash/src/features/compose/compose_pane.dart';
 import 'package:stash/src/features/home/card_cursor.dart';
+import 'package:stash/src/features/home/attachment_thumbnail.dart';
 import 'package:stash/src/features/home/group_badge.dart';
 import 'package:stash/src/features/home/group_card.dart';
 import 'package:stash/src/features/home/group_title.dart';
@@ -55,6 +56,24 @@ ItemView _item(
   modifiedAtMs: 0,
   synced: synced,
   kind: kind,
+);
+
+const _picture = ItemView(
+  id: 'picture',
+  text: '',
+  attachments: [
+    AttachmentView(
+      blobId: 'blob',
+      name: 'page.png',
+      mimeType: 'image/png',
+      sizeBytes: 1000,
+      kind: ItemKind.image,
+    ),
+  ],
+  createdAtMs: 0,
+  modifiedAtMs: 0,
+  synced: true,
+  kind: ItemKind.image,
 );
 
 /// Filters like core/search, by kind, group and sync state.
@@ -101,6 +120,19 @@ class _FakeItems extends ItemsModel {
   Completer<void>? adding;
 
   bool renamesFail = false;
+
+  int thumbnailsLoaded = 0;
+  Uint8List? picture;
+
+  @override
+  Future<Uint8List?> thumbnail(
+    String itemId,
+    AttachmentView attachment, {
+    bool Function()? cancelled,
+  }) async {
+    thumbnailsLoaded++;
+    return picture;
+  }
 
   @override
   Future<bool> editText(String id, String text) async {
@@ -718,6 +750,28 @@ void main() {
     }
   }, variant: onLinux);
 
+  testWidgets('hovering a picture card keeps its thumbnail', (tester) async {
+    final items = await _pump(tester);
+    items.onUpsert(_picture);
+    items.setQuery(items.query);
+    await tester.pumpAndSettle();
+    final card = find.ancestor(
+      of: find.byType(AttachmentThumbnail),
+      matching: find.byType(ItemCard),
+    );
+    expect(items.thumbnailsLoaded, 1);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(card));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Edit text'), findsOneWidget);
+    await mouse.moveTo(Offset.zero);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Edit text'), findsNothing);
+    expect(items.thumbnailsLoaded, 1);
+    await mouse.removePointer();
+    await tester.pump(const Duration(milliseconds: 250));
+  }, variant: onLinux);
+
   testWidgets('a card shows its actions on hover and its menu on right-click', (
     tester,
   ) async {
@@ -731,8 +785,15 @@ void main() {
     expect(edit, findsOneWidget);
     final more = find.descendant(of: card, matching: find.byTooltip('More'));
     expect(tester.getSize(more), const Size.square(28));
-    expect(tester.getSize(more), tester.getSize(edit));
-    expect(tester.getCenter(more).dy, tester.getCenter(edit).dy);
+    expect(tester.getSize(edit), const Size.square(40));
+    // Going to a button doesn't leave the card, and the date stays.
+    await mouse.moveTo(tester.getCenter(edit));
+    await tester.pumpAndSettle();
+    expect(edit, findsOneWidget);
+    expect(
+      find.descendant(of: card, matching: find.textContaining('1970')),
+      findsOneWidget,
+    );
     await mouse.moveTo(Offset.zero);
     await tester.pumpAndSettle();
     expect(edit, findsNothing);

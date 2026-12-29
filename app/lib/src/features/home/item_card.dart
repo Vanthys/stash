@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' show max;
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -189,18 +190,24 @@ class ItemCard extends StatelessWidget {
     );
   }
 
-  /// What a mouse can do without opening the menu.
+  /// What a mouse can do without opening the menu. On top of the content, which
+  /// [_FadesBehindActions].
   Widget _hoverActions(BuildContext context) {
     Widget action(String tooltip, IconData icon, VoidCallback onPressed) =>
         IconButton(
           tooltip: tooltip,
-          icon: Icon(icon, size: cardActionIconSize),
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
-          style: cardActionStyle,
+          icon: Icon(icon, size: 22),
+          color: Theme.of(context).colorScheme.onSurface,
+          style: cardActionStyle.copyWith(
+            fixedSize: const WidgetStatePropertyAll(
+              Size.square(_FadesBehindActions.actionSize),
+            ),
+          ),
           onPressed: onPressed,
         );
     return Row(
-      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      spacing: 8,
       children: [
         if (_kind == ItemKind.link)
           action(
@@ -230,21 +237,18 @@ class ItemCard extends StatelessWidget {
     return Card(
       color: opened ? scheme.secondaryContainer : null,
       clipBehavior: Clip.antiAlias,
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: _Hover(
-              builder: (hovering) =>
-                  _body(context, service, progress, hovering),
-            ),
-          ),
-          if (item.expiresAtMs != null)
-            Positioned(
-              top: 6,
-              right: 6,
-              child: BurnBadge(expiresAtMs: item.expiresAtMs!),
-            ),
-        ],
+      child: _Hover(
+        builder: (hovering) => Stack(
+          children: [
+            Positioned.fill(child: _body(context, service, progress, hovering)),
+            if (item.expiresAtMs != null)
+              Positioned(
+                top: 6,
+                right: 6,
+                child: BurnBadge(expiresAtMs: item.expiresAtMs!),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -282,13 +286,12 @@ class ItemCard extends StatelessWidget {
     BuildContext context,
     ItemsModel service,
     ValueListenable<TransferProgressInfo?> progress,
-    ValueNotifier<bool> hovering,
+    ValueListenable<bool> hovering,
   ) {
     return InkWell(
       onTap: () => openItem(context, item),
       onSecondaryTapUp: (details) =>
           showItemMenu(context, item, details.globalPosition),
-      onHover: (over) => hovering.value = over,
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -299,7 +302,29 @@ class ItemCard extends StatelessWidget {
               Icon(ItemKind.text.icon, size: 28),
               const SizedBox(height: 8),
             ],
-            Expanded(child: _content(context)),
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ValueListenableBuilder(
+                    valueListenable: hovering,
+                    builder: (context, over, content) =>
+                        _FadesBehindActions(enabled: over, child: content!),
+                    child: _content(context),
+                  ),
+                  // Not in the middle, where a click is meant to open the card.
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    child: ValueListenableBuilder(
+                      valueListenable: hovering,
+                      builder: (context, over, _) => over
+                          ? _hoverActions(context)
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
             ValueListenableBuilder(
               valueListenable: progress,
               builder: (context, progress, _) => progress == null
@@ -326,26 +351,16 @@ class ItemCard extends StatelessWidget {
                 ),
                 const SizedBox(width: 4),
                 Expanded(
-                  child: ValueListenableBuilder(
-                    valueListenable: hovering,
-                    // There isn't room for both.
-                    builder: (context, over, time) => over
-                        ? Align(
-                            alignment: Alignment.centerRight,
-                            child: _hoverActions(context),
-                          )
-                        : time!,
-                    child: Tooltip(
-                      message: formatAbsolute(
+                  child: Tooltip(
+                    message: formatAbsolute(
+                      DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
+                    ),
+                    child: Text(
+                      formatRelative(
                         DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
                       ),
-                      child: Text(
-                        formatRelative(
-                          DateTime.fromMillisecondsSinceEpoch(item.createdAtMs),
-                        ),
-                        style: Theme.of(context).textTheme.bodySmall,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                      style: Theme.of(context).textTheme.bodySmall,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ),
@@ -355,6 +370,66 @@ class ItemCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Turns the lower end of a card's content see-through, for the buttons there.
+class _FadesBehindActions extends StatefulWidget {
+  final bool enabled;
+  final Widget child;
+
+  const _FadesBehindActions({required this.enabled, required this.child});
+
+  static const actionSize = 40.0;
+
+  @override
+  State<_FadesBehindActions> createState() => _FadesBehindActionsState();
+}
+
+class _FadesBehindActionsState extends State<_FadesBehindActions> {
+  /// Keeps a loaded thumbnail when the fade comes and goes.
+  final _content = GlobalKey();
+
+  static const _fade = 48.0;
+
+  /// The mask reaches past the content, whose edges can lie between pixels.
+  static const _bleed = 2.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final content = KeyedSubtree(key: _content, child: widget.child);
+    if (!widget.enabled) return content;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned.fill(
+          left: -_bleed,
+          top: -_bleed,
+          right: -_bleed,
+          bottom: -_bleed,
+          child: ShaderMask(
+            blendMode: BlendMode.dstIn,
+            shaderCallback: (bounds) {
+              final end =
+                  bounds.height - _bleed - _FadesBehindActions.actionSize;
+              return LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: [
+                  max(0, (end - _fade) / bounds.height),
+                  max(0, end / bounds.height),
+                ],
+                colors: const [Colors.black, Color(0x26000000)],
+              ).createShader(bounds);
+            },
+            child: Padding(
+              padding: const EdgeInsets.all(_bleed),
+              child: content,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -379,7 +454,11 @@ class _HoverState extends State<_Hover> {
   }
 
   @override
-  Widget build(BuildContext context) => widget.builder(_hovering);
+  Widget build(BuildContext context) => MouseRegion(
+    onEnter: (_) => _hovering.value = true,
+    onExit: (_) => _hovering.value = false,
+    child: widget.builder(_hovering),
+  );
 }
 
 /// An item's menu where it is right-clicked, at [position] on the screen.
