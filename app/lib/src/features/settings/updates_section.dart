@@ -14,7 +14,7 @@ import 'whats_new.dart';
 
 /// One line for the settings list.
 String updatesSummary(UpdateChecker updates) {
-  if (!updates.enabled) return "This build doesn't check for updates";
+  if (!updates.enabled) return 'Version, source and licenses';
   final available = updates.available;
   final status = available != null
       ? '${available.version} available'
@@ -23,7 +23,7 @@ String updatesSummary(UpdateChecker updates) {
       : updates.lastChecked == null
       ? 'Not checked yet'
       : 'Up to date';
-  return updates.channel == UpdateChannel.dev ? 'Dev builds · $status' : status;
+  return updates.channel == UpdateChannel.dev ? 'Dev builds: $status' : status;
 }
 
 class UpdatesBody extends StatelessWidget {
@@ -50,7 +50,7 @@ class UpdatesBody extends StatelessWidget {
         ? 'Check failed: $error'
         : last == null
         ? 'Not checked yet'
-        : 'Up to date · checked ${formatRelative(last)}';
+        : 'Up to date, checked ${formatRelative(last)}';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

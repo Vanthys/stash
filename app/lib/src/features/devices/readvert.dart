@@ -45,7 +45,7 @@ class _ResyncAllButtonState extends State<ResyncAllButton> {
           : const Icon(Icons.campaign_outlined),
       title: const Text('Resync all items'),
       subtitle: const Text(
-        'Re-announce every stored item — useful right after a new device joins',
+        'Sends everything to your devices again, if one is missing items',
       ),
       onTap: _busy ? null : _run,
     );

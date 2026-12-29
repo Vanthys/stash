@@ -234,7 +234,9 @@ class _PendingShareScreen extends StatelessWidget {
       );
     }
     return _labeledIcon(
-      type.startsWith('video/') ? Icons.videocam_outlined : Icons.attach_file,
+      type.startsWith('video/')
+          ? Icons.videocam_outlined
+          : Icons.insert_drive_file_outlined,
       file.name,
     );
   }

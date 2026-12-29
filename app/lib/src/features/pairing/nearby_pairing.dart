@@ -61,7 +61,7 @@ class _NearbyInviteSectionState extends State<NearbyInviteSection> {
           const SizedBox(height: 8),
           OutlinedButton.icon(
             onPressed: _search,
-            icon: const Icon(Icons.wifi_find),
+            icon: const Icon(Icons.wifi_find_outlined),
             label: const Text('Find nearby devices'),
           ),
         ],
@@ -83,7 +83,7 @@ class _NearbyInviteSectionState extends State<NearbyInviteSection> {
         children: [
           for (final device in nearby.pairables)
             ListTile(
-              leading: const Icon(Icons.devices),
+              leading: const Icon(Icons.devices_other),
               title: Text(device.name),
               subtitle: const Text('Name suggested by the device'),
               trailing: const Icon(Icons.chevron_right),

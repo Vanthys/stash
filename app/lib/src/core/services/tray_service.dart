@@ -274,7 +274,7 @@ class TrayService extends ChangeNotifier with WidgetsBindingObserver {
     open: Icons.open_in_new,
     newNote: Icons.add,
     paste: Icons.content_paste,
-    copy: Icons.content_copy,
+    copy: Icons.copy,
     quit: Icons.power_settings_new,
   );
 

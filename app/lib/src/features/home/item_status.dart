@@ -1,12 +1,13 @@
 // "Synced" means a broadcast succeeded, not that every device received it.
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/platform.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/ui/corners.dart';
 
 const syncedNote = 'Sent to your other devices, directly or through the relay';
 const _notSyncedNote = 'Not synced yet, only on this device';
-const retrySyncNote = '$_notSyncedNote. Tap to retry.';
+String get retrySyncNote => '$_notSyncedNote. $tapVerbCapital to retry.';
 
 class ItemStatusChip extends StatelessWidget {
   final ItemView item;

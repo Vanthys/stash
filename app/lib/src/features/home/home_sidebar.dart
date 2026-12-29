@@ -8,6 +8,7 @@ import '../../core/ui/actions.dart';
 import '../../core/ui/corners.dart';
 import '../../core/ui/shortcuts.dart';
 import '../../core/widgets/app_logo.dart';
+import '../../core/widgets/sidebar_tile.dart';
 import '../../core/widgets/title_bar.dart';
 import 'group_badge.dart';
 import 'group_card.dart';
@@ -256,7 +257,17 @@ class _GroupsState extends State<_Groups> {
       dropping: drop == PanelDrop.add,
       onTap: () => model.openGroup(id),
       onMenu: (position) => showGroupMenu(context, members, position),
-      onUnpin: pinned ? () => model.togglePinnedGroup(id) : null,
+      trailing: pinned
+          ? IconButton(
+              tooltip: 'Unpin group',
+              icon: const Icon(Icons.push_pin, size: 14),
+              color: model.query.groupId == id
+                  ? Theme.of(context).colorScheme.onSecondaryContainer
+                  : Theme.of(context).colorScheme.onSurfaceVariant,
+              style: cardActionStyle,
+              onPressed: () => model.togglePinnedGroup(id),
+            )
+          : null,
     ),
   );
 }
@@ -422,128 +433,6 @@ class _NewButton extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-/// One row of the sidebar. Collapsed, only its icon, with the label on hover.
-class SidebarTile extends StatelessWidget {
-  final IconData? icon;
-
-  /// Takes the place of [icon].
-  final Widget? leading;
-  final String label;
-  final int? count;
-  final bool collapsed;
-  final bool selected;
-
-  /// An item is held over it that it would take.
-  final bool dropping;
-
-  /// Shows a spinner in place of the icon.
-  final bool busy;
-  final VoidCallback? onTap;
-
-  /// Right-clicked, at this position on the screen.
-  final ValueChanged<Offset>? onMenu;
-
-  /// Shows a pin that takes it off the pinned ones.
-  final VoidCallback? onUnpin;
-
-  const SidebarTile({
-    super.key,
-    this.icon,
-    this.leading,
-    required this.label,
-    this.count,
-    required this.collapsed,
-    this.selected = false,
-    this.dropping = false,
-    this.busy = false,
-    required this.onTap,
-    this.onMenu,
-    this.onUnpin,
-  }) : assert((icon == null) != (leading == null));
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final color = selected
-        ? scheme.onSecondaryContainer
-        : scheme.onSurfaceVariant;
-    final tile = Padding(
-      padding: const EdgeInsets.only(bottom: 2),
-      child: Material(
-        color: selected ? scheme.secondaryContainer : Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: Corners.control,
-          side: dropping
-              ? BorderSide(color: scheme.primary, width: 2)
-              : BorderSide.none,
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          onSecondaryTapUp: onMenu == null
-              ? null
-              : (details) => onMenu!(details.globalPosition),
-          child: SizedBox(
-            height: 36,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Row(
-                children: [
-                  SizedBox.square(
-                    dimension: 24,
-                    child: busy
-                        ? const Padding(
-                            padding: EdgeInsets.all(4),
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : leading ?? Icon(icon, size: 20, color: color),
-                  ),
-                  if (!collapsed) ...[
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: color,
-                          fontWeight: selected ? FontWeight.w500 : null,
-                        ),
-                      ),
-                    ),
-                    if (onUnpin != null)
-                      IconButton(
-                        tooltip: 'Unpin group',
-                        icon: const Icon(Icons.push_pin, size: 14),
-                        color: color,
-                        style: cardActionStyle,
-                        onPressed: onUnpin,
-                      ),
-                    if (count != null) ...[
-                      const SizedBox(width: 8),
-                      Text(
-                        '$count',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: color,
-                        ),
-                      ),
-                    ],
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    return Semantics(
-      selected: selected,
-      child: collapsed ? Tooltip(message: label, child: tile) : tile,
     );
   }
 }

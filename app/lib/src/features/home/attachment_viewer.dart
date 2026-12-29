@@ -584,7 +584,7 @@ class _AttachmentPageState extends State<_AttachmentPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.insert_drive_file, size: 64),
+                const Icon(Icons.insert_drive_file_outlined, size: 64),
                 const SizedBox(height: 16),
                 Text(_attachment.name, textAlign: TextAlign.center),
                 const SizedBox(height: 24),

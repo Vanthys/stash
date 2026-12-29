@@ -43,6 +43,20 @@ class WindowFrame extends StatelessWidget {
   }
 }
 
+/// Holds pages that are only a part of the window. Their [StashAppBar] isn't
+/// the title bar, and leaves [trailing] free for a button at its end.
+class InsetPages extends InheritedWidget {
+  final double trailing;
+
+  const InsetPages({super.key, this.trailing = 0, required super.child});
+
+  static InsetPages? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType();
+
+  @override
+  bool updateShouldNotify(InsetPages old) => trailing != old.trailing;
+}
+
 /// An [AppBar] that doubles as the window title bar while the app draws its
 /// own: it leaves room for the window buttons, and its empty space and title
 /// drag the window.
@@ -86,6 +100,17 @@ class StashAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (InsetPages.maybeOf(context) case final inset?) {
+      return AppBar(
+        title: title,
+        leading: leading,
+        actions: [
+          ...?actions,
+          SizedBox(width: inset.trailing),
+        ],
+        bottom: bottom,
+      );
+    }
     // Nullable, so pages also build without the provider (tests).
     final chrome = context.watch<WindowChrome?>();
     if (chrome == null || !chrome.isActive) {

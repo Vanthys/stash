@@ -47,18 +47,17 @@ void main() {
       'Appearance',
       'Sync & relay',
       'Devices',
-      'Link previews',
-      'Logs',
-      'Debug',
-      'Updates',
+      'Troubleshooting',
       'About',
     ]) {
       expect(find.text(title), findsOneWidget, reason: title);
     }
+    expect(find.byType(ListTile), findsNWidgets(5));
     await tester.tap(find.text('Appearance'));
     await tester.pumpAndSettle();
     expect(find.text('Pure black'), findsOneWidget);
     expect(find.text('Accent color'), findsOneWidget);
+    expect(find.text('Link previews'), findsOneWidget);
   });
 
   testWidgets(
@@ -71,25 +70,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Open source licenses'), findsOneWidget);
       expect(find.text('Pure black'), findsNothing);
-      await tester.tap(find.text('Logs'));
-      await tester.pumpAndSettle();
-      expect(
-        find.textContaining('entries').evaluate().isNotEmpty ||
-            find.text('No entries').evaluate().isNotEmpty,
-        isTrue,
-      );
-      await tester.tap(find.text('Updates'));
-      await tester.pumpAndSettle();
-      expect(
-        find.text("This build doesn't check for updates"),
-        findsNWidgets(2),
-      );
-      await tester.tap(find.text('Debug'));
+      expect(find.text("This build doesn't check for updates"), findsOneWidget);
+      await tester.tap(find.text('Troubleshooting'));
       await tester.pumpAndSettle();
       expect(find.text('Copy diagnostics'), findsOneWidget);
-      await tester.tap(find.text('Leave stash').first);
+      expect(find.text('Logs'), findsOneWidget);
+      await tester.tap(find.text('Devices').first);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Leave stash and start over'));
+      await tester.tap(find.text('Leave stash'));
       await tester.pumpAndSettle();
       expect(find.text('Leave this stash?'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
