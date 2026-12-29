@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/ui/corners.dart';
 import 'group_card.dart';
 
 /// The open group's name. The pencil or a double-click turns it into a field in
@@ -140,9 +141,6 @@ class _GroupTitleState extends State<GroupTitle> {
               padding: EdgeInsets.zero,
               visualDensity: VisualDensity.standard,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
             ),
             onPressed: edit,
           ),
@@ -160,7 +158,7 @@ class _GroupTitleState extends State<GroupTitle> {
           padding: _padding,
           decoration: BoxDecoration(
             color: scheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: Corners.control,
           ),
           child: TextField(
             controller: _controller,

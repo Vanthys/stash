@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/ui/corners.dart';
 
 /// A card the cursor can be on: an item, or a group of them.
 class CursorCard {
@@ -308,7 +309,7 @@ class _CursorTargetState extends State<CursorTarget> {
                         key: const ValueKey('cursor'),
                         decoration: BoxDecoration(
                           border: Border.all(color: color, width: 2),
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: Corners.aroundCard,
                         ),
                       )
                     : const SizedBox.shrink(),

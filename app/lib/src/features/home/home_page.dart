@@ -607,10 +607,6 @@ class _CardsHeaderState extends State<_CardsHeader> {
             foregroundColor: muted,
             textStyle: style,
             padding: const EdgeInsets.symmetric(horizontal: 8),
-            // As the group's name next to it.
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
             side: hovering
                 ? BorderSide(color: theme.colorScheme.primary, width: 2)
                 : null,

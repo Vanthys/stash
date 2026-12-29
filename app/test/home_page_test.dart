@@ -872,6 +872,8 @@ void main() {
     expect(groupInitials('  élan'), 'Él');
     expect(groupInitials('🍋 Recipes'), '🍋');
     expect(groupInitials('🇵🇹 Lisbon'), '🇵🇹');
+    expect(groupInitials('❤️ Love'), '❤️');
+    expect(groupInitials('👩🏽‍🍳 Cooking'), '👩🏽‍🍳');
     expect(groupInitials('x'), 'X');
     expect(groupInitials('…'), '');
     expect(groupInitials(''), '');

@@ -7,6 +7,7 @@ import '../../core/motion.dart';
 import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/ui/confirm.dart';
+import '../../core/ui/corners.dart';
 import '../../core/ui/item_kind.dart';
 import '../../core/ui/menu.dart';
 import '../../core/widgets/text_prompt_dialog.dart';
@@ -174,7 +175,7 @@ class _GroupContents extends StatelessWidget {
       clipBehavior: Clip.hardEdge,
       decoration: BoxDecoration(
         color: theme.colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: Corners.part,
       ),
       child: Text(
         text.length > 200 ? text.substring(0, 200) : text,
@@ -326,7 +327,7 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
                   color: widget.drop == PanelDrop.add
                       ? scheme.primaryContainer.withValues(alpha: 0.5)
                       : scheme.secondaryContainer.withValues(alpha: 0.35),
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: Corners.window,
                   border: switch (widget.drop) {
                     PanelDrop.none => Border.all(color: scheme.outlineVariant),
                     PanelDrop.add => Border.all(
@@ -366,7 +367,7 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
         height: ExpandedGroupPanel.headerHeight - GridMetrics.gap / 2,
         child: InkWell(
           onTap: widget.onCollapse,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: Corners.control,
           child: Row(
             children: [
               const SizedBox(width: 6),
@@ -402,7 +403,7 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
                             ),
                             decoration: BoxDecoration(
                               color: scheme.secondaryContainer,
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: Corners.part,
                             ),
                             child: Text(
                               '${members.length}',

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/link_preview.dart';
+import '../../core/ui/corners.dart';
 
 class LinkPreviewCard extends StatefulWidget {
   final Uri uri;
@@ -83,7 +84,7 @@ class _CompactPreview extends StatelessWidget {
 
   Widget _imageCard(Uri image) {
     return ClipRRect(
-      borderRadius: BorderRadius.circular(4),
+      borderRadius: Corners.part,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -195,7 +196,7 @@ class _FullPreview extends StatelessWidget {
         if (preview.imageUrl != null) ...[
           const SizedBox(height: 8),
           ClipRRect(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: Corners.control,
             child: Image.network(
               preview.imageUrl.toString(),
               fit: BoxFit.cover,

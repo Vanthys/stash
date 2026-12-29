@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/corners.dart';
 import '../../core/utils/relative_time.dart';
 import 'compose_draft.dart';
 
@@ -105,6 +106,7 @@ class _TtlDialogState extends State<_TtlDialog> {
               ),
               const SizedBox(width: 16),
               DropdownButton<_Unit>(
+                borderRadius: Corners.surface,
                 value: _unit,
                 onChanged: (unit) => setState(() => _unit = unit!),
                 items: [
@@ -165,11 +167,6 @@ class BurnChip extends StatelessWidget {
           child: Text(label),
         );
     return MenuAnchor(
-      style: MenuStyle(
-        shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        ),
-      ),
       alignmentOffset: const Offset(0, 4),
       menuChildren: [
         Padding(

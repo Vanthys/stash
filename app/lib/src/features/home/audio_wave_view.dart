@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../core/ui/corners.dart';
 import '../../core/utils/audio_wave.dart';
 
 /// Waveform bars, filled in [playedColor] up to [progress].
@@ -100,7 +101,7 @@ class AudioTile extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: Corners.part,
       ),
       padding: const EdgeInsets.all(8),
       child: LayoutBuilder(

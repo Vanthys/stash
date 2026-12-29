@@ -2,6 +2,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/ui/corners.dart';
 
 class ItemStatusChip extends StatelessWidget {
   final ItemView item;
@@ -68,7 +69,7 @@ class ItemStatusChip extends StatelessWidget {
     return Tooltip(
       message: "Not sent yet - tap to retry",
       child: InkWell(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: Corners.control,
         onTap: onRetry,
         child: chip,
       ),

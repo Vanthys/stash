@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'ui/corners.dart';
 import 'ui/fonts.dart';
 import 'ui/platform.dart';
 import 'widgets/title_bar.dart' show titleBarHeight;
@@ -33,6 +34,8 @@ ThemeData stashTheme(
   }
   // Mobile sizes look oversized with a mouse, so desktop app bars are denser.
   final desktop = isDesktop;
+  const control = RoundedRectangleBorder(borderRadius: Corners.control);
+  const surface = RoundedRectangleBorder(borderRadius: Corners.surface);
   return ThemeData(
     brightness: brightness,
     colorScheme: scheme,
@@ -56,18 +59,45 @@ ThemeData stashTheme(
     cardTheme: CardThemeData(
       elevation: 0,
       color: scheme.surfaceContainerHigh,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      shape: surface,
       clipBehavior: Clip.antiAlias,
     ),
     inputDecorationTheme: InputDecorationTheme(
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+      border: const OutlineInputBorder(borderRadius: Corners.control),
       filled: true,
       fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.4),
     ),
-    chipTheme: ChipThemeData(
-      side: BorderSide.none,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    chipTheme: ChipThemeData(side: BorderSide.none, shape: control),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(shape: control),
     ),
-    snackBarTheme: SnackBarThemeData(behavior: SnackBarBehavior.floating),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(shape: control),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(shape: control),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: IconButton.styleFrom(shape: control),
+    ),
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: SegmentedButton.styleFrom(shape: control),
+    ),
+    popupMenuTheme: const PopupMenuThemeData(shape: surface),
+    menuTheme: const MenuThemeData(
+      style: MenuStyle(shape: WidgetStatePropertyAll(surface)),
+    ),
+    snackBarTheme: const SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      shape: surface,
+    ),
+    dialogTheme: const DialogThemeData(
+      shape: RoundedRectangleBorder(borderRadius: Corners.window),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Corners.window.topLeft),
+      ),
+    ),
   );
 }

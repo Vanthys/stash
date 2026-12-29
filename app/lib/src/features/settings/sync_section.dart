@@ -6,6 +6,7 @@ import '../../core/services/stash_service.dart';
 import '../../core/services/update_checker.dart';
 import '../../core/ui/actions.dart';
 import '../../core/ui/confirm.dart';
+import '../../core/ui/corners.dart';
 import '../../core/ui/snack.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/relative_time.dart';
@@ -72,7 +73,7 @@ class _RelayStatus extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       child: Material(
         color: background,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: Corners.surface,
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () => Navigator.of(context)
@@ -175,6 +176,7 @@ class _SyncSection extends StatelessWidget {
                   'opens them, or directly on the same network',
                 ),
                 trailing: DropdownButton<int>(
+                  borderRadius: Corners.surface,
                   value: service.uploadLimit ?? 0,
                   onChanged: (bytes) =>
                       service.setUploadLimit(bytes == 0 ? null : bytes),

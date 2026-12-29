@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/ui/corners.dart';
 import '../../core/ui/shortcuts.dart';
 import '../../core/widgets/title_bar.dart';
 import '../compose/compose_pane.dart';
@@ -255,9 +256,9 @@ class _OpenedItemViewState extends State<_OpenedItemView> {
     return Material(
       color: fullscreen ? scheme.surface : scheme.surfaceContainerLow,
       elevation: widget.place == ItemPlace.modal ? 6 : 0,
-      borderRadius: BorderRadius.circular(
-        widget.place == ItemPlace.modal ? 16 : 0,
-      ),
+      borderRadius: widget.place == ItemPlace.modal
+          ? Corners.window
+          : BorderRadius.zero,
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [

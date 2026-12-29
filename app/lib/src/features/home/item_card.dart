@@ -8,6 +8,7 @@ import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/ui/actions.dart';
 import '../../core/ui/confirm.dart';
+import '../../core/ui/corners.dart';
 import '../../core/ui/item_kind.dart';
 import '../../core/ui/menu.dart';
 import '../../core/utils/relative_time.dart';
@@ -259,7 +260,7 @@ class ItemCard extends StatelessWidget {
         message: 'Open group',
         child: InkWell(
           onTap: onOpenGroup,
-          borderRadius: BorderRadius.circular(4),
+          borderRadius: Corners.part,
           child: Row(
             children: [
               Icon(Icons.folder_outlined, size: 14, color: muted),

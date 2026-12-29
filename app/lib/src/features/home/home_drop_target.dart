@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/ui/corners.dart';
 import '../../core/ui/platform.dart';
 import '../../core/ui/snack.dart';
 
@@ -92,7 +93,7 @@ class _FileDropTargetState extends State<FileDropTarget> {
                     child: DecoratedBox(
                       decoration: BoxDecoration(
                         color: Theme.of(context).colorScheme.surface,
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: Corners.surface,
                         border: Border.all(
                           color: Theme.of(context).colorScheme.primary,
                           width: 2,

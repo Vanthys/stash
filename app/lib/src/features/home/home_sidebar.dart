@@ -5,6 +5,7 @@ import '../../core/motion.dart';
 import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/ui/actions.dart';
+import '../../core/ui/corners.dart';
 import '../../core/ui/shortcuts.dart';
 import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/title_bar.dart';
@@ -319,7 +320,7 @@ class _SectionHeading extends StatelessWidget {
       child: Semantics(
         expanded: !folded,
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: Corners.control,
           onTap: onToggle,
           child: SizedBox(
             height: 28,
@@ -403,7 +404,7 @@ class _NewButton extends StatelessWidget {
       minimumSize: const Size(40, 40),
       padding: const EdgeInsets.symmetric(horizontal: 10),
       alignment: Alignment.centerLeft,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      shape: RoundedRectangleBorder(borderRadius: Corners.control),
     );
     return Tooltip(
       message: 'New item (${commandLabel('N')})',
@@ -468,7 +469,7 @@ class SidebarTile extends StatelessWidget {
       child: Material(
         color: selected ? scheme.secondaryContainer : Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: Corners.control,
           side: dropping
               ? BorderSide(color: scheme.primary, width: 2)
               : BorderSide.none,

@@ -9,6 +9,7 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/ui/actions.dart';
+import '../../core/ui/corners.dart';
 import '../../core/ui/fonts.dart';
 import 'math_formula.dart';
 import 'math_selection.dart';
@@ -316,7 +317,7 @@ class _Builder {
       padding: EdgeInsets.all(styles.compact ? 4 : 8),
       decoration: BoxDecoration(
         color: styles.codeBackground,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: Corners.control,
       ),
       child: _leaf(
         styles.compact

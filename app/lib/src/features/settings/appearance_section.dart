@@ -5,6 +5,7 @@ import '../../core/icon/design.dart' show IconTint;
 import '../../core/icon/render.dart';
 import '../../core/services/app_icon.dart';
 import '../../core/services/theme_settings.dart';
+import '../../core/ui/corners.dart';
 
 class AppearanceBody extends StatelessWidget {
   const AppearanceBody({super.key});
@@ -182,7 +183,7 @@ class _IconTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: Corners.control,
       side: selected
           ? BorderSide(color: scheme.onSurface, width: 2)
           : BorderSide(color: scheme.outlineVariant),

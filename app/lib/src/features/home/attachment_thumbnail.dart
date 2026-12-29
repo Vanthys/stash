@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../core/services/attachment_store.dart';
 import '../../core/services/previews.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/ui/corners.dart';
 import '../../core/ui/item_kind.dart';
 import '../../core/utils/audio_wave.dart';
 import 'audio_wave_view.dart';
@@ -100,7 +101,7 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
         ? Alignment.topCenter
         : Alignment.center;
     return ClipRRect(
-      borderRadius: BorderRadius.circular(4),
+      borderRadius: Corners.part,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -163,7 +164,7 @@ class _AttachmentThumbnailState extends State<AttachmentThumbnail> {
     return Container(
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: Corners.part,
       ),
       padding: const EdgeInsets.all(8),
       child: Column(

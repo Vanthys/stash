@@ -1,13 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/services/stash_service.dart';
+import '../../core/ui/corners.dart';
 import 'attachment_thumbnail.dart';
 import 'group_card.dart';
 
-final _pictograph = RegExp(
-  r'\p{Extended_Pictographic}|\p{Regional_Indicator}',
-  unicode: true,
-);
+/// Emoji and flags are symbols. The analyzer doesn't know the narrower
+/// properties for them.
+final _pictograph = RegExp(r'^\p{So}', unicode: true);
 final _betweenWords = RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true);
 
 /// Up to two letters that stand for [title], or the emoji it starts with.
@@ -78,10 +78,7 @@ class GroupBadge extends StatelessWidget {
       width: size,
       height: size,
       alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(6),
-      ),
+      decoration: BoxDecoration(color: background, borderRadius: Corners.part),
       child: initials.isEmpty
           ? Icon(Icons.folder_outlined, size: 16, color: foreground)
           : ExcludeSemantics(

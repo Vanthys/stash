@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/ui/corners.dart';
 
 /// Long-press an item to drag it onto a group or another item.
 class DraggableItem extends StatelessWidget {
@@ -23,7 +24,7 @@ class DraggableItem extends StatelessWidget {
               const Size(160, 180),
           child: Material(
             elevation: 6,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: Corners.surface,
             child: child,
           ),
         ),
@@ -65,7 +66,7 @@ class ItemDropTarget extends StatelessWidget {
         child: DecoratedBox(
           position: DecorationPosition.foreground,
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: Corners.aroundCard,
             border: candidates.isEmpty
                 ? null
                 : Border.all(
