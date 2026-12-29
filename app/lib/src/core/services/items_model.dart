@@ -20,6 +20,7 @@ class ItemsModel extends ChangeNotifier {
 
   static const _viewSortKey = 'stash.view_sort';
   static const _viewGroupKey = 'stash.view_group';
+  static const _pinnedKey = 'stash.pinned_groups';
 
   List<ItemView> items = [];
 
@@ -60,10 +61,46 @@ class ItemsModel extends ChangeNotifier {
   ItemQuery query = defaultItemQuery;
   List<ItemGroup> results = [];
 
-  bool get isFiltering =>
-      query.text.trim().isNotEmpty ||
-      query.kinds.isNotEmpty ||
-      query.unsyncedOnly;
+  /// The query [results] are for. Follows [query] once they are in.
+  ItemQuery resultsQuery = defaultItemQuery;
+
+  /// Shows only this group's items, or all items when null. Keeps the search.
+  void openGroup(String? groupId) => setQuery(
+    query.copyWith(kinds: const [], unsyncedOnly: false).inGroup(groupId),
+  );
+
+  /// Back to all items once the open group has dissolved.
+  void _leaveDissolvedGroup() {
+    final groupId = query.groupId;
+    if (groupId != null && itemsInGroup(groupId).length < 2) {
+      query = query.inGroup(null);
+    }
+  }
+
+  /// Ids of the groups kept at the top of the sidebar, in the order they were
+  /// pinned. Only on this device for now.
+  List<String> pinnedGroups = const [];
+
+  Future<void> togglePinnedGroup(String groupId) async {
+    pinnedGroups = pinnedGroups.contains(groupId)
+        ? [
+            for (final id in pinnedGroups)
+              if (id != groupId) id,
+          ]
+        : [...pinnedGroups, groupId];
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_pinnedKey, pinnedGroups);
+  }
+
+  /// Forgets what belongs to the stash this device leaves.
+  Future<void> clearStored() async {
+    pinnedGroups = const [];
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_pinnedKey);
+  }
+
+  bool get isFiltering => query.groupId != null || query.picksItems;
 
   Timer? _queryDebounce;
   int _queryGeneration = 0;
@@ -118,6 +155,7 @@ class ItemsModel extends ChangeNotifier {
     _queryGeneration++;
     query = defaultItemQuery;
     results = [];
+    resultsQuery = defaultItemQuery;
     _attachments.clearMemory();
     for (final progress in _transferProgress.values) {
       progress.value = null;
@@ -141,6 +179,7 @@ class ItemsModel extends ChangeNotifier {
     }
     // A finished upload always ends in an ItemUpsert.
     _clearProgress(item.id);
+    _leaveDissolvedGroup();
     _scheduleQuery();
     notifyListeners();
   }
@@ -150,6 +189,7 @@ class ItemsModel extends ChangeNotifier {
     items.removeWhere((i) => i.id == id);
     if (removed != null) _attachments.forget(removed.attachments);
     _clearProgress(id);
+    _leaveDissolvedGroup();
     _scheduleQuery();
     notifyListeners();
   }
@@ -180,6 +220,7 @@ class ItemsModel extends ChangeNotifier {
 
   Future<void> _loadView() async {
     final prefs = await SharedPreferences.getInstance();
+    pinnedGroups = prefs.getStringList(_pinnedKey) ?? const [];
     query = defaultItemQuery.copyWith(
       sort: SortOrder.values.asNameMap()[prefs.getString(_viewSortKey)],
       groupBy: GroupBy.values.asNameMap()[prefs.getString(_viewGroupKey)],
@@ -196,14 +237,17 @@ class ItemsModel extends ChangeNotifier {
 
   Future<void> _runQuery() async {
     if (!_session.hasHandle) return;
+    _leaveDissolvedGroup();
     final generation = ++_queryGeneration;
+    final asked = query;
     final groups = await _session.handle.itemsQuery(
-      query: query,
+      query: asked,
       utcOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
     );
     // Superseded by a newer query.
     if (generation != _queryGeneration) return;
     results = groups;
+    resultsQuery = asked;
   }
 
   /// The section key and label an item of [kind] added now shows under, in
@@ -248,6 +292,7 @@ class ItemsModel extends ChangeNotifier {
           for (final f in files) FileMeta(name: f.name, mimeType: f.mimeType),
         ],
       ),
+      groupId: groupId,
     );
     pendingItems.insert(0, pending);
     notifyListeners();
@@ -299,14 +344,15 @@ class ItemsModel extends ChangeNotifier {
     }
   }
 
-  /// Each file as an item of its own, all in one new group. Text, if any,
-  /// becomes the group's first item, so it titles the group.
+  /// Each file as an item of its own, all in the group [groupId], or in a new
+  /// one. Text, if any, comes first, so it titles a new group.
   Future<void> addGroup({
     String text = '',
     required List<NewAttachment> files,
+    String? groupId,
     Duration? ttl,
   }) async {
-    final groupId = await newGroupId();
+    groupId ??= await newGroupId();
     if (text.trim().isNotEmpty) {
       await addItem(text: text, groupId: groupId, ttl: ttl);
     }
@@ -334,6 +380,27 @@ class ItemsModel extends ChangeNotifier {
       }
     }
     return null;
+  }
+
+  /// Every group's items, oldest first, by group id. Newest group first.
+  Map<String, List<ItemView>> get groups {
+    final all = <String, List<ItemView>>{};
+    for (final item in items) {
+      if (item.groupId case final groupId?) (all[groupId] ??= []).add(item);
+    }
+    // As in [groupOf], a lone item is no group.
+    all.removeWhere((_, members) => members.length < 2);
+    for (final members in all.values) {
+      members.sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
+    }
+    final newestFirst = all.entries.toList()
+      ..sort((a, b) {
+        final byAge = b.value.last.createdAtMs.compareTo(
+          a.value.last.createdAtMs,
+        );
+        return byAge != 0 ? byAge : a.key.compareTo(b.key);
+      });
+    return Map.fromEntries(newestFirst);
   }
 
   /// Last write wins, on every device. Null takes the items out of their
@@ -457,8 +524,9 @@ class NewAttachment {
 
 /// An item with files, shown until it exists.
 class PendingItem {
-  PendingItem(this.label, this.kind);
+  PendingItem(this.label, this.kind, {this.groupId});
 
   final String label;
   final ItemKind kind;
+  final String? groupId;
 }

@@ -38,12 +38,12 @@ class LogsBody extends StatelessWidget {
                               message: 'Logs copied',
                             );
                           },
-                    icon: const Icon(Icons.copy, size: 18),
+                    icon: const Icon(Icons.copy),
                     label: const Text('Copy'),
                   ),
                   TextButton.icon(
                     onPressed: count == 0 ? null : log.clear,
-                    icon: const Icon(Icons.delete_outline, size: 18),
+                    icon: const Icon(Icons.delete_outline),
                     label: const Text('Clear'),
                   ),
                 ],

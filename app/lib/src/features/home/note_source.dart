@@ -2,6 +2,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/corners.dart';
 import '../../core/ui/fonts.dart';
 
 /// A text controller that styles a note's source as it's typed: larger
@@ -647,7 +648,7 @@ class _BlockPainter extends CustomPainter {
           origin.dy + top,
           visible.right + _overhang,
           origin.dy + bottom,
-          const Radius.circular(6),
+          Corners.control.topLeft,
         ),
         paint,
       );

@@ -185,7 +185,7 @@ class _InvitePanelState extends State<InvitePanel> {
               PairingCodeCard(
                 nearby: nearby,
                 title: nearby.peerName == null
-                    ? 'Connecting...'
+                    ? 'Connecting…'
                     : 'Pairing with "${nearby.peerName}"',
               ),
               // Until both show a code: the new device may not reach the relay.

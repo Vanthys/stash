@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use stash_schema::ItemId;
+use stash_schema::{GroupId, ItemId};
 
 use crate::ItemKind;
 
@@ -37,6 +37,8 @@ pub struct Query {
     pub created_after_ms: Option<u64>,
     /// Exclusive, wall-clock ms.
     pub created_before_ms: Option<u64>,
+    /// Only this group's items.
+    pub group_id: Option<GroupId>,
     /// For filters on state this crate doesn't track.
     pub only: Option<HashSet<ItemId>>,
     pub sort: SortOrder,

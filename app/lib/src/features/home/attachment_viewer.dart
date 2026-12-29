@@ -13,7 +13,6 @@ import 'package:video_player/video_player.dart';
 import '../../core/ui/fonts.dart';
 import '../../core/ui/platform.dart';
 import '../../core/ui/snack.dart';
-import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/format_bytes.dart';
@@ -22,6 +21,7 @@ import '../../core/utils/svg.dart';
 import '../../core/utils/text_attachment.dart';
 import 'audio_wave_view.dart';
 import 'note_markdown.dart';
+import 'viewer_frame.dart';
 
 /// Mobile has no user-visible filesystem to save into; the share sheet is the save action there.
 bool get _useShareSheet => hostIsMobile;
@@ -101,9 +101,8 @@ Future<void> saveAttachment(
   }
 }
 
-/// An item's attachments, full screen, one at a time: swipe, the arrow keys
-/// or the side buttons move between them.
-class AttachmentViewerPage extends StatefulWidget {
+/// An item's attachments in a page of their own.
+class AttachmentViewerPage extends StatelessWidget {
   final String itemId;
   final List<AttachmentView> attachments;
   final int initialIndex;
@@ -116,10 +115,35 @@ class AttachmentViewerPage extends StatefulWidget {
   });
 
   @override
-  State<AttachmentViewerPage> createState() => _AttachmentViewerPageState();
+  Widget build(BuildContext context) => AttachmentViewer(
+    itemId: itemId,
+    attachments: attachments,
+    initialIndex: initialIndex,
+    frame: viewerPageFrame,
+  );
 }
 
-class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
+/// An item's attachments, in any [frame], one at a time: swipe, the arrow keys
+/// or the side buttons move between them.
+class AttachmentViewer extends StatefulWidget {
+  final String itemId;
+  final List<AttachmentView> attachments;
+  final int initialIndex;
+  final ViewerFrame frame;
+
+  const AttachmentViewer({
+    super.key,
+    required this.itemId,
+    required this.attachments,
+    this.initialIndex = 0,
+    required this.frame,
+  });
+
+  @override
+  State<AttachmentViewer> createState() => _AttachmentViewerState();
+}
+
+class _AttachmentViewerState extends State<AttachmentViewer> {
   late final ItemsModel _model = context.read<ItemsModel>();
   late final _pages = PageController(initialPage: widget.initialIndex);
   late int _index = widget.initialIndex;
@@ -167,8 +191,9 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
       child: Focus(
         focusNode: _focus,
         autofocus: true,
-        child: Scaffold(
-          appBar: StashAppBar(
+        child: widget.frame(
+          context,
+          ViewerBar(
             title: Row(
               children: [
                 Flexible(
@@ -198,7 +223,7 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
               ),
             ],
           ),
-          body: Column(
+          Column(
             children: [
               ValueListenableBuilder(
                 valueListenable: _model.transferProgress(widget.itemId),

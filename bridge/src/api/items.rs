@@ -15,6 +15,7 @@ impl StashHandle {
             kinds: query.kinds,
             created_after_ms: query.created_after_ms.map(|ms| ms as u64),
             created_before_ms: query.created_before_ms.map(|ms| ms as u64),
+            group_id: query.group_id.map(to_group_id).transpose()?,
             only: None,
             sort: query.sort,
             group_by: query.group_by,

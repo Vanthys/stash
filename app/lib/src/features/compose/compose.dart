@@ -1,11 +1,10 @@
-import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
-import '../../core/utils/describe_error.dart';
 import '../home/note_source.dart';
+import 'burn_picker.dart';
+import 'compose_draft.dart';
 
 /// Whether a compose sheet is showing, so the tray and paste don't stack a
 /// second one.
@@ -20,7 +19,10 @@ Future<void> showComposeSheet(BuildContext context, {String text = ''}) async {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (_) => _ComposeSheet(initialText: text),
+      builder: (_) => _ComposeSheet(
+        initialText: text,
+        groupId: context.read<ItemsModel>().query.groupId,
+      ),
     );
   } finally {
     _openSheets--;
@@ -30,77 +32,56 @@ Future<void> showComposeSheet(BuildContext context, {String text = ''}) async {
 /// A note, a link, files, or any mix: text plus attachments, like an email.
 class _ComposeSheet extends StatefulWidget {
   final String initialText;
+  final String? groupId;
 
-  const _ComposeSheet({this.initialText = ''});
+  const _ComposeSheet({required this.initialText, required this.groupId});
 
   @override
   State<_ComposeSheet> createState() => _ComposeSheetState();
 }
 
-const _defaultTtl = Duration(days: 1);
-const _ttlPresets = [
-  ('1 hour', Duration(hours: 1)),
-  ('1 day', _defaultTtl),
-  ('1 week', Duration(days: 7)),
-];
-
 class _ComposeSheetState extends State<_ComposeSheet> {
-  late final _textController = NoteSourceController(text: widget.initialText);
-  final List<PlatformFile> _files = [];
-
-  /// Each file as its own item in one group, instead of one item with all files.
-  bool _separate = false;
-
-  /// Null keeps the item for good.
-  Duration? _ttl;
-  bool _busy = false;
-  String? _error;
+  late final _draft = ComposeDraft(
+    text: widget.initialText,
+    groupId: widget.groupId,
+  );
 
   @override
   void dispose() {
-    _textController.dispose();
+    _draft.dispose();
     super.dispose();
   }
 
-  Future<void> _pickFiles() async {
-    final picked = await FilePicker.pickFiles();
-    if (picked.isNotEmpty) setState(() => _files.addAll(picked));
-  }
+  /// Stands for any time that isn't a preset.
+  static const _custom = Duration.zero;
 
-  NewAttachment _attachment(PlatformFile file) => NewAttachment.fromFile(
-    name: file.name,
-    readBytes: file.readAsBytes,
-    path: kIsWeb ? null : file.path,
-  );
-
-  Future<void> _submit() async {
-    final text = _textController.text;
-    if (text.trim().isEmpty && _files.isEmpty) {
-      setState(() => _error = 'Nothing to add');
+  /// Null for the one already chosen.
+  Future<void> _chooseTtl(Duration? choice) async {
+    final current = _draft.ttl;
+    if (choice == null && ttlPresets.contains(current)) return;
+    if (choice != null && choice != _custom) {
+      _draft.ttl = choice;
       return;
     }
-    final service = context.read<ItemsModel>();
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final files = _files.map(_attachment).toList();
-      if (_separate && files.length > 1) {
-        await service.addGroup(text: text, files: files, ttl: _ttl);
-      } else {
-        await service.addItem(text: text, files: files, ttl: _ttl);
-      }
-      if (mounted) Navigator.of(context).pop();
-    } catch (e) {
-      if (mounted) setState(() => _error = describeError(e));
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    final ttl = await askTtl(context, initial: current);
+    if (ttl != null && mounted) _draft.ttl = ttl;
+  }
+
+  Future<void> _submit() async {
+    final added = await _draft.submit(context.read<ItemsModel>());
+    if (added && mounted) Navigator.of(context).pop();
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _draft,
+    // Adding may still fail, and then this is the only copy.
+    builder: (context, _) =>
+        PopScope(canPop: !_draft.busy, child: _form(context)),
+  );
+
+  Widget _form(BuildContext context) {
+    final ComposeDraft(:files, :ttl, :busy, :error) = _draft;
     return Padding(
       padding: EdgeInsets.only(
         left: 24,
@@ -112,7 +93,7 @@ class _ComposeSheetState extends State<_ComposeSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Add to stash', style: Theme.of(context).textTheme.titleLarge),
+          Text('New item', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 16),
           // Scrolls between the title and Add, so many attachments can't push Add off screen.
           Flexible(
@@ -121,9 +102,9 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   NoteSourceField(
-                    controller: _textController,
+                    controller: _draft.text,
                     child: TextField(
-                      controller: _textController,
+                      controller: _draft.text,
                       inputFormatters: const [
                         ListContinuation(),
                         PasteAsMarkdown(),
@@ -131,28 +112,29 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                       minLines: 3,
                       maxLines: 8,
                       autofocus: true,
+                      enabled: !busy,
                       decoration: const InputDecoration(
-                        hintText: 'Write a note or paste a link...',
+                        hintText: 'Write a note or paste a link…',
                         border: OutlineInputBorder(),
                       ),
                     ),
                   ),
                   const SizedBox(height: 12),
-                  if (_files.isNotEmpty) ...[
+                  if (files.isNotEmpty) ...[
                     Wrap(
                       spacing: 8,
                       runSpacing: 4,
                       children: [
-                        for (final file in _files)
+                        for (final file in files)
                           InputChip(
                             avatar: const Icon(Icons.attach_file, size: 18),
                             label: Text(
                               file.name,
                               overflow: TextOverflow.ellipsis,
                             ),
-                            onDeleted: _busy
+                            onDeleted: busy
                                 ? null
-                                : () => setState(() => _files.remove(file)),
+                                : () => _draft.removeFile(file),
                           ),
                       ],
                     ),
@@ -161,52 +143,59 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                   Align(
                     alignment: Alignment.centerLeft,
                     child: TextButton.icon(
-                      onPressed: _busy ? null : _pickFiles,
+                      onPressed: busy ? null : _draft.pickFiles,
                       icon: const Icon(Icons.attach_file),
                       label: Text(
-                        _files.isEmpty ? 'Attach files' : 'Attach more',
+                        files.isEmpty ? 'Attach files' : 'Attach more',
                       ),
                     ),
                   ),
-                  if (_files.length > 1)
+                  if (files.length > 1)
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('Add as separate items'),
+                      title: const Text('Separate items'),
                       subtitle: const Text(
                         'Each file becomes its own item, grouped together',
                       ),
-                      value: _separate,
-                      onChanged: _busy
-                          ? null
-                          : (on) => setState(() => _separate = on),
+                      value: _draft.separate,
+                      onChanged: busy ? null : (on) => _draft.separate = on,
                     ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Burn after a while'),
                     subtitle: const Text('Disappears from every device'),
-                    value: _ttl != null,
-                    onChanged: _busy
-                        ? null
-                        : (on) =>
-                              setState(() => _ttl = on ? _defaultTtl : null),
+                    value: ttl != null,
+                    onChanged: busy ? null : _draft.burn,
                   ),
-                  if (_ttl != null)
+                  if (ttl != null)
                     SegmentedButton<Duration>(
                       showSelectedIcon: false,
+                      // Choosing the custom time again changes it.
+                      emptySelectionAllowed: true,
                       segments: [
-                        for (final (label, ttl) in _ttlPresets)
-                          ButtonSegment(value: ttl, label: Text(label)),
+                        for (final ttl in ttlPresets)
+                          ButtonSegment(
+                            value: ttl,
+                            label: Text(formatTtl(ttl)),
+                          ),
+                        ButtonSegment(
+                          value: _custom,
+                          label: Text(
+                            ttlPresets.contains(ttl)
+                                ? 'Custom'
+                                : formatTtl(ttl),
+                          ),
+                        ),
                       ],
-                      selected: {_ttl!},
-                      onSelectionChanged: _busy
+                      selected: {ttlPresets.contains(ttl) ? ttl : _custom},
+                      onSelectionChanged: busy
                           ? null
-                          : (selection) =>
-                                setState(() => _ttl = selection.single),
+                          : (selection) => _chooseTtl(selection.firstOrNull),
                     ),
-                  if (_error != null) ...[
+                  if (error != null) ...[
                     const SizedBox(height: 8),
                     Text(
-                      _error!,
+                      error,
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.error,
                       ),
@@ -218,9 +207,12 @@ class _ComposeSheetState extends State<_ComposeSheet> {
           ),
           const SizedBox(height: 16),
           FilledButton(
-            onPressed: _busy ? null : _submit,
-            child: _busy
-                ? const CircularProgressIndicator()
+            onPressed: busy ? null : _submit,
+            child: busy
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
                 : const Text('Add'),
           ),
         ],

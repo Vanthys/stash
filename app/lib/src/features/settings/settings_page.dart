@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/ui/corners.dart';
 import '../../core/widgets/title_bar.dart';
 import '../../core/services/app_log.dart';
 import '../../core/services/link_preview.dart';
@@ -163,7 +164,7 @@ class _SettingsPageState extends State<SettingsPage> {
       selected: selected,
       selectedTileColor: scheme.secondaryContainer,
       selectedColor: scheme.onSecondaryContainer,
-      shape: const StadiumBorder(),
+      shape: const RoundedRectangleBorder(borderRadius: Corners.control),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16),
       onTap: onTap,
     );
@@ -268,7 +269,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   padding: const EdgeInsets.fromLTRB(0, 8, 16, 16),
                   child: Material(
                     color: Theme.of(context).colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(28),
+                    borderRadius: Corners.window,
                     clipBehavior: Clip.antiAlias,
                     child: KeyedSubtree(
                       key: ValueKey(_selected),

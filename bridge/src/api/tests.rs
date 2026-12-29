@@ -56,6 +56,7 @@ async fn an_item_with_a_file_converts_to_a_view_and_back() {
         kinds: vec![ItemKind::Pdf],
         created_after_ms: None,
         created_before_ms: None,
+        group_id: view.group_id.clone(),
         unsynced_only: true,
         sort: SortOrder::CreatedDesc,
         group_by: GroupBy::Kind,

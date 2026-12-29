@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
 
-use stash_schema::{HlcTimestamp, ItemId, StashItem};
+use stash_schema::{GroupId, HlcTimestamp, ItemId, StashItem};
 
 use crate::query::{DateBucket, Group, GroupBy, GroupKey, Query, SortOrder};
 use crate::{ItemKind, classify, kinds, tokenize};
@@ -14,6 +14,7 @@ struct Doc {
     kind: ItemKind,
     /// What a kind filter matches, see `kinds`.
     kinds: Vec<ItemKind>,
+    group_id: Option<GroupId>,
     created_at: HlcTimestamp,
     modified_at: HlcTimestamp,
     created_ms: u64,
@@ -58,6 +59,7 @@ impl SearchIndex {
             Doc {
                 kind: classify(item),
                 kinds: kinds(item),
+                group_id: item.group_id,
                 created_at: item.created_at,
                 modified_at: item.modified_at,
                 created_ms: physical_ms(item.created_at),
@@ -106,6 +108,7 @@ impl SearchIndex {
                 (query.kinds.is_empty() || query.kinds.iter().any(|kind| doc.kinds.contains(kind)))
                     && query.created_after_ms.is_none_or(|after| doc.created_ms >= after)
                     && query.created_before_ms.is_none_or(|before| doc.created_ms < before)
+                    && query.group_id.is_none_or(|group| doc.group_id == Some(group))
                     && query.only.as_ref().is_none_or(|only| only.contains(id))
             })
             .collect();
@@ -385,6 +388,39 @@ mod tests {
             ..query("")
         };
         assert_eq!(ids(&index.query(&q)), [1, 5]);
+    }
+
+    #[test]
+    fn group_filter_combines_with_the_others() {
+        let grouped = |id, text| StashItem {
+            group_id: Some([9; 16]),
+            ..note(id, NOW + u64::from(id), text)
+        };
+        let mut index = index(&[
+            grouped(1, "oak shelf"),
+            grouped(2, "ash shelf"),
+            note(3, NOW, "oak table"),
+        ]);
+        let in_group = |text| Query {
+            group_id: Some([9; 16]),
+            ..query(text)
+        };
+        assert_eq!(ids(&index.query(&in_group(""))), [2, 1]);
+        assert_eq!(ids(&index.query(&in_group("oak"))), [1]);
+        let q = Query {
+            only: Some(HashSet::from([[2; 16], [3; 16]])),
+            ..in_group("")
+        };
+        assert_eq!(ids(&index.query(&q)), [2]);
+
+        // An item that leaves the group stops matching.
+        index.upsert(&note(2, NOW, "ash shelf"), None);
+        assert_eq!(ids(&index.query(&in_group(""))), [1]);
+        let q = Query {
+            group_id: Some([8; 16]),
+            ..query("")
+        };
+        assert!(index.query(&q).is_empty());
     }
 
     #[test]

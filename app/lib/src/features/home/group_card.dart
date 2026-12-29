@@ -4,65 +4,96 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/motion.dart';
+import '../../core/services/desktop_layout.dart';
 import '../../core/services/stash_service.dart';
+import '../../core/theme.dart';
 import '../../core/ui/confirm.dart';
+import '../../core/ui/corners.dart';
 import '../../core/ui/item_kind.dart';
+import '../../core/ui/menu.dart';
+import '../../core/ui/platform.dart';
+import '../../core/ui/snack.dart';
+import '../../core/utils/describe_error.dart';
 import '../../core/widgets/text_prompt_dialog.dart';
 import 'attachment_thumbnail.dart';
 import 'grid_layout.dart';
 import 'item_drag.dart';
 
-/// A group's name if it has one, else taken from its first item: the first
-/// line of its text, or its first attachment's name.
-String groupTitle(List<ItemView> members) {
+/// A group's name if it has one, else taken from its first item.
+String groupTitle(List<ItemView> members) =>
+    members.first.groupName ?? firstItemTitle(members);
+
+/// What a group without a name is called: the first line of its first item's
+/// text, or its first attachment's name.
+String firstItemTitle(List<ItemView> members) {
   final first = members.first;
-  final name = first.groupName;
-  if (name != null) return name;
   final line = first.text.trim().split('\n').first.trim();
   if (line.isNotEmpty) return line;
   if (first.attachments.isNotEmpty) return first.attachments.first.name;
   return 'Group';
 }
 
-/// Items that share a group id, collapsed into one stacked card. Tapping expands it in place.
+/// Items that share a group id, collapsed into one stacked card.
 class GroupCard extends StatelessWidget {
   /// Oldest first.
   final List<ItemView> members;
-  final VoidCallback onExpand;
+  final VoidCallback onOpen;
 
-  const GroupCard({super.key, required this.members, required this.onExpand});
+  /// Previews several of the items, not just the first.
+  final bool showsContents;
+
+  /// Where the card on top of the stack is.
+  static const topCardInset = EdgeInsets.only(top: 8);
+
+  const GroupCard({
+    super.key,
+    required this.members,
+    required this.onOpen,
+    this.showsContents = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final cover = members.first;
-    // The two offset cards behind make it read as a stack.
+    // The two offset cards behind make it read as a stack, closer to the
+    // page's color the further back they are.
     return Stack(
       children: [
         Positioned.fill(
           left: 8,
           right: 8,
-          child: Card(color: scheme.surfaceContainerHighest),
+          child: Card(color: scheme.surfaceContainer),
         ),
         Positioned.fill(
           top: 4,
           left: 4,
           right: 4,
-          child: Card(color: scheme.surfaceContainerHigh),
+          child: Card(
+            color: Color.lerp(
+              scheme.surfaceContainer,
+              scheme.surfaceContainerHigh,
+              0.5,
+            ),
+          ),
         ),
         Positioned.fill(
           top: 8,
           child: Card(
             clipBehavior: Clip.antiAlias,
             child: InkWell(
-              onTap: onExpand,
+              onTap: onOpen,
+              onSecondaryTapUp: (details) =>
+                  showGroupMenu(context, members, details.globalPosition),
               child: Padding(
                 padding: const EdgeInsets.all(12),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
-                      child: cover.attachments.isNotEmpty
+                      child: showsContents
+                          ? _GroupContents(members: members)
+                          : cover.attachments.isNotEmpty
                           ? AttachmentThumbnail(
                               // The cover changes when the first member does.
                               key: ValueKey(cover.attachments.first.blobId),
@@ -83,7 +114,7 @@ class GroupCard extends StatelessWidget {
                     Row(
                       children: [
                         Icon(
-                          Icons.layers_outlined,
+                          Icons.folder_outlined,
                           size: 14,
                           color: scheme.onSurfaceVariant,
                         ),
@@ -94,7 +125,11 @@ class GroupCard extends StatelessWidget {
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
                         ),
-                        _GroupMenu(members: members),
+                        GroupMenu(
+                          members: members,
+                          iconSize: cardActionIconSize,
+                          style: cardMenuStyle,
+                        ),
                       ],
                     ),
                   ],
@@ -106,6 +141,70 @@ class GroupCard extends StatelessWidget {
       ],
     );
   }
+}
+
+/// A group's first items, two to a row.
+class _GroupContents extends StatelessWidget {
+  final List<ItemView> members;
+
+  const _GroupContents({required this.members});
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = members.take(4).toList();
+    final rows = [shown.take(2), if (shown.length > 2) shown.skip(2)];
+    return Column(
+      children: [
+        for (final (index, row) in rows.indexed) ...[
+          if (index > 0) const SizedBox(height: 4),
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (index, item) in row.indexed) ...[
+                  if (index > 0) const SizedBox(width: 4),
+                  Expanded(child: _tile(context, item)),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _tile(BuildContext context, ItemView item) {
+    if (item.attachments.firstOrNull case final attachment?) {
+      return AttachmentThumbnail(
+        key: ValueKey(attachment.blobId),
+        itemId: item.id,
+        attachment: attachment,
+      );
+    }
+    final theme = Theme.of(context);
+    final text = item.kind == ItemKind.link
+        ? Uri.tryParse(item.text.trim())?.host ?? item.text
+        : item.text.trim().replaceAll(_markers, '');
+    return Container(
+      padding: const EdgeInsets.all(6),
+      clipBehavior: Clip.hardEdge,
+      decoration: BoxDecoration(
+        color: theme.colorScheme.inset,
+        borderRadius: Corners.part,
+      ),
+      child: Text(
+        text.length > 200 ? text.substring(0, 200) : text,
+        overflow: TextOverflow.fade,
+        style: theme.textTheme.bodySmall?.copyWith(fontSize: 11),
+      ),
+    );
+  }
+
+  /// Markdown for headings, lists, quotes, bold and code: noise at this size.
+  static final _markers = RegExp(
+    r'^\s*(#{1,6}|[-*+>])\s+|\*\*|`',
+    multiLine: true,
+  );
 }
 
 /// An expanded group: a tinted panel with a title bar around its items, so
@@ -243,7 +342,7 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
                   color: widget.drop == PanelDrop.add
                       ? scheme.primaryContainer.withValues(alpha: 0.5)
                       : scheme.secondaryContainer.withValues(alpha: 0.35),
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: Corners.window,
                   border: switch (widget.drop) {
                     PanelDrop.none => Border.all(color: scheme.outlineVariant),
                     PanelDrop.add => Border.all(
@@ -252,7 +351,7 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
                     ),
                     PanelDrop.stay => Border.all(
                       color: scheme.primary.withValues(alpha: 0.5),
-                      width: 1.5,
+                      width: 2,
                     ),
                   },
                 ),
@@ -283,11 +382,11 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
         height: ExpandedGroupPanel.headerHeight - GridMetrics.gap / 2,
         child: InkWell(
           onTap: widget.onCollapse,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: Corners.control,
           child: Row(
             children: [
               const SizedBox(width: 6),
-              Icon(Icons.layers_outlined, size: 18, color: onColor),
+              Icon(Icons.folder_outlined, size: 18, color: onColor),
               const SizedBox(width: 8),
               // One Expanded for title and badge, so the buttons end at the right edge.
               Expanded(
@@ -319,7 +418,7 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
                             ),
                             decoration: BoxDecoration(
                               color: scheme.secondaryContainer,
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: Corners.part,
                             ),
                             child: Text(
                               '${members.length}',
@@ -330,7 +429,7 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
                         ],
                       ),
               ),
-              _GroupMenu(
+              GroupMenu(
                 members: members,
                 iconSize: 20,
                 color: onColor,
@@ -350,75 +449,138 @@ class _ExpandedGroupPanelState extends State<ExpandedGroupPanel>
   }
 }
 
-class _GroupMenu extends StatelessWidget {
+/// The small buttons at the bottom of a card.
+final cardActionStyle = IconButton.styleFrom(
+  fixedSize: const Size.square(28),
+  minimumSize: Size.zero,
+  padding: EdgeInsets.zero,
+  visualDensity: VisualDensity.standard,
+  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+);
+
+/// A finger needs a larger menu button than a mouse. Null for the default.
+ButtonStyle? get cardMenuStyle => isDesktop ? cardActionStyle : null;
+
+double get cardActionIconSize => isDesktop ? 16 : 18;
+
+/// Pins, renames or deletes a group.
+class GroupMenu extends StatelessWidget {
   final List<ItemView> members;
 
   /// [style] lets it match an icon button next to it.
-  final double iconSize;
+  final double? iconSize;
   final Color? color;
   final ButtonStyle? style;
 
-  const _GroupMenu({
+  /// Renames it in place. Without, a dialog asks for the name.
+  final VoidCallback? onRename;
+
+  const GroupMenu({
+    super.key,
     required this.members,
-    this.iconSize = 18,
+    this.iconSize,
     this.color,
     this.style,
+    this.onRename,
   });
-
-  Future<void> _rename(BuildContext context) async {
-    final service = context.read<ItemsModel>();
-    final name = await showTextPrompt(
-      context,
-      title: 'Rename group',
-      confirmLabel: 'Rename',
-      initial: members.first.groupName ?? '',
-      hint: groupTitle(members),
-      helper: 'Leave empty to use the first item',
-    );
-    if (name != null) await service.renameGroup(members.first.groupId!, name);
-  }
-
-  Future<void> _confirmRemove(BuildContext context) async {
-    final service = context.read<ItemsModel>();
-    final groupId = members.first.groupId!;
-    final count = service.itemsInGroup(groupId).length;
-    final confirmed = await confirm(
-      context,
-      title: 'Remove group?',
-      content: 'All $count items in this group are removed on every device.',
-      confirmLabel: 'Remove all',
-    );
-    if (confirmed) await service.removeGroup(groupId);
-  }
 
   @override
   Widget build(BuildContext context) {
-    final error = Theme.of(context).colorScheme.error;
     return PopupMenuButton<VoidCallback>(
-      icon: Icon(Icons.more_vert, size: iconSize, color: color),
+      icon: const Icon(Icons.more_vert),
+      iconSize: iconSize,
+      iconColor: color,
       padding: EdgeInsets.zero,
       style: style,
       tooltip: 'More',
       onSelected: (action) => action(),
-      // `_`, not `context`: the actions run after the menu's route is gone.
-      itemBuilder: (_) => [
-        PopupMenuItem(
-          value: () => _rename(context),
-          child: const ListTile(
-            leading: Icon(Icons.drive_file_rename_outline),
-            title: Text('Rename group'),
-            contentPadding: EdgeInsets.zero,
-          ),
-        ),
-        PopupMenuItem(
-          value: () => _confirmRemove(context),
-          child: ListTile(
-            leading: Icon(Icons.delete_sweep_outlined, color: error),
-            title: Text('Delete group', style: TextStyle(color: error)),
-            contentPadding: EdgeInsets.zero,
-          ),
-        ),
-      ],
+      itemBuilder: (_) => _groupMenuItems(context, members, onRename: onRename),
     );
   }
+}
+
+/// The same menu where a group is right-clicked, at [position] on the screen.
+Future<void> showGroupMenu(
+  BuildContext context,
+  List<ItemView> members,
+  Offset position,
+) => showActionMenu(context, position, _groupMenuItems(context, members));
+
+/// The actions run on [context], as the menu's own is gone by then.
+List<PopupMenuEntry<VoidCallback>> _groupMenuItems(
+  BuildContext context,
+  List<ItemView> members, {
+  VoidCallback? onRename,
+}) {
+  final model = context.read<ItemsModel>();
+  final groupId = members.first.groupId!;
+  final pinned = model.pinnedGroups.contains(groupId);
+  final wide = usesDesktopLayout(MediaQuery.sizeOf(context).width);
+  return [
+    // Pins only show in the sidebar.
+    if (wide)
+      actionMenuItem(
+        icon: pinned ? Icons.push_pin : Icons.push_pin_outlined,
+        label: pinned ? 'Unpin group' : 'Pin group',
+        onSelected: () => model.togglePinnedGroup(groupId),
+      ),
+    actionMenuItem(
+      icon: Icons.edit_outlined,
+      label: 'Rename group',
+      shortcut: wide ? 'E' : null,
+      onSelected: onRename ?? () => promptGroupName(context, members),
+    ),
+    actionMenuItem(
+      icon: Icons.delete_outline,
+      label: 'Delete group',
+      shortcut: wide ? 'Del' : null,
+      color: Theme.of(context).colorScheme.error,
+      onSelected: () => confirmRemoveGroup(context, groupId),
+    ),
+  ];
+}
+
+Future<void> promptGroupName(
+  BuildContext context,
+  List<ItemView> members,
+) async {
+  final name = await showTextPrompt(
+    context,
+    title: 'Rename group',
+    confirmLabel: 'Rename',
+    initial: members.first.groupName ?? '',
+    hint: firstItemTitle(members),
+    helper: 'Leave empty to use the first item',
+  );
+  if (name != null && context.mounted) {
+    await renameGroup(context, members.first.groupId!, name);
+  }
+}
+
+/// Renames a group, and says so if that fails.
+Future<void> renameGroup(
+  BuildContext context,
+  String groupId,
+  String name,
+) async {
+  try {
+    await context.read<ItemsModel>().renameGroup(groupId, name);
+  } catch (e) {
+    if (context.mounted) {
+      context.showSnack("Couldn't rename the group: ${describeError(e)}");
+    }
+  }
+}
+
+Future<void> confirmRemoveGroup(BuildContext context, String groupId) async {
+  final service = context.read<ItemsModel>();
+  final count = service.itemsInGroup(groupId).length;
+  final confirmed = await confirm(
+    context,
+    title: 'Delete group?',
+    content: 'All $count items in this group are deleted on every device.',
+    confirmLabel: 'Delete all',
+    destructive: true,
+  );
+  if (confirmed) await service.removeGroup(groupId);
 }
