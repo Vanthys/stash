@@ -396,6 +396,20 @@ void main() {
     final latest = [for (var i = 7; i > 2; i--) 'Note $i-1'];
     expect(labels(), [...named, ...latest, 'Show 2 more']);
 
+    // Pinned ones move to the top, in the order they were pinned.
+    await items.togglePinnedGroup('work');
+    await items.togglePinnedGroup('g7');
+    await tester.pumpAndSettle();
+    expect(labels().take(5), [
+      'All items',
+      'work',
+      'Note 7-1',
+      'Kitchen',
+      'Lisbon',
+    ]);
+    await items.togglePinnedGroup('work');
+    await items.togglePinnedGroup('g7');
+
     items.openGroup('g1');
     await tester.pumpAndSettle();
     expect(labels(), [...named, ...latest, 'Note 1-1', 'Show 1 more']);
@@ -478,15 +492,22 @@ void main() {
     }
 
     await choose('Pin group');
-    expect(find.text('Pinned'), findsOneWidget);
     expect(find.text('Groups'), findsNothing);
     expect(_tile('Kitchen'), findsOneWidget);
+    expect(find.byTooltip('Unpin group'), findsOneWidget);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getStringList('stash.pinned_groups'), ['kitchen']);
 
     await choose('Unpin group');
-    expect(find.text('Pinned'), findsNothing);
+    expect(find.byTooltip('Unpin group'), findsNothing);
     expect(find.text('Groups'), findsOneWidget);
+
+    // The pin itself unpins, without opening the group.
+    await choose('Pin group');
+    await tester.tap(find.byTooltip('Unpin group'));
+    await tester.pumpAndSettle();
+    expect(items.pinnedGroups, isEmpty);
+    expect(items.query.groupId, isNull);
 
     await choose('Pin group');
     await items.clearStored();

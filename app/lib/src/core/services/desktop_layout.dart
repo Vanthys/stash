@@ -11,7 +11,7 @@ bool usesDesktopLayout(double width) =>
 enum ItemPlace { modal, side, fullscreen }
 
 /// The parts of the sidebar's groups that fold away.
-enum SidebarSection { pinned, named, unnamed }
+enum SidebarSection { named, unnamed }
 
 /// How the desktop layout is arranged on this device. Kept between launches.
 class DesktopLayout extends ChangeNotifier {

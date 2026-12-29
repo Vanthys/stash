@@ -110,8 +110,8 @@ class HomeSidebar extends StatelessWidget {
   }
 }
 
-/// The groups: the pinned ones, then the named ones by name, so each keeps its
-/// place, then the latest of the others.
+/// The groups: the pinned ones right below all items, then the named ones by
+/// name, so each keeps its place, then the latest of the others.
 class _Groups extends StatefulWidget {
   final bool collapsed;
 
@@ -150,15 +150,15 @@ class _GroupsState extends State<_Groups> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (pinned.isNotEmpty)
-          _section(model, SidebarSection.pinned, 'Pinned', pinned),
+        for (final (id, members) in pinned)
+          _tile(model, id, members, pinned: true),
         if (named.isNotEmpty)
           _section(model, SidebarSection.named, 'Groups', named),
         if (unnamed.isNotEmpty)
           _section(
             model,
             SidebarSection.unnamed,
-            pinned.isEmpty && named.isEmpty ? 'Groups' : 'Unnamed',
+            named.isEmpty ? 'Groups' : 'Unnamed',
             unnamed,
             limit: _latest,
           ),
@@ -239,21 +239,26 @@ class _GroupsState extends State<_Groups> {
     ),
   );
 
-  Widget _tile(ItemsModel model, String id, List<ItemView> members) =>
-      GroupPanelDropTarget(
-        key: ValueKey('group:$id'),
-        member: members.first,
-        builder: (drop) => SidebarTile(
-          leading: GroupBadge(groupId: id, members: members),
-          label: groupTitle(members),
-          count: members.length,
-          collapsed: widget.collapsed,
-          selected: model.query.groupId == id,
-          dropping: drop == PanelDrop.add,
-          onTap: () => model.openGroup(id),
-          onMenu: (position) => showGroupMenu(context, members, position),
-        ),
-      );
+  Widget _tile(
+    ItemsModel model,
+    String id,
+    List<ItemView> members, {
+    bool pinned = false,
+  }) => GroupPanelDropTarget(
+    key: ValueKey('group:$id'),
+    member: members.first,
+    builder: (drop) => SidebarTile(
+      leading: GroupBadge(groupId: id, members: members),
+      label: groupTitle(members),
+      count: members.length,
+      collapsed: widget.collapsed,
+      selected: model.query.groupId == id,
+      dropping: drop == PanelDrop.add,
+      onTap: () => model.openGroup(id),
+      onMenu: (position) => showGroupMenu(context, members, position),
+      onUnpin: pinned ? () => model.togglePinnedGroup(id) : null,
+    ),
+  );
 }
 
 /// How many groups the collapsed sidebar leaves out.
@@ -442,6 +447,9 @@ class SidebarTile extends StatelessWidget {
   /// Right-clicked, at this position on the screen.
   final ValueChanged<Offset>? onMenu;
 
+  /// Shows a pin that takes it off the pinned ones.
+  final VoidCallback? onUnpin;
+
   const SidebarTile({
     super.key,
     this.icon,
@@ -454,6 +462,7 @@ class SidebarTile extends StatelessWidget {
     this.busy = false,
     required this.onTap,
     this.onMenu,
+    this.onUnpin,
   }) : assert((icon == null) != (leading == null));
 
   @override
@@ -507,6 +516,14 @@ class SidebarTile extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (onUnpin != null)
+                      IconButton(
+                        tooltip: 'Unpin group',
+                        icon: const Icon(Icons.push_pin, size: 14),
+                        color: color,
+                        style: cardActionStyle,
+                        onPressed: onUnpin,
+                      ),
                     if (count != null) ...[
                       const SizedBox(width: 8),
                       Text(
