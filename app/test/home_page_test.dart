@@ -18,6 +18,7 @@ import 'package:stash/src/core/services/tray_service.dart';
 import 'package:stash/src/core/services/update_checker.dart';
 import 'package:stash/src/core/services/window_chrome.dart';
 import 'package:stash/src/core/theme.dart';
+import 'package:stash/src/features/compose/burn_picker.dart';
 import 'package:stash/src/features/compose/compose_pane.dart';
 import 'package:stash/src/features/home/card_cursor.dart';
 import 'package:stash/src/features/home/group_badge.dart';
@@ -742,14 +743,30 @@ void main() {
     expect(find.text('Separate items'), findsNothing);
     await tester.tap(find.text('Burn after a while'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Burn after 1 hour'));
+    await tester.tap(find.text('1 week'));
     await tester.pumpAndSettle();
-    expect(find.text('Burns after 1 hour'), findsOneWidget);
+    await tester.tap(find.text('Burns after 1 week'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Custom…'));
+    await tester.pumpAndSettle();
+    final count = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextField),
+    );
+    expect(tester.widget<TextField>(count).controller!.text, '1');
+    await tester.enterText(count, '0');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(count, findsOneWidget, reason: 'it needs a number');
+    await tester.enterText(count, '3');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.text('Burns after 3 weeks'), findsOneWidget);
 
     await tester.tap(add);
     await tester.pumpAndSettle();
     expect(items.added, [
-      ('Buy leeks', 1, 'kitchen', const Duration(hours: 1)),
+      ('Buy leeks', 1, 'kitchen', const Duration(days: 21)),
     ]);
     expect(find.byType(ComposePane), findsNothing);
     expect(find.byType(AlertDialog), findsNothing);
@@ -808,10 +825,23 @@ void main() {
     expect(find.byType(BottomSheet), findsOneWidget);
     expect(find.byType(ComposePane), findsNothing);
     await tester.enterText(find.byType(TextField), 'Sheet');
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    Future<void> custom(String label, String count) async {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, count);
+      await tester.tap(find.text('Set'));
+      await tester.pumpAndSettle();
+    }
+
+    await custom('Custom', '2');
+    await custom('2 days', '5');
+    expect(find.text('5 days'), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, 'Add'));
     await tester.pumpAndSettle();
     expect(find.byType(BottomSheet), findsNothing);
-    expect(items.added.last, ('Sheet', 0, null, null));
+    expect(items.added.last, ('Sheet', 0, null, const Duration(days: 5)));
     await tester.pump(const Duration(milliseconds: 250));
   }, variant: onLinux);
 
@@ -827,6 +857,14 @@ void main() {
     expect(find.text('Rename group'), findsOneWidget);
     expect(find.text('Pin group'), findsNothing);
   }, variant: onLinux);
+
+  test('a burn time is named by its largest whole unit', () {
+    expect(formatTtl(const Duration(minutes: 1)), '1 minute');
+    expect(formatTtl(const Duration(minutes: 90)), '90 minutes');
+    expect(formatTtl(const Duration(hours: 24)), '1 day');
+    expect(formatTtl(const Duration(days: 10)), '10 days');
+    expect(formatTtl(const Duration(days: 14)), '2 weeks');
+  });
 
   test('a group is known by its initials or its emoji', () {
     expect(groupInitials('Kitchen'), 'Ki');

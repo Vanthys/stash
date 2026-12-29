@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/stash_service.dart';
 import '../home/note_source.dart';
+import 'burn_picker.dart';
 import 'compose_draft.dart';
 
 /// Whether a compose sheet is showing, so the tray and paste don't stack a
@@ -49,6 +50,21 @@ class _ComposeSheetState extends State<_ComposeSheet> {
   void dispose() {
     _draft.dispose();
     super.dispose();
+  }
+
+  /// Stands for any time that isn't a preset.
+  static const _custom = Duration.zero;
+
+  /// Null for the one already chosen.
+  Future<void> _chooseTtl(Duration? choice) async {
+    final current = _draft.ttl;
+    if (choice == null && ttlPresets.contains(current)) return;
+    if (choice != null && choice != _custom) {
+      _draft.ttl = choice;
+      return;
+    }
+    final ttl = await askTtl(context, initial: current);
+    if (ttl != null && mounted) _draft.ttl = ttl;
   }
 
   Future<void> _submit() async {
@@ -151,14 +167,27 @@ class _ComposeSheetState extends State<_ComposeSheet> {
                   if (ttl != null)
                     SegmentedButton<Duration>(
                       showSelectedIcon: false,
+                      // Choosing the custom time again changes it.
+                      emptySelectionAllowed: true,
                       segments: [
-                        for (final (label, ttl) in ttlPresets)
-                          ButtonSegment(value: ttl, label: Text(label)),
+                        for (final ttl in ttlPresets)
+                          ButtonSegment(
+                            value: ttl,
+                            label: Text(formatTtl(ttl)),
+                          ),
+                        ButtonSegment(
+                          value: _custom,
+                          label: Text(
+                            ttlPresets.contains(ttl)
+                                ? 'Custom'
+                                : formatTtl(ttl),
+                          ),
+                        ),
                       ],
-                      selected: {ttl},
+                      selected: {ttlPresets.contains(ttl) ? ttl : _custom},
                       onSelectionChanged: busy
                           ? null
-                          : (selection) => _draft.ttl = selection.single,
+                          : (selection) => _chooseTtl(selection.firstOrNull),
                     ),
                   if (error != null) ...[
                     const SizedBox(height: 8),

@@ -8,11 +8,7 @@ import '../home/note_source.dart';
 const _defaultTtl = Duration(days: 1);
 
 /// How long an item can stay before it burns.
-const ttlPresets = [
-  ('1 hour', Duration(hours: 1)),
-  ('1 day', _defaultTtl),
-  ('1 week', Duration(days: 7)),
-];
+const ttlPresets = [Duration(hours: 1), _defaultTtl, Duration(days: 7)];
 
 /// An item being written: text plus attachments, like an email. Whatever
 /// shows it owns it, so it can go on in another place.

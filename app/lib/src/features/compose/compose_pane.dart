@@ -10,6 +10,7 @@ import '../home/home_drop_target.dart';
 import '../home/item_viewer.dart' show NoteTextScale;
 import '../home/note_source.dart';
 import '../home/viewer_frame.dart';
+import 'burn_picker.dart';
 import 'compose_draft.dart';
 
 /// A new item, in any [frame]. The text gets all the room, as in an edit.
@@ -88,8 +89,7 @@ class ComposePane extends StatelessWidget {
                 const Divider(height: 1),
                 Padding(
                   padding: EdgeInsets.fromLTRB(
-                    // The buttons' icons line up with the text.
-                    textPadding.left - _buttonPadding,
+                    textPadding.left,
                     8,
                     textPadding.right,
                     8,
@@ -143,13 +143,9 @@ class ComposePane extends StatelessWidget {
     ),
   );
 
-  static const _buttonPadding = 8.0;
-  static final _buttonStyle = TextButton.styleFrom(
-    padding: const EdgeInsets.symmetric(horizontal: _buttonPadding),
-  );
-
   Widget _options(BuildContext context) {
     final theme = Theme.of(context);
+    final chipColor = theme.colorScheme.surfaceContainerHigh;
     final busy = draft.busy;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -160,14 +156,14 @@ class ComposePane extends StatelessWidget {
             constraints: const BoxConstraints(maxHeight: 120),
             child: SingleChildScrollView(
               child: Padding(
-                padding: const EdgeInsets.only(left: _buttonPadding, bottom: 8),
+                padding: const EdgeInsets.only(bottom: 8),
                 child: Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: [
                     for (final file in draft.files)
                       InputChip(
-                        backgroundColor: theme.colorScheme.surfaceContainerHigh,
+                        backgroundColor: chipColor,
                         avatar: const Icon(Icons.attach_file, size: 18),
                         label: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 240),
@@ -185,7 +181,7 @@ class ComposePane extends StatelessWidget {
           ),
         if (draft.error case final error?)
           Padding(
-            padding: const EdgeInsets.only(left: _buttonPadding, bottom: 8),
+            padding: const EdgeInsets.only(bottom: 8),
             child: Text(
               error,
               style: TextStyle(color: theme.colorScheme.error),
@@ -196,19 +192,19 @@ class ComposePane extends StatelessWidget {
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            TextButton.icon(
-              style: _buttonStyle,
-              onPressed: busy ? null : draft.pickFiles,
-              icon: const Icon(Icons.attach_file, size: 18),
+            ActionChip(
+              avatar: const Icon(Icons.attach_file, size: 18),
               label: Text(draft.files.isEmpty ? 'Attach files' : 'Attach more'),
+              backgroundColor: chipColor,
+              onPressed: busy ? null : draft.pickFiles,
             ),
-            _BurnButton(draft),
+            BurnChip(draft: draft),
             if (draft.files.length > 1)
               Tooltip(
                 message: 'Each file becomes its own item, grouped together',
                 child: FilterChip(
                   label: const Text('Separate items'),
-                  backgroundColor: theme.colorScheme.surfaceContainerHigh,
+                  backgroundColor: chipColor,
                   selected: draft.separate,
                   onSelected: busy ? null : (on) => draft.separate = on,
                 ),
@@ -216,50 +212,6 @@ class ComposePane extends StatelessWidget {
           ],
         ),
       ],
-    );
-  }
-}
-
-/// Whether the item disappears again, and when.
-class _BurnButton extends StatelessWidget {
-  final ComposeDraft draft;
-
-  const _BurnButton(this.draft);
-
-  @override
-  Widget build(BuildContext context) {
-    final ttl = draft.ttl;
-    Widget choice(String label, Duration? value) => MenuItemButton(
-      leadingIcon: Icon(ttl == value ? Icons.check : null, size: 18),
-      onPressed: () => draft.ttl = value,
-      child: Text(label),
-    );
-    return MenuAnchor(
-      menuChildren: [
-        choice('Keep', null),
-        for (final (label, value) in ttlPresets)
-          choice('Burn after $label', value),
-      ],
-      builder: (context, menu, _) => TextButton.icon(
-        style: ttl == null
-            ? ComposePane._buttonStyle
-            : ComposePane._buttonStyle.copyWith(
-                foregroundColor: WidgetStatePropertyAll(
-                  Theme.of(context).colorScheme.tertiary,
-                ),
-              ),
-        onPressed: draft.busy
-            ? null
-            : () => menu.isOpen ? menu.close() : menu.open(),
-        icon: const Icon(Icons.local_fire_department_outlined, size: 18),
-        label: Text(
-          ttlPresets
-                  .where((preset) => preset.$2 == ttl)
-                  .map((preset) => 'Burns after ${preset.$1}')
-                  .firstOrNull ??
-              'Burn after a while',
-        ),
-      ),
     );
   }
 }
