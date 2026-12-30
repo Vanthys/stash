@@ -17,6 +17,7 @@ import 'attachment_thumbnail.dart';
 import 'attachment_viewer.dart';
 import 'burn_badge.dart';
 import 'group_card.dart';
+import 'group_moves.dart';
 import 'item_opener.dart';
 import 'item_status.dart';
 import 'item_viewer.dart';
@@ -498,7 +499,7 @@ List<PopupMenuEntry<VoidCallback>> _itemMenuItems(
       actionMenuItem(
         icon: Icons.output,
         label: 'Remove from group',
-        onSelected: () => model.setItemsGroup([item.id], null),
+        onSelected: () => ungroupItem(context, item),
       ),
     actionMenuItem(
       icon: Icons.delete_outline,

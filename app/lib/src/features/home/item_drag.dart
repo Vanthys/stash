@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../core/motion.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/ui/corners.dart';
+import 'group_moves.dart';
 
 /// Drags an item onto a group or another item: at once with a mouse, after a
 /// long press with a finger, which otherwise scrolls.
@@ -129,7 +130,8 @@ class ItemDropTarget extends StatelessWidget {
       onWillAcceptWithDetails: (details) =>
           details.data.id != target.id &&
           !sameGroup(model, details.data, target),
-      onAcceptWithDetails: (details) => model.groupWith(details.data, target),
+      onAcceptWithDetails: (details) =>
+          groupItems(context, details.data, target),
       builder: (context, candidates, _) => AnimatedScale(
         scale: candidates.isEmpty ? 1 : 1.04,
         duration: Motion.short,
@@ -175,7 +177,7 @@ class GroupPanelDropTarget extends StatelessWidget {
     return DragTarget<ItemView>(
       onAcceptWithDetails: (details) {
         if (!sameGroup(model, details.data, member)) {
-          model.groupWith(details.data, member);
+          groupItems(context, details.data, member);
         }
       },
       builder: (context, candidates, _) =>
@@ -200,8 +202,7 @@ class LeaveGroupTarget extends StatelessWidget {
     final model = context.read<ItemsModel>();
     return DragTarget<ItemView>(
       onWillAcceptWithDetails: (details) => model.groupOf(details.data) != null,
-      onAcceptWithDetails: (details) =>
-          model.setItemsGroup([details.data.id], null),
+      onAcceptWithDetails: (details) => ungroupItem(context, details.data),
       builder: (context, candidates, _) => builder(candidates.isNotEmpty),
     );
   }

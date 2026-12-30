@@ -168,22 +168,17 @@ class _FakeItems extends ItemsModel {
     setQuery(query);
   }
 
+  /// Holds up storing a move until it completes, or fails.
+  Completer<void>? moving;
+
   @override
-  Future<void> setItemsGroup(List<String> ids, String? groupId) async {
-    for (final id in ids) {
-      final old = itemById(id)!;
-      onUpsert(
-        _item(
-          id,
-          kind: old.kind,
-          groupId: groupId,
-          groupName: groupId == null ? null : 'Kitchen',
-          synced: old.synced,
-        ),
-      );
-    }
+  Future<void> storeItemsGroup(List<String> ids, String? groupId) async {
+    if (moving case final moving?) await moving.future;
     setQuery(query);
   }
+
+  @override
+  Future<String> createGroupId() async => 'new';
 }
 
 final _items = [
@@ -367,7 +362,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(FilterChip), findsNothing);
 
-    await items.setItemsGroup(['c'], 'kitchen');
+    items.setItemsGroup(['c'], 'kitchen');
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
     await tester.tap(chip('Links'));
@@ -393,7 +388,7 @@ void main() {
     expect(label, findsNWidgets(2));
 
     // The name leads to the whole group.
-    await items.setItemsGroup(['c'], 'kitchen');
+    items.setItemsGroup(['c'], 'kitchen');
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
     await tester.tap(label.first);
@@ -1346,7 +1341,7 @@ void main() {
 
   testWidgets('a card dropped on "All items" leaves its group', (tester) async {
     final items = await _pump(tester);
-    await items.setItemsGroup(['d'], 'kitchen');
+    items.setItemsGroup(['d'], 'kitchen');
     await tester.tap(_tile('Kitchen'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
@@ -1368,6 +1363,69 @@ void main() {
     await drag(tester, card('Note a'), _tile('All items'));
     expect(items.query.groupId, isNull);
     expect(find.byType(GroupCard), findsNothing);
+  }, variant: onLinux);
+
+  testWidgets('a move shows before it is stored, and can be undone', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    items.moving = Completer();
+    await drag(tester, card('Note d'), _tile('Kitchen'));
+    expect(items.itemById('d')!.groupName, 'Kitchen');
+    expect(card('Note d'), findsNothing);
+    expect(find.text('Moved to Kitchen'), findsOneWidget);
+
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(items.itemById('d')!.groupId, isNull);
+    expect(card('Note d'), findsOneWidget);
+  }, variant: onLinux);
+
+  testWidgets('undo brings back a dissolved group with its name', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    await tester.tap(_tile('Kitchen'));
+    await tester.pumpAndSettle();
+    await drag(tester, card('Note a'), _tile('All items'));
+    expect(items.groups, isEmpty);
+    expect(find.text('Removed from group'), findsOneWidget);
+
+    await tester.tap(find.text('Undo'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(items.itemsInGroup('kitchen'), hasLength(2));
+    expect(items.itemById('b')!.groupName, 'Kitchen');
+    expect(_tile('Kitchen'), findsOneWidget);
+  }, variant: onLinux);
+
+  testWidgets('undo splits a new group, leaving items moved since', (
+    tester,
+  ) async {
+    final items = await _pump(tester);
+    await drag(tester, card('Note d'), find.byType(ItemCard).first);
+    expect(items.itemsInGroup('new'), hasLength(2));
+    expect(find.text('Grouped'), findsOneWidget);
+
+    items.setItemsGroup(['d'], 'kitchen');
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect(items.itemById('c')!.groupId, isNull);
+    expect(items.itemById('d')!.groupId, 'kitchen');
+  }, variant: onLinux);
+
+  testWidgets('a move that fails goes back and says so', (tester) async {
+    final items = await _pump(tester);
+    items.moving = Completer();
+    await drag(tester, card('Note d'), _tile('Kitchen'));
+    expect(card('Note d'), findsNothing);
+
+    items.moving!.completeError(const FileSystemException('disk full'));
+    await tester.pumpAndSettle();
+    expect(items.itemById('d')!.groupId, isNull);
+    expect(card('Note d'), findsOneWidget);
+    expect(find.textContaining("Couldn't move the item"), findsOneWidget);
+    expect(find.text('Undo'), findsNothing);
   }, variant: onLinux);
 
   testWidgets('a narrow window still expands a group in place', (tester) async {

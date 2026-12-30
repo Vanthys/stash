@@ -1121,6 +1121,45 @@ async fn the_group_filter_combines_with_unsynced_only() {
     assert_eq!(ids(session.query_items(in_group, true).await), [id(&unsynced)]);
 }
 
+#[tokio::test]
+async fn a_slow_broadcast_does_not_bring_back_an_undone_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stash_server::AppState::open_with(dir.path(), None, Default::default()).unwrap();
+    let hold_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hold = hold_next.clone();
+    let router = stash_server::build_router(state).layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let held = hold.swap(false, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if held {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                next.run(request).await
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (a, _b, _client, _dirs) = pair_on(&url).await;
+    let item = id(&add_text(&a, "moved").await);
+
+    let mut events = a.subscribe();
+    hold_next.store(true, std::sync::atomic::Ordering::SeqCst);
+    let ids = [item];
+    tokio::join!(a.set_items_group(&ids, Some([7; 16])), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        a.set_items_group(&ids, None).await;
+    });
+    let mut upserts = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let SessionEvent::ItemUpsert(snapshot) = event {
+            upserts.push((snapshot.item.group_id, snapshot.synced));
+        }
+    }
+    assert_eq!(upserts, [(None, true)]);
+}
+
 /// The #43 acceptance test: two files plus a note as one item, synced,
 /// opened on the other device, and found by the note or either file name.
 #[tokio::test]
