@@ -32,6 +32,12 @@ class UpdatesBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final updates = context.watch<UpdateChecker>();
+    if (updates.packaged) {
+      return const ListTile(
+        leading: Icon(Icons.update_outlined),
+        title: Text('Updates come from your package manager'),
+      );
+    }
     if (!updates.enabled) {
       return const ListTile(
         leading: Icon(Icons.update_disabled_outlined),
