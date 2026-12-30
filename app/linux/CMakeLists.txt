@@ -60,6 +60,11 @@ add_subdirectory("runner")
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
 
+# First, so every library gets the system's unwinder. libflutter_linux_gtk
+# exports one too, which crashes LuaJIT, and with it libmpv on some distros.
+target_link_options(${BINARY_NAME} PRIVATE
+  "SHELL:-Wl,--push-state,--no-as-needed -lgcc_s -Wl,--pop-state")
+
 # Only the install-generated bundle's copy of the executable will launch
 # correctly, since the resources must in the right relative locations. To avoid
 # people trying to run the unbundled copy, put it in a subdirectory instead of

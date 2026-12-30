@@ -283,12 +283,16 @@ class AttachmentStore {
     final path = await tempFilePath(itemId, attachment, request: false);
     if (path == null) return null;
     try {
-      return await FcNativeVideoThumbnail().saveThumbnailToBytes(
+      final frame = await FcNativeVideoThumbnail().saveThumbnailToBytes(
         srcFile: path,
         width: _thumbnailWidth,
         height: _thumbnailWidth,
         quality: 60,
       );
+      // Linux returns a PNG.
+      return frame != null && Platform.isLinux
+          ? await _downscale(frame, _thumbnailWidth)
+          : frame;
     } finally {
       releaseTempFile(path);
     }

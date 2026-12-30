@@ -315,10 +315,9 @@ packages:
   fc_native_video_thumbnail:
     dependency: "direct main"
     description:
-      name: fc_native_video_thumbnail
-      sha256: e1ba15610625a6994301304e051d430d8070fe05977ca1aeaf081bd3121969fe
-      url: "https://pub.dev"
-    source: hosted
+      path: "third_party/fc_native_video_thumbnail"
+      relative: true
+    source: path
     version: "4.0.0"
   ffi:
     dependency: transitive
