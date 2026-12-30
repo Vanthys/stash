@@ -30,6 +30,26 @@ End-to-end encrypted sync for notes, links and files across your own devices. De
 | iOS | Planned |
 | Web | Not a target |
 
+## Install on Arch
+
+Stash has its own pacman repository. Trust its key:
+
+```sh
+curl -fLO https://github.com/Vanthys/stash/releases/download/pacman/stash.asc
+sudo pacman-key --add stash.asc
+sudo pacman-key --lsign-key 8CB7CA634F6B5FB640932CB90A9DA6B672B3FC15
+```
+
+Add the repository to the end of `/etc/pacman.conf`:
+
+```ini
+[stash]
+SigLevel = Required
+Server = https://github.com/Vanthys/stash/releases/download/pacman
+```
+
+Then `sudo pacman -Syu stash-notes-bin`. Updates come with the rest of the system.
+
 ## How it works
 
 Each device keeps its own log of items (a CRDT), so edits merge without a server deciding. Devices exchange signed, encrypted envelopes: directly when they find each other on the network, otherwise through a blind relay, a mailbox and a blob store that drop what they hold after a set time (7 days by default). The relay can't read anything it stores, and devices compare digests to fetch what it lost. Details are in [docs/technical.md](docs/technical.md); what's missing or deliberately left out is in [docs/roadmap.md](docs/roadmap.md).
