@@ -26,3 +26,13 @@ whose Android target builds cleanly again (or if this project ever *does*
 want Android drag-and-drop support), delete `third_party/desktop_drop/` and
 the corresponding `dependency_overrides` entry in `../pubspec.yaml`, then
 `flutter pub get`.
+
+## fc_native_video_thumbnail
+
+Vendored at 4.0.0 with its Linux code taking frames through libmpv, which the
+app needs for playback anyway. Upstream links FFmpeg and libjpeg, whose
+versions differ between distros, so a build from Ubuntu didn't start on Arch.
+Thumbnails on Linux are PNG instead of JPEG. Left out: `example/`, `test/` and
+`linux/test/`.
+
+**To retire this override**: once upstream no longer links FFmpeg on Linux.
