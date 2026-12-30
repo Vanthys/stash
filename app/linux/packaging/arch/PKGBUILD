@@ -1,0 +1,34 @@
+# Packages the official Linux build. build.sh fills in the version and checksums.
+pkgname=stash-notes-bin
+pkgver=0.0.0
+_build=0
+pkgrel=1
+pkgdesc='End-to-end encrypted sync for notes, links and files across your own devices'
+arch=('x86_64')
+url='https://github.com/Vanthys/stash'
+license=('AGPL-3.0-or-later')
+depends=(
+  'at-spi2-core' 'cairo' 'fontconfig' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3'
+  'harfbuzz' 'libepoxy' 'libgcc' 'libsecret' 'libstdc++' 'mpv'
+  'org.freedesktop.secrets' 'pango' 'wayland' 'zlib'
+)
+provides=('stash-notes')
+# Another app's package, which also installs /usr/bin/stash.
+conflicts=('stash-notes' 'stash')
+# Stripping breaks the compiled Dart code.
+options=('!strip' '!debug')
+source=(
+  "$url/releases/download/app-v$pkgver/stash-$pkgver-$_build-linux-x64.tar.gz"
+  'com.vanthys.stash.desktop'
+)
+sha256sums=('SKIP' 'SKIP')
+
+package() {
+  install -d "$pkgdir/usr/lib" "$pkgdir/usr/bin"
+  cp -r --no-preserve=ownership stash "$pkgdir/usr/lib/stash-notes"
+  touch "$pkgdir/usr/lib/stash-notes/data/packaged"
+  ln -s /usr/lib/stash-notes/stash "$pkgdir/usr/bin/stash"
+  install -Dm644 com.vanthys.stash.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 stash/data/app_icon.png \
+    "$pkgdir/usr/share/icons/hicolor/512x512/apps/com.vanthys.stash.png"
+}
