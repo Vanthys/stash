@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.1](https://github.com/Vanthys/stash/compare/app-v0.4.0...app-v0.4.1) (2026-12-31)
+
+
+### Features
+
+* fullscreen and a tidier sheet for new items on mobile ([#267](https://github.com/Vanthys/stash/issues/267)) ([390a5c4](https://github.com/Vanthys/stash/commit/390a5c466ace50ed20783dd629455761f1effc56))
+
+
+### Fixes
+
+* keep the app open on Android after an icon change ([#264](https://github.com/Vanthys/stash/issues/264)) ([6feca57](https://github.com/Vanthys/stash/commit/6feca57767468cede38ecc5c30c098d0d7e38a4f))
+* ship the Visual C++ runtime with the Windows build ([#265](https://github.com/Vanthys/stash/issues/265)) ([a630d89](https://github.com/Vanthys/stash/commit/a630d89448d8f0d690fcfc5da360b53da1696d64))
+
 ## [0.4.0](https://github.com/Vanthys/stash/compare/app-v0.3.1...app-v0.4.0) (2026-12-31)
 
 
