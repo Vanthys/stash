@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/Vanthys/stash/compare/app-v0.4.1...app-v0.4.2) (2026-12-31)
+
+
+### Fixes
+
+* build the Android app with Java 21 ([#270](https://github.com/Vanthys/stash/issues/270)) ([608e1a6](https://github.com/Vanthys/stash/commit/608e1a679d310f375f3f2a4bb5d5b5c3f63abb0c))
+
 ## [0.4.1](https://github.com/Vanthys/stash/compare/app-v0.4.0...app-v0.4.1) (2026-12-31)
 
 
