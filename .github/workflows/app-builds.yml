@@ -177,7 +177,7 @@ jobs:
         if: matrix.platform == 'android'
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       # Gradle, its dependencies and build cache. Written by dev builds;
       # setup-gradle only writes on the default branch by default.
