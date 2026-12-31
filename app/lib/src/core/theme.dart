@@ -1,6 +1,16 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'ui/corners.dart';
+import 'ui/fonts.dart';
+import 'ui/menu.dart';
 import 'ui/platform.dart';
+import 'widgets/title_bar.dart' show titleBarHeight;
+
+extension InsetColor on ColorScheme {
+  /// What is set into a card. On the page's side of the card's color, so it
+  /// stands out more, not less, as hovering tints the card.
+  Color get inset => surfaceContainerLow;
+}
 
 /// `amoled` makes the dark background pure black, with containers slightly
 /// lifted so they stay distinguishable. `systemScheme` overrides `seedColor`
@@ -31,40 +41,83 @@ ThemeData stashTheme(
   }
   // Mobile sizes look oversized with a mouse, so desktop app bars are denser.
   final desktop = isDesktop;
+  final iconSize = desktop ? 20.0 : null;
+  const control = RoundedRectangleBorder(borderRadius: Corners.control);
+  const surface = RoundedRectangleBorder(borderRadius: Corners.surface);
   return ThemeData(
     brightness: brightness,
     colorScheme: scheme,
     useMaterial3: true,
+    fontFamily: uiFont,
     scaffoldBackgroundColor: scheme.surface,
     appBarTheme: AppBarTheme(
       backgroundColor: scheme.surface,
       foregroundColor: scheme.onSurface,
       surfaceTintColor: scheme.surfaceTint,
       centerTitle: false,
-      toolbarHeight: desktop ? 48 : null,
+      toolbarHeight: desktop ? titleBarHeight : null,
       // Colors as in the Material 3 defaults, which these replace whole.
       iconTheme: desktop
-          ? IconThemeData(size: 20, color: scheme.onSurface)
+          ? IconThemeData(size: iconSize, color: scheme.onSurface)
           : null,
       actionsIconTheme: desktop
-          ? IconThemeData(size: 20, color: scheme.onSurfaceVariant)
+          ? IconThemeData(size: iconSize, color: scheme.onSurfaceVariant)
           : null,
     ),
     cardTheme: CardThemeData(
       elevation: 0,
       color: scheme.surfaceContainerHigh,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      shape: surface,
       clipBehavior: Clip.antiAlias,
     ),
     inputDecorationTheme: InputDecorationTheme(
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+      border: const OutlineInputBorder(borderRadius: Corners.control),
       filled: true,
       fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.4),
     ),
-    chipTheme: ChipThemeData(
-      side: BorderSide.none,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    chipTheme: ChipThemeData(side: BorderSide.none, shape: control),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(shape: control),
     ),
-    snackBarTheme: SnackBarThemeData(behavior: SnackBarBehavior.floating),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(shape: control),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(shape: control),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: IconButton.styleFrom(shape: control, iconSize: iconSize),
+    ),
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: SegmentedButton.styleFrom(shape: control),
+    ),
+    // As the icon buttons, which it stands next to.
+    popupMenuTheme: PopupMenuThemeData(
+      shape: surface,
+      iconSize: iconSize,
+      iconColor: scheme.onSurfaceVariant,
+    ),
+    menuButtonTheme: MenuButtonThemeData(
+      style: MenuItemButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        minimumSize: Size(64, menuItemHeight),
+        visualDensity: VisualDensity.standard,
+      ),
+    ),
+    menuTheme: const MenuThemeData(
+      style: MenuStyle(shape: WidgetStatePropertyAll(surface)),
+    ),
+    snackBarTheme: const SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      shape: surface,
+    ),
+    dialogTheme: const DialogThemeData(
+      shape: RoundedRectangleBorder(borderRadius: Corners.window),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Corners.window.topLeft),
+      ),
+    ),
   );
 }

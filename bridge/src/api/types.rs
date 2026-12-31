@@ -145,6 +145,8 @@ pub struct ItemQuery {
     pub created_after_ms: Option<i64>,
     /// Exclusive, wall-clock ms.
     pub created_before_ms: Option<i64>,
+    /// Only this group's items.
+    pub group_id: Option<String>,
     pub unsynced_only: bool,
     pub sort: SortOrder,
     pub group_by: GroupBy,

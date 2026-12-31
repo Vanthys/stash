@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player_media_kit/video_player_media_kit.dart';
 
+import 'src/core/services/desktop_layout.dart';
 import 'src/core/services/app_log.dart';
 import 'src/core/services/link_preview.dart';
 import 'src/core/services/rust_licenses.dart';
@@ -16,6 +17,8 @@ import 'src/core/services/tray_service.dart';
 import 'src/core/services/update_checker.dart';
 import 'src/core/services/window_chrome.dart';
 import 'src/core/theme.dart';
+import 'src/core/ui/fonts.dart';
+import 'src/core/ui/platform.dart';
 import 'src/core/utils/looks_like_url.dart';
 import 'src/core/widgets/title_bar.dart';
 import 'src/features/home/home_page.dart';
@@ -27,18 +30,22 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   AppLog.install();
   registerRustLicenses();
+  registerFontLicenses();
   VideoPlayerMediaKit.ensureInitialized(windows: true, linux: true);
   await RustLib.init();
   final windowChrome = WindowChrome();
   await windowChrome.load();
   final themeSettings = ThemeSettings()..load();
+  final desktopLayout = DesktopLayout();
+  await desktopLayout.load();
   final tray = TrayService(windowChrome, themeSettings);
   unawaited(tray.load());
-  if (Platform.isWindows || Platform.isMacOS) _confirmStartedAfterUpdate();
+  if (isDesktop) _confirmStartedAfterUpdate();
   runApp(
     StashApp(
       windowChrome: windowChrome,
       themeSettings: themeSettings,
+      desktopLayout: desktopLayout,
       tray: tray,
     ),
   );
@@ -47,12 +54,14 @@ Future<void> main() async {
 class StashApp extends StatelessWidget {
   final WindowChrome windowChrome;
   final ThemeSettings themeSettings;
+  final DesktopLayout desktopLayout;
   final TrayService tray;
 
   const StashApp({
     super.key,
     required this.windowChrome,
     required this.themeSettings,
+    required this.desktopLayout,
     required this.tray,
   });
 
@@ -65,6 +74,7 @@ class StashApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => LinkPreviewService()..load()),
         ChangeNotifierProvider(create: (_) => UpdateChecker()..load()),
         ChangeNotifierProvider.value(value: windowChrome),
+        ChangeNotifierProvider.value(value: desktopLayout),
         ChangeNotifierProvider.value(value: tray),
       ],
       child: Builder(
@@ -225,7 +235,9 @@ class _PendingShareScreen extends StatelessWidget {
       );
     }
     return _labeledIcon(
-      type.startsWith('video/') ? Icons.videocam_outlined : Icons.attach_file,
+      type.startsWith('video/')
+          ? Icons.videocam_outlined
+          : Icons.insert_drive_file_outlined,
       file.name,
     );
   }

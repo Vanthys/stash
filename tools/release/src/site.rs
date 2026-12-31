@@ -8,7 +8,25 @@ use crate::manifest::{self, Entry};
 use crate::package::{self, output};
 use crate::{Opts, Result, SEED_VAR, parse};
 
-const DOWNLOAD_PAGE: &str = include_str!("../download.html");
+const DOWNLOAD_PAGE: &str = include_str!("../site/index.html");
+const INSTALL_SCRIPT: &str = include_str!("../site/install.sh");
+
+/// What the page loads from next to it.
+const PAGE_FILES: [(&str, &[u8]); 4] = [
+    ("stash.svg", include_bytes!("../../../app/assets/icon/stash.svg")),
+    (
+        "IBMPlexSans-Regular.woff2",
+        include_bytes!("../site/IBMPlexSans-Regular.woff2"),
+    ),
+    (
+        "IBMPlexSans-SemiBold.woff2",
+        include_bytes!("../site/IBMPlexSans-SemiBold.woff2"),
+    ),
+    (
+        "IBMPlexSans-OFL.txt",
+        include_bytes!("../../../app/assets/fonts/IBMPlexSans-OFL.txt"),
+    ),
+];
 
 /// `site <dir> --channel <c> --build <n> --packages <dir> --releases <url> --tag <tag>`
 pub fn run(args: &[String]) -> Result<()> {
@@ -111,6 +129,14 @@ pub fn run(args: &[String]) -> Result<()> {
     // The page reads and verifies the manifests itself; writing it each time
     // keeps it in step with this tool's manifest format.
     std::fs::write(site.join("index.html"), download_page(&public_key, releases)).map_err(|e| e.to_string())?;
+    std::fs::write(
+        site.join("install.sh"),
+        INSTALL_SCRIPT.replace("STASH_RELEASES_PLACEHOLDER", releases),
+    )
+    .map_err(|e| e.to_string())?;
+    for (name, bytes) in PAGE_FILES {
+        std::fs::write(site.join(name), bytes).map_err(|e| format!("{name}: {e}"))?;
+    }
     Ok(())
 }
 
@@ -223,5 +249,17 @@ mod tests {
         assert!(page.contains(r#"const releaseKey = "KEY=";"#));
         assert!(page.contains(r#"const releases = "https://github.com/o/r/releases";"#));
         assert!(!page.contains("PLACEHOLDER"));
+    }
+
+    #[test]
+    fn writes_every_file_the_page_loads() {
+        for (name, _) in PAGE_FILES.iter().filter(|(n, _)| !n.ends_with(".txt")) {
+            assert!(DOWNLOAD_PAGE.contains(name), "{name}");
+        }
+        for part in DOWNLOAD_PAGE.split(&['"', '(', ')'][..]) {
+            if [".webp", ".woff2", ".svg"].iter().any(|e| part.ends_with(e)) {
+                assert!(PAGE_FILES.iter().any(|(n, _)| *n == part), "{part}");
+            }
+        }
     }
 }

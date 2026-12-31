@@ -49,9 +49,11 @@ UpdateChecker _checker(
   int status = 200,
   int installed = 10,
   String baseUrl = 'https://updates.example.com',
+  bool packaged = false,
   List<Uri>? requests,
 }) => UpdateChecker(
   baseUrl: baseUrl,
+  packaged: packaged,
   publicKey: _key,
   platform: 'windows-x64',
   openManifest: _open,
@@ -155,6 +157,19 @@ void main() {
     await checker.check();
     expect(requests, isEmpty);
     expect(checker.available, isNull);
+  });
+
+  test('a package leaves updates to the package manager', () async {
+    final requests = <Uri>[];
+    final checker = _checker(
+      _latest(_manifest()),
+      packaged: true,
+      requests: requests,
+    );
+    await checker.load();
+    await checker.check();
+    expect(requests, isEmpty);
+    expect(checker.showBanner, isFalse);
   });
 
   test('closing the banner hides it until a newer build', () async {
@@ -295,14 +310,18 @@ void main() {
       expect(checker.installing, isFalse);
     });
 
-    test('only the writable Windows build installs itself', () async {
-      final readOnly = installer(canInstall: false);
-      await readOnly.check();
-      expect(readOnly.canInstall, isFalse);
-      expect(await readOnly.install(), isNull);
+    test(
+      'only desktop builds that can write to their folder install',
+      () async {
+        final readOnly = installer(canInstall: false);
+        await readOnly.check();
+        expect(readOnly.canInstall, isFalse);
+        expect(await readOnly.install(), isNull);
 
-      final linux = installer(platform: 'linux-x64');
-      expect(linux.canInstall, isFalse);
-    });
+        expect(installer(platform: 'linux-x64').canInstall, isTrue);
+        expect(installer(platform: 'macos').canInstall, isTrue);
+        expect(installer(platform: 'android').canInstall, isFalse);
+      },
+    );
   });
 }

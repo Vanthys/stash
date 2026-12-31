@@ -61,7 +61,7 @@ class _NearbyInviteSectionState extends State<NearbyInviteSection> {
           const SizedBox(height: 8),
           OutlinedButton.icon(
             onPressed: _search,
-            icon: const Icon(Icons.wifi_find),
+            icon: const Icon(Icons.wifi_find_outlined),
             label: const Text('Find nearby devices'),
           ),
         ],
@@ -70,7 +70,7 @@ class _NearbyInviteSectionState extends State<NearbyInviteSection> {
       body = PairingCodeCard(
         nearby: nearby,
         title: nearby.peerName == null
-            ? 'Connecting...'
+            ? 'Connecting…'
             : 'Pairing with "${nearby.peerName}"',
       );
     } else if (nearby.pairables.isEmpty) {
@@ -83,7 +83,7 @@ class _NearbyInviteSectionState extends State<NearbyInviteSection> {
         children: [
           for (final device in nearby.pairables)
             ListTile(
-              leading: const Icon(Icons.devices),
+              leading: const Icon(Icons.devices_other),
               title: Text(device.name),
               subtitle: const Text('Name suggested by the device'),
               trailing: const Icon(Icons.chevron_right),
@@ -225,7 +225,7 @@ class PairingCodeCard extends StatelessWidget {
             ],
             const SizedBox(height: 16),
             if (nearby.waiting)
-              const _Searching('Waiting for the other device...')
+              const _Searching('Waiting for the other device…')
             else if (code != null)
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,

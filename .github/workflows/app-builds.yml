@@ -13,7 +13,8 @@
 # can use: STASH_RELEASE_KEY (seed from `stash-release keygen`),
 # ANDROID_KEYSTORE (base64 of the .jks), ANDROID_KEY_ALIAS,
 # ANDROID_STORE_PASSWORD, ANDROID_KEY_PASSWORD, MACOS_CERTIFICATE (base64 of
-# the self-signed code-signing .p12), MACOS_CERTIFICATE_PASSWORD.
+# the self-signed code-signing .p12), MACOS_CERTIFICATE_PASSWORD,
+# PACMAN_SIGNING_KEY (armored GPG private key without a passphrase).
 # Repository variables: STASH_UPDATE_URL, STASH_UPDATE_KEY.
 name: App builds
 
@@ -151,6 +152,12 @@ jobs:
         with:
           key: ${{ matrix.platform }}
 
+      # Git for Windows stopped shipping unzip, which flutter-action needs.
+      # Drop once subosito/flutter-action#409 is released.
+      - name: unzip for flutter-action
+        if: matrix.platform == 'windows'
+        run: choco install unzip -y --no-progress
+
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.50.2
@@ -228,6 +235,24 @@ jobs:
         shell: bash
         run: cargo run -q --release -p stash-release -- package ${{ matrix.platform }} --build ${{ needs.setup.outputs.build }} --out dist
 
+      # Codec libraries differ between distros, so the app wouldn't start on
+      # some. For libgcc_s, see app/linux/CMakeLists.txt.
+      - name: Linux bundle links the right libraries
+        if: matrix.platform == 'linux'
+        run: |
+          cd app/build/linux/x64/release/bundle
+          for file in stash lib/*.so; do
+            needed=$(readelf -d "$file")
+            if grep -E 'NEEDED.*\[lib(av|sw|jpeg)' <<< "$needed"; then
+              echo "$file links a library that differs between distros" >&2
+              exit 1
+            fi
+          done
+          if ! readelf -d stash | grep -m1 NEEDED | grep -q libgcc_s; then
+            echo "stash must link libgcc_s before anything else" >&2
+            exit 1
+          fi
+
       - uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.platform }}
@@ -277,3 +302,55 @@ jobs:
           packages: dist
           release-key: ${{ secrets.STASH_RELEASE_KEY }}
           token: ${{ github.token }}
+
+  # Wraps the Linux build in a pacman package. Stable ones go to the `pacman`
+  # release, which is a pacman repository; dev ones only show that it works.
+  pacman:
+    name: Pacman package
+    needs: [setup, package, publish]
+    if: ${{ !cancelled() && needs.package.result == 'success' && (needs.setup.outputs.channel == 'dev' || needs.publish.result == 'success') }}
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-linux
+          path: dist
+
+      - name: build
+        run: app/linux/packaging/arch/build.sh dist/stash-*-linux-x64.tar.gz repo
+        env:
+          PACMAN_SIGNING_KEY: ${{ needs.setup.outputs.channel == 'stable' && secrets.PACMAN_SIGNING_KEY || '' }}
+
+      - name: publish
+        if: needs.setup.outputs.channel == 'stable'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ ! -f repo/stash.db.sig ]; then
+            echo "set the secret PACMAN_SIGNING_KEY to publish the package" >&2
+            exit 1
+          fi
+          pacman -Syu --noconfirm github-cli
+          if ! gh release view pacman >/dev/null 2>&1; then
+            gh release create pacman --prerelease --latest=false --target main \
+              --title "Pacman repository" \
+              --notes "Packages for Arch Linux, for pacman to download. See the readme for the setup."
+          fi
+          # The package before the database that lists it.
+          gh release upload pacman repo/*.pkg.tar.zst repo/*.pkg.tar.zst.sig --clobber
+          gh release upload pacman repo/stash.* app/linux/packaging/arch/stash.asc --clobber
+          # Keeps the three newest versions.
+          gh release view pacman --json assets -q '.assets[].name' \
+            | grep '\.pkg\.tar\.zst$' | sort -rV | tail -n +4 \
+            | while read -r name; do
+                gh release delete-asset pacman "$name" -y
+                gh release delete-asset pacman "$name.sig" -y
+              done

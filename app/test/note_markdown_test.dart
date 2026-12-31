@@ -1,12 +1,17 @@
+import 'dart:typed_data';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, kPrimaryMouseButton;
 import 'package:flutter/rendering.dart' show SelectedContent;
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stash/src/features/home/item_card.dart';
+import 'package:stash/src/features/home/math_formula.dart';
+import 'package:stash/src/features/home/math_selection.dart';
 import 'package:stash/src/features/home/note_markdown.dart';
+import 'package:stash/src/features/home/note_syntax.dart';
+import 'package:stash/src/rust/api/math.dart' show MathLayout, MathOutline;
 
 Future<void> _pump(WidgetTester tester, String data, {bool compact = false}) {
   return tester.pumpWidget(
@@ -20,10 +25,36 @@ Future<void> _pump(WidgetTester tester, String data, {bool compact = false}) {
   );
 }
 
-/// Includes formulas that failed to parse and show their fallback.
-int _formulas(WidgetTester tester) => find.byType(Math).evaluate().length;
+int _formulas(WidgetTester tester) =>
+    find.byType(MathFormula).evaluate().length;
+
+/// Stands in for the bridge: half an em per character of source, failing on
+/// `bad` and on unbalanced braces.
+MathLayout? _fakeLayout(
+  String source, {
+  required bool latex,
+  required bool display,
+}) {
+  final open = '{'.allMatches(source).length;
+  if (source == 'bad' || open != '}'.allMatches(source).length) return null;
+  return MathLayout(
+    width: source.length / 2,
+    height: 1.2,
+    baseline: 0.9,
+    glyphIds: Uint16List(0),
+    glyphs: Float32List(0),
+    rects: Float32List(0),
+    lines: Float32List(0),
+  );
+}
 
 void main() {
+  setUp(() {
+    layoutMath = _fakeLayout;
+    mathGlyphOutline = (_) =>
+        MathOutline(verbs: Uint8List(0), points: Float32List(0));
+  });
+
   _largeNoteTests();
   _copyTests();
   _typstTests();
@@ -53,6 +84,39 @@ void main() {
         .map((t) => t.text.toPlainText());
     expect(texts, containsAll(['Bird', 'McHale', 'task']));
   });
+  testWidgets('a formula is its layout times the text size, on the baseline', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Material(
+          child: Text.rich(
+            TextSpan(
+              style: const TextStyle(fontSize: 20),
+              children: [
+                const TextSpan(text: 'Area '),
+                WidgetSpan(
+                  alignment: PlaceholderAlignment.baseline,
+                  baseline: TextBaseline.alphabetic,
+                  child: MathFormula(
+                    _fakeLayout('pi r^2', latex: false, display: false)!,
+                    style: const TextStyle(fontSize: 20),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final formula = tester.renderObject<RenderBox>(find.byType(MathFormula));
+    expect(formula.size, const Size(60, 24));
+    expect(
+      formula.getDryBaseline(formula.constraints, TextBaseline.alphabetic),
+      closeTo(18, 0.01),
+    );
+  });
+
   testWidgets('inline and display math render', (tester) async {
     await _pump(
       tester,
@@ -215,15 +279,15 @@ void _typstTests() {
     expect(noteUsesTypstMath('No math, just \$5 and \$10.'), isFalse);
   });
 
-  testWidgets('Typst math renders through the translation', (tester) async {
-    final seen = <String>[];
-    typstToLatex = (typst) {
-      seen.add(typst);
-      return _fakeTypst(typst);
+  testWidgets('Typst and LaTeX math lay out as written', (tester) async {
+    final seen = <(String, bool)>[];
+    layoutMath = (source, {required latex, required display}) {
+      seen.add((source, latex));
+      return _fakeLayout(source, latex: latex, display: display);
     };
     await _pump(tester, r'Half: $a/b$');
-    expect(seen, ['a/b']);
-    expect(_formulas(tester), 1);
+    await _pump(tester, r'Half: $\frac{a}{b}$');
+    expect(seen, [('a/b', false), (r'\frac{a}{b}', true)]);
   });
 
   testWidgets('LaTeX math is not translated', (tester) async {
@@ -243,7 +307,7 @@ void _typstTests() {
     expect(find.textContaining(r'$ 5 or 10 $', findRichText: true), findsOne);
   });
 
-  testWidgets('a formula that does not translate shows its source', (
+  testWidgets('a formula that does not lay out shows its source', (
     tester,
   ) async {
     await _pump(tester, r'Broken $bad$ here');
@@ -320,7 +384,7 @@ void _copyTests() {
           ),
         ),
       );
-      final formula = tester.getRect(find.byType(Math));
+      final formula = tester.getRect(find.byType(MathFormula));
       final beside = Offset(formula.left - 40, formula.center.dy);
       final mouse = await tester.startGesture(
         beside,
@@ -372,8 +436,6 @@ void _copyTests() {
     expect(find.text('code here'), findsOneWidget);
   });
 
-  // flutter_math can't give the width of a root or a stretched delimiter
-  // before layout, which a table sized by its widest cell asked for.
   testWidgets('a table cell holds a root and stretched delimiters', (
     tester,
   ) async {
@@ -387,7 +449,7 @@ void _copyTests() {
       expect(tester.takeException(), isNull);
       expect(_formulas(tester), 2);
     }
-    final root = tester.getRect(find.byType(Math).first);
+    final root = tester.getRect(find.byType(MathFormula).first);
     final cellText = tester.getRect(find.text('root'));
     expect(root.width, greaterThan(20));
     // The formula's column starts after the first column.
@@ -397,6 +459,32 @@ void _copyTests() {
 
 void _largeNoteTests() {
   group('notePreview', () {
+    test('keeps a display formula at the cut whole', () {
+      final body = List.filled(30, 'x +').join('\n');
+      for (final formula in [
+        '\$\$\n$body\n\$\$',
+        '\\[\n$body\n\\]',
+        '\$ $body\ny \$',
+      ]) {
+        final text = 'intro\n\n$formula\n\nafter';
+        expect(notePreview(text, maxLines: 10), 'intro\n\n$formula');
+        expect(notePreview(text, maxChars: 40), 'intro\n\n$formula');
+      }
+      final line = '\$\$${'x + ' * 50}y\$\$';
+      expect(notePreview('$line\nafter', maxChars: 40), line);
+    });
+
+    test('cuts a formula that is unclosed, too long or already over', () {
+      final lines = List.filled(30, 'x +').join('\n');
+      expect(notePreview('\$\$\n$lines', maxLines: 3), '\$\$\nx +\nx +\n');
+      final long = '\$\$\n${'x + ' * 5000}\n\$\$';
+      expect(notePreview(long, maxChars: 100), '\$\$\n');
+      expect(
+        notePreview('\$\$\nx\n\$\$\n$lines', maxLines: 4),
+        '\$\$\nx\n\$\$\nx +\n',
+      );
+    });
+
     test('short text is untouched', () {
       expect(notePreview('a\nb\nc'), 'a\nb\nc');
     });

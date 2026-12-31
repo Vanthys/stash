@@ -9,11 +9,12 @@ publish.workspace = true
 png = "0.18"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-tray-icon = { version = "0.26.1", default-features = false }
+tray-icon = { version = "0.28", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-tray-icon = { version = "0.26.1", default-features = false, features = ["ksni"] }
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
+# Kept on 5 with ksni (via tray-icon), so there is one zbus.
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_WindowsAndMessaging"] }

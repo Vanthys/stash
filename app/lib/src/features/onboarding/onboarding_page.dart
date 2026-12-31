@@ -153,7 +153,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
           ),
           const SizedBox(height: 12),
           _ChoiceCard(
-            icon: Icons.devices,
+            icon: Icons.devices_other,
             title: 'Sync with my devices',
             subtitle: 'The same stash on your phone, your computer and more.',
             onTap: () => _goTo(_Step.startOrJoin),

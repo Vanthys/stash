@@ -1,5 +1,5 @@
 use stash_crypto::chunked;
-use stash_schema::{Attachment, BlobId, GroupId, ItemId, ItemOp, LogEntry};
+use stash_schema::{Attachment, BlobId, GroupId, HlcTimestamp, ItemId, ItemOp, LogEntry};
 use stash_search::{GroupBy, GroupKey, Query, SortOrder};
 use tokio::sync::MutexGuard;
 
@@ -15,6 +15,7 @@ impl Session {
             kinds: Vec::new(),
             created_after_ms: None,
             created_before_ms: None,
+            group_id: None,
             only: None,
             sort: SortOrder::CreatedDesc,
             group_by: GroupBy::None,
@@ -328,9 +329,9 @@ impl Session {
                         self.set_synced(item_id, false);
                         deferred.push(ItemSnapshot::new(&engine, item, false));
                     } else {
-                        let snapshot = ItemSnapshot::new(&engine, item, false);
+                        let version = item.modified_at;
                         let sealed = engine.seal_for_all_members(&LogEntry::Item(op));
-                        sealed_ops.push((sealed, Change::Upsert(snapshot)));
+                        sealed_ops.push((sealed, Change::Upsert(item_id, version)));
                     }
                 }
                 ItemOp::Remove { item_id, .. } => {
@@ -352,14 +353,21 @@ impl Session {
 
         for (sealed, change) in sealed_ops {
             let item_id = match &change {
-                Change::Upsert(snapshot) => Some(snapshot.item.item_id),
+                Change::Upsert(item_id, _) => Some(*item_id),
                 _ => None,
             };
             let sent = self.push(sealed, "item change", item_id).await;
             match change {
-                Change::Upsert(mut snapshot) => {
-                    self.set_synced(snapshot.item.item_id, sent);
-                    snapshot.synced = self.is_synced(&snapshot.item.item_id);
+                Change::Upsert(item_id, version) => {
+                    let engine = self.engine.lock().await;
+                    // Removed or changed again during the broadcast: that
+                    // change reports itself.
+                    let Some(item) = engine.item(&item_id).filter(|item| item.modified_at == version) else {
+                        continue;
+                    };
+                    self.set_synced(item_id, sent);
+                    let snapshot = self.snapshot(&engine, item);
+                    drop(engine);
                     self.emit(SessionEvent::ItemUpsert(snapshot));
                 }
                 Change::Removed(item_id) => self.emit(SessionEvent::ItemRemoved(item_id)),
@@ -371,7 +379,7 @@ impl Session {
 
 /// What a published item op changed, for the event sent after its broadcast.
 enum Change {
-    Upsert(ItemSnapshot),
+    Upsert(ItemId, HlcTimestamp),
     Removed(ItemId),
     None,
 }

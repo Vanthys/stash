@@ -96,6 +96,14 @@ fn text_and_alignment() {
 }
 
 #[test]
+fn boxes_and_phantoms() {
+    check("boxed(x)", r"\boxed {x}");
+    check("phantom(x)", r"\phantom {x}");
+    check("phantom(x, height: #false)", r"\hphantom {x}");
+    check("phantom(x, width: #false)", r"\vphantom {x}");
+}
+
+#[test]
 fn integrals() {
     check("integral_0^1 x dif x", r"\int _{0}^{1} x \mathrm{d} x");
 }

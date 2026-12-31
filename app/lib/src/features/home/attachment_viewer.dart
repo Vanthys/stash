@@ -10,15 +10,18 @@ import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../core/ui/fonts.dart';
 import '../../core/ui/platform.dart';
 import '../../core/ui/snack.dart';
-import '../../core/widgets/title_bar.dart';
 import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/format_bytes.dart';
 import '../../core/utils/audio_wave.dart';
 import '../../core/utils/svg.dart';
+import '../../core/utils/text_attachment.dart';
 import 'audio_wave_view.dart';
+import 'note_markdown.dart';
+import 'viewer_frame.dart';
 
 /// Mobile has no user-visible filesystem to save into; the share sheet is the save action there.
 bool get _useShareSheet => hostIsMobile;
@@ -98,9 +101,8 @@ Future<void> saveAttachment(
   }
 }
 
-/// An item's attachments, full screen, one at a time: swipe, the arrow keys
-/// or the side buttons move between them.
-class AttachmentViewerPage extends StatefulWidget {
+/// An item's attachments in a page of their own.
+class AttachmentViewerPage extends StatelessWidget {
   final String itemId;
   final List<AttachmentView> attachments;
   final int initialIndex;
@@ -113,10 +115,35 @@ class AttachmentViewerPage extends StatefulWidget {
   });
 
   @override
-  State<AttachmentViewerPage> createState() => _AttachmentViewerPageState();
+  Widget build(BuildContext context) => AttachmentViewer(
+    itemId: itemId,
+    attachments: attachments,
+    initialIndex: initialIndex,
+    frame: viewerPageFrame,
+  );
 }
 
-class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
+/// An item's attachments, in any [frame], one at a time: swipe, the arrow keys
+/// or the side buttons move between them.
+class AttachmentViewer extends StatefulWidget {
+  final String itemId;
+  final List<AttachmentView> attachments;
+  final int initialIndex;
+  final ViewerFrame frame;
+
+  const AttachmentViewer({
+    super.key,
+    required this.itemId,
+    required this.attachments,
+    this.initialIndex = 0,
+    required this.frame,
+  });
+
+  @override
+  State<AttachmentViewer> createState() => _AttachmentViewerState();
+}
+
+class _AttachmentViewerState extends State<AttachmentViewer> {
   late final ItemsModel _model = context.read<ItemsModel>();
   late final _pages = PageController(initialPage: widget.initialIndex);
   late int _index = widget.initialIndex;
@@ -164,8 +191,9 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
       child: Focus(
         focusNode: _focus,
         autofocus: true,
-        child: Scaffold(
-          appBar: StashAppBar(
+        child: widget.frame(
+          context,
+          ViewerBar(
             title: Row(
               children: [
                 Flexible(
@@ -195,7 +223,7 @@ class _AttachmentViewerPageState extends State<AttachmentViewerPage> {
               ),
             ],
           ),
-          body: Column(
+          Column(
             children: [
               ValueListenableBuilder(
                 valueListenable: _model.transferProgress(widget.itemId),
@@ -332,6 +360,7 @@ class _AttachmentPageState extends State<_AttachmentPage> {
   Future<String?>? _filePath;
   VideoPlayerController? _videoController;
   Future<AudioWave?>? _wave;
+  Future<({String text, bool cut})?>? _text;
   final _zoom = TransformationController();
 
   @override
@@ -357,8 +386,17 @@ class _AttachmentPageState extends State<_AttachmentPage> {
       case ItemKind.file:
       case ItemKind.text:
       case ItemKind.link:
-        break;
+        if (_isText) _openText();
     }
+  }
+
+  bool get _isText => isTextAttachment(_attachment.mimeType, _attachment.name);
+
+  /// Read from the temp file, so a large one is never loaded whole.
+  void _openText() {
+    final path = _model.attachmentTempFilePath(widget.itemId, _attachment);
+    _filePath = path;
+    _text = path.then((path) => path == null ? null : readTextPreview(path));
   }
 
   @override
@@ -539,13 +577,14 @@ class _AttachmentPageState extends State<_AttachmentPage> {
       case ItemKind.file:
       case ItemKind.text:
       case ItemKind.link:
+        if (_isText) return _textBody(context);
         return Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.insert_drive_file, size: 64),
+                const Icon(Icons.insert_drive_file_outlined, size: 64),
                 const SizedBox(height: 16),
                 Text(_attachment.name, textAlign: TextAlign.center),
                 const SizedBox(height: 24),
@@ -560,5 +599,66 @@ class _AttachmentPageState extends State<_AttachmentPage> {
           ),
         );
     }
+  }
+
+  Widget _textBody(BuildContext context) {
+    return FutureBuilder(
+      future: _text,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) {
+          return Center(child: Text(_errorMessage(snapshot.error)));
+        }
+        final preview = snapshot.data;
+        if (preview == null) {
+          return const Center(child: Text('File unavailable'));
+        }
+        final theme = Theme.of(context);
+        return SelectionArea(
+          child: CustomScrollView(
+            slivers: [
+              SliverPadding(
+                // Clear of the side buttons.
+                padding: EdgeInsets.fromLTRB(
+                  isDesktop ? 56 : 16,
+                  16,
+                  isDesktop ? 56 : 16,
+                  0,
+                ),
+                sliver:
+                    isMarkdownAttachment(_attachment.mimeType, _attachment.name)
+                    ? NoteMarkdownSliver(data: preview.text)
+                    : SliverToBoxAdapter(
+                        child: Text(
+                          preview.text,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontFamily: monoFont,
+                          ),
+                        ),
+                      ),
+              ),
+              SliverPadding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: isDesktop ? 56 : 16,
+                  vertical: 16,
+                ),
+                sliver: SliverToBoxAdapter(
+                  child: preview.cut
+                      ? Text(
+                          'Showing the first ${formatBytes(textPreviewLimit)} '
+                          'of ${formatBytes(_attachment.sizeBytes)}. Save it '
+                          'to see the rest.',
+                          style: theme.textTheme.bodySmall,
+                        )
+                      : null,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 }

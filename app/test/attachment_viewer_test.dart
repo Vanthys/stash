@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -213,4 +215,51 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     }
   });
+
+  testWidgets('shows a text attachment in the app', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('viewer_text');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/notes.log')..writeAsStringSync('line one');
+    // The file is read for real, outside the fake clock.
+    await tester.runAsync(() async {
+      await tester.pumpWidget(
+        ChangeNotifierProvider<ItemsModel>.value(
+          value: _TextItems(file.path),
+          child: const MaterialApp(
+            home: AttachmentViewerPage(
+              itemId: 'item',
+              attachments: [
+                AttachmentView(
+                  blobId: 'b',
+                  name: 'notes.log',
+                  mimeType: 'application/octet-stream',
+                  sizeBytes: 8,
+                  kind: ItemKind.file,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    });
+    await tester.pump();
+    expect(find.text('line one'), findsOneWidget);
+    expect(find.text('Save'), findsNothing);
+  });
+}
+
+class _TextItems extends ItemsModel {
+  _TextItems(this.path) : super(StashService());
+
+  final String path;
+
+  @override
+  Future<String?> attachmentTempFilePath(
+    String itemId,
+    AttachmentView attachment,
+  ) async => path;
+
+  @override
+  void releaseAttachmentTempFile(String path) {}
 }

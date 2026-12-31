@@ -6,22 +6,24 @@ import '../../core/services/stash_service.dart';
 import '../../core/ui/confirm.dart';
 import '../../core/utils/describe_error.dart';
 
-class LeaveSection extends StatefulWidget {
-  const LeaveSection({super.key});
+/// Takes this device out of its stash, once confirmed.
+class LeaveTile extends StatefulWidget {
+  const LeaveTile({super.key});
 
   @override
-  State<LeaveSection> createState() => _LeaveSectionState();
+  State<LeaveTile> createState() => _LeaveTileState();
 }
 
-class _LeaveSectionState extends State<LeaveSection> {
+class _LeaveTileState extends State<LeaveTile> {
   bool _busy = false;
 
   Future<void> _confirmAndLeave() async {
     final service = context.read<StashService>();
-    final navigator = Navigator.of(context);
+    // The app's, not the one inside the settings modal.
+    final navigator = Navigator.of(context, rootNavigator: true);
     final confirmed = await confirm(
       context,
-      icon: Icons.logout,
+      icon: Icons.logout_outlined,
       title: 'Leave this stash?',
       content:
           'Your other devices are told that this device left, and its identity, keys, relay settings and '
@@ -57,25 +59,19 @@ class _LeaveSectionState extends State<LeaveSection> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Removes this device from its stash and deletes its identity, keys, relay settings and local items. '
-            'Afterwards you can create a new stash or join a different one.',
-          ),
-          const SizedBox(height: 16),
-          FilledButton.tonalIcon(
-            style: FilledButton.styleFrom(foregroundColor: scheme.error),
-            onPressed: _busy ? null : _confirmAndLeave,
-            icon: const Icon(Icons.logout),
-            label: const Text('Leave stash and start over'),
-          ),
-        ],
+    final color = Theme.of(context).colorScheme.error;
+    return ListTile(
+      leading: _busy
+          ? const SizedBox.square(
+              dimension: 24,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Icon(Icons.logout_outlined, color: color),
+      title: Text('Leave stash', style: TextStyle(color: color)),
+      subtitle: const Text(
+        'Removes this device from its stash and deletes the items on it',
       ),
+      onTap: _busy ? null : _confirmAndLeave,
     );
   }
 }

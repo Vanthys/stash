@@ -131,6 +131,7 @@ fn query(text: &str) -> Query {
         kinds: Vec::new(),
         created_after_ms: None,
         created_before_ms: None,
+        group_id: None,
         only: None,
         sort: SortOrder::CreatedDesc,
         group_by: GroupBy::None,
@@ -1093,6 +1094,70 @@ async fn unsynced_only_lists_the_items_that_failed_to_broadcast() {
     let groups = session.query_items(query(""), true).await;
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].1, vec![staged]);
+}
+
+#[tokio::test]
+async fn the_group_filter_combines_with_unsynced_only() {
+    let (session, _dir) = open_session(Start::Genesis, None, None).await;
+    let unsynced = add_file(&session, "photo.png", "image/png", b"bytes").await;
+    let synced = add_text(&session, "in the group").await;
+    add_file(&session, "other.png", "image/png", b"others").await;
+    let group = [7; 16];
+    session
+        .set_items_group(&[id(&unsynced), id(&synced)], Some(group))
+        .await;
+
+    let in_group = Query {
+        group_id: Some(group),
+        ..query("")
+    };
+    let ids = |groups: Vec<(GroupKey, Vec<ItemSnapshot>)>| -> Vec<ItemId> {
+        groups.iter().flat_map(|(_, items)| items.iter().map(id)).collect()
+    };
+    assert_eq!(
+        ids(session.query_items(in_group.clone(), false).await),
+        [id(&synced), id(&unsynced)]
+    );
+    assert_eq!(ids(session.query_items(in_group, true).await), [id(&unsynced)]);
+}
+
+#[tokio::test]
+async fn a_slow_broadcast_does_not_bring_back_an_undone_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stash_server::AppState::open_with(dir.path(), None, Default::default()).unwrap();
+    let hold_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hold = hold_next.clone();
+    let router = stash_server::build_router(state).layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let held = hold.swap(false, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if held {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                next.run(request).await
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (a, _b, _client, _dirs) = pair_on(&url).await;
+    let item = id(&add_text(&a, "moved").await);
+
+    let mut events = a.subscribe();
+    hold_next.store(true, std::sync::atomic::Ordering::SeqCst);
+    let ids = [item];
+    tokio::join!(a.set_items_group(&ids, Some([7; 16])), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        a.set_items_group(&ids, None).await;
+    });
+    let mut upserts = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let SessionEvent::ItemUpsert(snapshot) = event {
+            upserts.push((snapshot.item.group_id, snapshot.synced));
+        }
+    }
+    assert_eq!(upserts, [(None, true)]);
 }
 
 /// The #43 acceptance test: two files plus a note as one item, synced,

@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# 0.13 drops webpki-roots for the platform verifier, which needs JNI setup on
+# Android, and defaults to aws-lc-rs, which needs a C toolchain to cross-compile.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream"] }
 bytes = "1"
 futures-util = { version = "0.3", default-features = false }
@@ -13,10 +15,10 @@ log = "0.4.34"
 stash-crypto = { path = "../crypto" }
 stash-schema = { path = "../schema" }
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "net", "io-util", "fs"] }
-mdns-sd = "0.21.5"
+mdns-sd = "0.22"
 
 [dev-dependencies]
-axum = "0.7"
+axum = "0.8"
 stash-server = { path = "../../server" }
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros"] }

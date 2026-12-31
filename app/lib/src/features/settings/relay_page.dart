@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/ui/confirm.dart';
+import '../../core/ui/leave_guard.dart';
 import '../../core/ui/snack.dart';
 import '../../core/widgets/relay_fields.dart';
 import '../../core/widgets/title_bar.dart';
@@ -93,7 +95,7 @@ class _RelayPageState extends State<RelayPage> {
     if (_olderRelay) {
       return "Not reported";
     }
-    return _checking ? 'Checking...' : '—';
+    return _checking ? 'Checking…' : '—';
   }
 
   String get _protocolLine {
@@ -106,7 +108,7 @@ class _RelayPageState extends State<RelayPage> {
   }
 
   String get _statusLine {
-    if (_checking) return 'Checking...';
+    if (_checking) return 'Checking…';
     if (_error != null) return _error!;
     if (_health?.passphraseProblem(hasPassphrase: _private)
         case final problem?) {
@@ -225,7 +227,7 @@ class _RelayPageState extends State<RelayPage> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.refresh),
-                    label: Text(_checking ? 'Checking...' : 'Check now'),
+                    label: Text(_checking ? 'Checking…' : 'Check now'),
                   ),
                 ],
               ],
@@ -254,16 +256,27 @@ class _RelayEditPageState extends State<RelayEditPage> {
   final _passphraseController = TextEditingController();
   bool _loaded = false;
   bool _saving = false;
+  String _savedUrl = '';
+  String _savedPassphrase = '';
+
+  /// Only inside the settings modal.
+  LeaveGuard? _guard;
+
+  bool get _changed =>
+      _loaded &&
+      (_urlController.text != _savedUrl ||
+          _passphraseController.text != _savedPassphrase);
 
   @override
   void initState() {
     super.initState();
+    _guard = context.read<LeaveGuard?>()?..hold(_mayLeave);
     final service = context.read<StashService>();
-    _urlController.text = service.relayUrl ?? '';
+    _urlController.text = _savedUrl = service.relayUrl ?? '';
     service.relayPassphrase().then((passphrase) {
       if (mounted) {
         setState(() {
-          _passphraseController.text = passphrase ?? '';
+          _passphraseController.text = _savedPassphrase = passphrase ?? '';
           _loaded = true;
         });
       }
@@ -272,9 +285,25 @@ class _RelayEditPageState extends State<RelayEditPage> {
 
   @override
   void dispose() {
+    _guard?.release(_mayLeave);
     _urlController.dispose();
     _passphraseController.dispose();
     super.dispose();
+  }
+
+  /// Asks before losing changes. False to stay.
+  Future<bool> _mayLeave() async {
+    if (_saving) {
+      context.showSnack('Still saving the relay settings');
+      return false;
+    }
+    if (!_changed) return true;
+    return confirm(
+      context,
+      title: 'Discard changes?',
+      content: 'Your changes to the relay settings are not saved.',
+      confirmLabel: 'Discard',
+    );
   }
 
   Future<void> _save() async {
@@ -293,7 +322,7 @@ class _RelayEditPageState extends State<RelayEditPage> {
         passphrase: normalizeRelayPassphrase(_passphraseController.text),
       );
       messenger.showMessage('Relay settings saved and applied');
-      navigator.pop();
+      if (mounted) navigator.pop();
     } catch (e) {
       messenger.showMessage(
         'Could not apply relay settings: ${describeError(e)}',
@@ -305,13 +334,28 @@ class _RelayEditPageState extends State<RelayEditPage> {
 
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([_urlController, _passphraseController]),
+      builder: (context, child) => PopScope(
+        canPop: !_saving && !_changed,
+        onPopInvokedWithResult: (didPop, _) async {
+          if (didPop || !await _mayLeave() || !context.mounted) return;
+          Navigator.pop(context);
+        },
+        child: child!,
+      ),
+      child: _page(context),
+    );
+  }
+
+  Widget _page(BuildContext context) {
     return Scaffold(
       appBar: StashAppBar(
         title: const Text('Edit relay'),
         actions: [
           TextButton(
             onPressed: !_loaded || _saving ? null : _save,
-            child: Text(_saving ? 'Saving...' : 'Save'),
+            child: Text(_saving ? 'Saving…' : 'Save'),
           ),
         ],
       ),
@@ -328,7 +372,7 @@ class _RelayEditPageState extends State<RelayEditPage> {
             urlController: _urlController,
             passphraseController: _passphraseController,
             urlLabel: 'Relay URL (leave blank for purely local use)',
-            enabled: _loaded,
+            enabled: _loaded && !_saving,
           ),
         ],
       ),

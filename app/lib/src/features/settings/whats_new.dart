@@ -62,7 +62,7 @@ class ReleaseNotes extends StatelessWidget {
               child: Text(
                 release.date == null
                     ? release.version
-                    : '${release.version} · ${release.date}',
+                    : '${release.version} (${release.date})',
                 style: text.titleMedium,
               ),
             ),

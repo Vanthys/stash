@@ -9,6 +9,7 @@ import '../../core/services/stash_service.dart';
 import '../../core/utils/describe_error.dart';
 import '../../core/utils/relative_time.dart';
 import '../pairing/pairing_page.dart';
+import '../settings/leave_section.dart';
 import 'readvert.dart';
 
 class DevicesPage extends StatelessWidget {
@@ -24,10 +25,13 @@ class DevicesPage extends StatelessWidget {
       appBar: embedded ? null : StashAppBar(title: const Text('Devices')),
       backgroundColor: embedded ? Colors.transparent : null,
       body: ListView(
+        // The last row clears the button.
+        padding: const EdgeInsets.only(bottom: 88),
         children: [
           for (final member in service.members) _DeviceTile(member: member),
           const Divider(),
           const ResyncAllButton(),
+          const LeaveTile(),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -73,11 +77,11 @@ class _DeviceTile extends StatelessWidget {
       subtitle: Text(
         pending
             ? (service.isWatchingPending
-                  ? 'Waiting to connect · $_fingerprint'
-                  : 'Not connected yet · $_fingerprint')
+                  ? 'Waiting to connect\n$_fingerprint'
+                  : 'Not connected yet\n$_fingerprint')
             : member.isSelf
             ? _fingerprint
-            : '${_reach(context)} · $_fingerprint',
+            : '${_reach(context)}\n$_fingerprint',
       ),
       onTap: member.isSelf ? null : () => _editNickname(context),
       trailing: member.isSelf
@@ -113,7 +117,7 @@ class _DeviceTile extends StatelessWidget {
     final via = hasRelay ? 'Via relay' : 'Not on this network';
     if (seen == null) return via;
     final when = formatRelative(DateTime.fromMillisecondsSinceEpoch(seen));
-    return '$via · on this network $when';
+    return '$via, on this network $when';
   }
 
   /// Nicknames are local only and never broadcast.
@@ -137,9 +141,10 @@ class _DeviceTile extends StatelessWidget {
       context,
       title: 'Remove device?',
       content: service.isPendingMember(member.deviceId)
-          ? 'This device never finished joining. Removing it also rotates the group\'s encryption key.'
-          : 'This device will lose access to the group. The group\'s encryption key rotates immediately.',
+          ? 'This device never finished joining. Removing it also changes the stash\'s encryption key.'
+          : 'This device will lose access to the stash. The stash\'s encryption key changes right away.',
       confirmLabel: 'Remove',
+      destructive: true,
     );
     if (!confirmed || !context.mounted) return;
     // The removal drops this tile from the list before it returns.

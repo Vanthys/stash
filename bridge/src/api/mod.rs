@@ -6,6 +6,7 @@ pub mod attachments;
 pub mod audio;
 pub mod items;
 pub mod logging;
+pub mod math;
 pub mod members;
 pub mod pairing;
 pub mod syncing;
@@ -149,13 +150,6 @@ pub fn files_kind(files: Vec<FileMeta>) -> ItemKind {
         .iter()
         .map(|file| stash_session::classify_file(&file.mime_type, &file.name));
     stash_session::shared_kind(kinds).unwrap_or(ItemKind::Text)
-}
-
-/// LaTeX for a formula written in Typst math, for the note renderer. `None`
-/// if it doesn't parse or uses code, so the note shows its source.
-#[frb(sync)]
-pub fn typst_math_to_latex(typst: String) -> Option<String> {
-    stash_typst_math::to_latex(&typst).ok()
 }
 
 /// Owns all state. Dart only sees snapshots and the `StashEvent` stream.

@@ -17,6 +17,6 @@ log = "0.4.34"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
 
 [dev-dependencies]
-axum = "0.7"
+axum = "0.8"
 stash-server = { path = "../../server" }
 tempfile = "3.27.0"

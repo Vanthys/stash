@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 /// Asks whether to go ahead, with Cancel and [confirmLabel]. False if
 /// cancelled or dismissed. [destructive] makes the confirm button red.
+/// [enterConfirms] puts the focus on it.
 Future<bool> confirm(
   BuildContext context, {
   required String title,
@@ -9,6 +10,7 @@ Future<bool> confirm(
   required String confirmLabel,
   IconData? icon,
   bool destructive = false,
+  bool enterConfirms = false,
 }) async {
   final confirmed = await showDialog<bool>(
     context: context,
@@ -30,11 +32,16 @@ Future<bool> confirm(
                 backgroundColor: scheme.error,
                 foregroundColor: scheme.onError,
               ),
+              autofocus: enterConfirms,
               onPressed: () => close(true),
               child: Text(confirmLabel),
             )
           else
-            TextButton(onPressed: () => close(true), child: Text(confirmLabel)),
+            TextButton(
+              autofocus: enterConfirms,
+              onPressed: () => close(true),
+              child: Text(confirmLabel),
+            ),
         ],
       );
     },

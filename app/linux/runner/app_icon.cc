@@ -64,22 +64,26 @@ static gchar* desktop_exec(const gchar* path) {
 }
 
 // Writes the user's .desktop file for this binary, unless a package or the
-// user already has one of their own.
+// user already has one of their own. One written here before the package came
+// would hide the package's, so it goes.
 static void install_desktop_file(const gchar* exe) {
   g_autofree gchar* file_name = g_strconcat(APPLICATION_ID, ".desktop", nullptr);
-  for (const gchar* const* dir = g_get_system_data_dirs(); *dir != nullptr;
-       dir++) {
-    g_autofree gchar* path =
-        g_build_filename(*dir, "applications", file_name, nullptr);
-    if (g_file_test(path, G_FILE_TEST_EXISTS)) return;
-  }
   g_autofree gchar* path = g_build_filename(
       g_get_user_data_dir(), "applications", file_name, nullptr);
   g_autofree gchar* existing = nullptr;
-  if (g_file_get_contents(path, &existing, nullptr, nullptr) &&
-      strstr(existing, kManagedKey) == nullptr) {
+  const gboolean exists =
+      g_file_get_contents(path, &existing, nullptr, nullptr);
+  const gboolean managed =
+      exists && strstr(existing, kManagedKey) != nullptr;
+  for (const gchar* const* dir = g_get_system_data_dirs(); *dir != nullptr;
+       dir++) {
+    g_autofree gchar* packaged =
+        g_build_filename(*dir, "applications", file_name, nullptr);
+    if (!g_file_test(packaged, G_FILE_TEST_EXISTS)) continue;
+    if (managed && g_strcmp0(packaged, path) != 0) g_unlink(path);
     return;
   }
+  if (exists && !managed) return;
   g_autofree gchar* exec = desktop_exec(exe);
   g_autofree gchar* contents = g_strdup_printf(
       "[Desktop Entry]\n"

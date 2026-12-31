@@ -11,4 +11,6 @@ tempfile = "3.27.0"
 zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
+flate2 = "1.1.11"
 libc = "0.2.189"
+tar = { version = "0.4.46", default-features = false }

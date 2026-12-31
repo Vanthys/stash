@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'corners.dart';
+
 /// A short message in a tinted box: an error, or neutral information.
 class Notice extends StatelessWidget {
   final String text;
@@ -25,7 +27,7 @@ class Notice extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: isError ? scheme.errorContainer : scheme.secondaryContainer,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: Corners.surface,
       ),
       child: Text(
         text,

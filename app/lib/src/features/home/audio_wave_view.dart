@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../core/theme.dart';
+import '../../core/ui/corners.dart';
 import '../../core/utils/audio_wave.dart';
 
 /// Waveform bars, filled in [playedColor] up to [progress].
@@ -97,41 +99,43 @@ class AudioTile extends StatelessWidget {
                   )
                 : Icon(Icons.graphic_eq, color: scheme.onSurfaceVariant),
           );
-    return Container(
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(4),
-      ),
-      padding: const EdgeInsets.all(8),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          // A list tile's leading square: only the waveform fits.
-          if (constraints.maxHeight < 64) return waveArea();
-          final small = Theme.of(context).textTheme.labelSmall;
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.audiotrack_outlined, size: 20),
-                  const Spacer(),
-                  if (duration != null)
-                    Text(formatDuration(duration), style: small),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Expanded(child: waveArea()),
-              const SizedBox(height: 4),
-              Text(
-                name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 12),
-              ),
-            ],
-          );
-        },
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // A list tile's leading square: only the waveform fits.
+        final square = constraints.maxHeight < 80;
+        final small = Theme.of(context).textTheme.labelSmall;
+        return Container(
+          decoration: BoxDecoration(
+            color: square ? scheme.surfaceContainerHighest : scheme.inset,
+            borderRadius: Corners.part,
+          ),
+          padding: const EdgeInsets.all(8),
+          child: square
+              ? waveArea()
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.audiotrack_outlined, size: 20),
+                        const Spacer(),
+                        if (duration != null)
+                          Text(formatDuration(duration), style: small),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Expanded(child: waveArea()),
+                    const SizedBox(height: 4),
+                    Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ],
+                ),
+        );
+      },
     );
   }
 }

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Stash
+Comment=End-to-end encrypted personal sync for notes, links and files
+Exec=stash
+Icon=com.vanthys.stash
+StartupWMClass=com.vanthys.stash
+Terminal=false
+Categories=Utility;

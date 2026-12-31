@@ -86,6 +86,7 @@ class UpdateChecker extends ChangeNotifier {
     String? baseUrl,
     String? publicKey,
     String? platform,
+    bool? packaged,
     this.client,
     OpenManifest? openManifest,
     Future<int> Function()? installedBuild,
@@ -95,6 +96,7 @@ class UpdateChecker extends ChangeNotifier {
   }) : _baseUrl = baseUrl ?? (kDebugMode ? '' : _buildUrl),
        _publicKey = publicKey ?? _buildKey,
        platform = platform ?? _hostPlatform(),
+       packaged = packaged ?? _isPackaged(),
        _openManifest = openManifest ?? _openWithRust,
        _installedBuild = installedBuild ?? _packageBuild,
        _canInstallHere = canInstallHere ?? _canInstallWithRust,
@@ -117,6 +119,9 @@ class UpdateChecker extends ChangeNotifier {
   /// This platform's key in the manifest, or null where there are no builds.
   final String? platform;
 
+  /// Installed by a Linux package manager, which updates it too.
+  final bool packaged;
+
   UpdateChannel channel = UpdateChannel.stable;
   bool autoCheck = true;
   DateTime? lastChecked;
@@ -134,18 +139,19 @@ class UpdateChecker extends ChangeNotifier {
   Future<void>? _running;
   UpdateChannel? _runningChannel;
 
-  /// False for builds without an update server, debug builds, and
+  /// False for builds without an update server, debug builds, packages, and
   /// platforms without builds.
   bool get enabled =>
-      _baseUrl.isNotEmpty && _publicKey.isNotEmpty && platform != null;
+      !packaged &&
+      _baseUrl.isNotEmpty &&
+      _publicKey.isNotEmpty &&
+      platform != null;
 
-  /// Whether [install] works here: the portable Windows build or the macOS
-  /// bundle, in a folder it can write to. Elsewhere the update downloads in
-  /// the browser.
+  /// Whether [install] works here: the portable Windows build, the macOS
+  /// bundle or the Linux folder, where it can write to it. Elsewhere the
+  /// update downloads in the browser.
   bool get canInstall =>
-      enabled &&
-      (platform == 'windows-x64' || platform == 'macos') &&
-      (_canInstall ??= _canInstallHere());
+      enabled && platform != 'android' && (_canInstall ??= _canInstallHere());
 
   /// [available], unless the banner for that build was closed.
   bool get showBanner =>
@@ -294,7 +300,7 @@ class UpdateChecker extends ChangeNotifier {
     Directory? temp;
     try {
       temp = await Directory.systemTemp.createTemp('stash-update-');
-      final package = File('${temp.path}${Platform.pathSeparator}update.zip');
+      final package = File('${temp.path}${Platform.pathSeparator}update');
       final resp = await httpClient
           .send(http.Request('GET', update.url))
           .timeout(timeout);
@@ -367,6 +373,13 @@ class UpdateChecker extends ChangeNotifier {
     if (Platform.isMacOS) return 'macos';
     return null;
   }
+
+  /// Packages add this file, see linux/packaging/README.md.
+  static bool _isPackaged() =>
+      !kIsWeb &&
+      Platform.isLinux &&
+      File('${File(Platform.resolvedExecutable).parent.path}/data/packaged')
+          .existsSync();
 
   static String _openWithRust(
     String manifest,

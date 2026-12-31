@@ -6,6 +6,10 @@ import 'package:flutter/foundation.dart';
 // can change: use it for how the UI looks. hostIsDesktop and
 // hostIsMobile ask the real OS: use them for native plugins and OS behaviour.
 
+/// What to call pressing something, as a finger or a mouse does it.
+String get tapVerb => isDesktop ? 'click' : 'tap';
+String get tapVerbCapital => isDesktop ? 'Click' : 'Tap';
+
 /// Windows, Linux or macOS, not the web.
 bool get isDesktop =>
     !kIsWeb &&

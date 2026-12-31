@@ -30,6 +30,16 @@ End-to-end encrypted sync for notes, links and files across your own devices. De
 | iOS | Planned |
 | Web | Not a target |
 
+## Install
+
+Downloads and steps for each system are on the [download page](https://vanthys.github.io/stash/). On Linux:
+
+```sh
+curl -fsSL https://vanthys.github.io/stash/install.sh | sh
+```
+
+On Arch this sets up the Stash pacman repository, elsewhere it installs into your home folder. The download page also has the steps without the script.
+
 ## How it works
 
 Each device keeps its own log of items (a CRDT), so edits merge without a server deciding. Devices exchange signed, encrypted envelopes: directly when they find each other on the network, otherwise through a blind relay, a mailbox and a blob store that drop what they hold after a set time (7 days by default). The relay can't read anything it stores, and devices compare digests to fetch what it lost. Details are in [docs/technical.md](docs/technical.md); what's missing or deliberately left out is in [docs/roadmap.md](docs/roadmap.md).
@@ -84,6 +94,8 @@ Official builds check for updates on a stable or dev channel: `<update url>/<cha
 `just` loads `.env` (gitignored, see `.env.example`), and `just build-app`, `just run` and `just package` build the update URL and public key from it into the app. Builds without them never check. `just package <windows|linux|android>` builds and packages one platform the way CI does, without publishing it. `cargo run -p stash-release -- keygen` made the key pair once; the seed is the `STASH_RELEASE_KEY` secret of the `release` environment. Keep it backed up: installed apps only accept updates signed with it.
 
 The Windows build is a portable zip with no installer: unzip it anywhere you can write to, like `%LOCALAPPDATA%\Programs`, and start `Stash\stash.exe`, a small launcher that starts the current version from its `app-<build>` folder. The app installs updates itself next to the running version and restarts into them; the old version stays until the new one has run for a while, and the launcher goes back to it if the new one doesn't start. In a folder it can't write to, like `Program Files`, the app downloads updates in the browser instead. It adds itself to the Start menu, which Settings → Desktop can turn off; to remove Stash, turn that off and delete the folder.
+
+The Linux build is one folder, which can go anywhere you can write to. It installs updates itself like the macOS build does, as long as the folder holds nothing but Stash, since an update replaces all of it. Installed from a package, it leaves updates to the package manager.
 
 The macOS build (Apple Silicon) is signed with our own certificate, not an Apple Developer ID, so macOS doesn't know it. Unzip it, move `stash.app` to Applications and open it; macOS blocks it the first time, so open it again from System Settings → Privacy & Security → "Open Anyway". From then on it installs updates itself and restarts into them, and puts the old version back if the new one doesn't start. Run from where it was downloaded, macOS starts it from a read-only copy, and it downloads updates in the browser instead.
 

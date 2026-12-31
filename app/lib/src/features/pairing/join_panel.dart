@@ -66,11 +66,13 @@ class _JoinPanelState extends State<JoinPanel> {
   /// Null while loading.
   bool? _hasRelay;
 
-  late final NearbyModel _nearby = context.read<NearbyModel>();
+  late final NearbyModel _nearby;
 
   @override
   void initState() {
     super.initState();
+    // Read here, not lazily: dispose() can't look up ancestors.
+    _nearby = context.read<NearbyModel>();
     _load();
   }
 
@@ -167,7 +169,7 @@ class _JoinPanelState extends State<JoinPanel> {
                   ),
                   SizedBox(width: 12),
                   Flexible(
-                    child: Text('Waiting for another device to scan this...'),
+                    child: Text('Waiting for another device to scan this…'),
                   ),
                 ],
               ),

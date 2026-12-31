@@ -14,7 +14,7 @@ import 'whats_new.dart';
 
 /// One line for the settings list.
 String updatesSummary(UpdateChecker updates) {
-  if (!updates.enabled) return "This build doesn't check for updates";
+  if (!updates.enabled) return 'Version, source and licenses';
   final available = updates.available;
   final status = available != null
       ? '${available.version} available'
@@ -23,7 +23,7 @@ String updatesSummary(UpdateChecker updates) {
       : updates.lastChecked == null
       ? 'Not checked yet'
       : 'Up to date';
-  return updates.channel == UpdateChannel.dev ? 'Dev builds · $status' : status;
+  return updates.channel == UpdateChannel.dev ? 'Dev builds: $status' : status;
 }
 
 class UpdatesBody extends StatelessWidget {
@@ -32,6 +32,12 @@ class UpdatesBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final updates = context.watch<UpdateChecker>();
+    if (updates.packaged) {
+      return const ListTile(
+        leading: Icon(Icons.update_outlined),
+        title: Text('Updates come from your package manager'),
+      );
+    }
     if (!updates.enabled) {
       return const ListTile(
         leading: Icon(Icons.update_disabled_outlined),
@@ -50,7 +56,7 @@ class UpdatesBody extends StatelessWidget {
         ? 'Check failed: $error'
         : last == null
         ? 'Not checked yet'
-        : 'Up to date · checked ${formatRelative(last)}';
+        : 'Up to date, checked ${formatRelative(last)}';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -84,7 +90,7 @@ class UpdatesBody extends StatelessWidget {
               ? const SizedBox(
                   width: 24,
                   height: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2.5),
+                  child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : null,
           onTap: updates.checking
@@ -214,7 +220,7 @@ String _installStatus(double? progress, int size) => progress == null
     : 'Downloading… ${formatBytes((progress * size).round())} of ${formatBytes(size)}';
 
 /// Starts what the install returned and quits this build: on Windows the
-/// launcher, which counts the new version's start, on macOS the helper,
+/// launcher, which counts the new version's start, elsewhere the helper,
 /// which waits for this process to exit. Both roll back a version that
 /// never starts.
 Future<void> _installAndRestart(
