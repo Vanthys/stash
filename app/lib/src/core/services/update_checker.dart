@@ -151,9 +151,7 @@ class UpdateChecker extends ChangeNotifier {
   /// bundle or the Linux folder, where it can write to it. Elsewhere the
   /// update downloads in the browser.
   bool get canInstall =>
-      enabled &&
-      platform != 'android' &&
-      (_canInstall ??= _canInstallHere());
+      enabled && platform != 'android' && (_canInstall ??= _canInstallHere());
 
   /// [available], unless the banner for that build was closed.
   bool get showBanner =>

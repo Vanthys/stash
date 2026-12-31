@@ -310,15 +310,18 @@ void main() {
       expect(checker.installing, isFalse);
     });
 
-    test('only desktop builds that can write to their folder install', () async {
-      final readOnly = installer(canInstall: false);
-      await readOnly.check();
-      expect(readOnly.canInstall, isFalse);
-      expect(await readOnly.install(), isNull);
+    test(
+      'only desktop builds that can write to their folder install',
+      () async {
+        final readOnly = installer(canInstall: false);
+        await readOnly.check();
+        expect(readOnly.canInstall, isFalse);
+        expect(await readOnly.install(), isNull);
 
-      expect(installer(platform: 'linux-x64').canInstall, isTrue);
-      expect(installer(platform: 'macos').canInstall, isTrue);
-      expect(installer(platform: 'android').canInstall, isFalse);
-    });
+        expect(installer(platform: 'linux-x64').canInstall, isTrue);
+        expect(installer(platform: 'macos').canInstall, isTrue);
+        expect(installer(platform: 'android').canInstall, isFalse);
+      },
+    );
   });
 }
