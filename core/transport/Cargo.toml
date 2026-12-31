@@ -15,7 +15,7 @@ log = "0.4.34"
 stash-crypto = { path = "../crypto" }
 stash-schema = { path = "../schema" }
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "net", "io-util", "fs"] }
-mdns-sd = "0.22"
+mdns-sd = "0.23"
 
 [dev-dependencies]
 axum = "0.8"
