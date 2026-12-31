@@ -135,7 +135,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 .args(["build", "--release", "-q", "-p", "stash-launcher"]),
         )?;
     }
-    if target == Target::Macos {
+    if matches!(target, Target::Macos | Target::Linux) {
         run_cmd(Command::new("cargo").current_dir(&root).args([
             "build",
             "--release",
@@ -211,14 +211,28 @@ fn package_build(target: Target, root: &Path, build: u64, mac_identity: Option<&
             zip.finish().map_err(|e| e.to_string())?;
             Ok(())
         }
-        Target::Linux => run_cmd(
-            Command::new("tar")
-                .arg("czf")
-                .arg(package)
-                .arg("-C")
-                .arg(app.join("build/linux/x64/release"))
-                .args(["--transform", "s,^bundle,stash,", "bundle"]),
-        ),
+        Target::Linux => {
+            let release = app.join("build/linux/x64/release");
+            let bundle = release.join("bundle");
+            std::fs::copy(
+                root.join("target/release").join(stash_update::HELPER),
+                bundle.join(stash_update::HELPER),
+            )
+            .map_err(|e| format!("the update helper: {e}"))?;
+            std::fs::write(
+                bundle.join(stash_update::OWNED),
+                "Made by Stash's updater, which may remove this folder.\n",
+            )
+            .map_err(|e| e.to_string())?;
+            run_cmd(
+                Command::new("tar")
+                    .arg("czf")
+                    .arg(package)
+                    .arg("-C")
+                    .arg(release)
+                    .args(["--transform", "s,^bundle,stash,", "bundle"]),
+            )
+        }
         Target::Android => std::fs::copy(app.join("build/app/outputs/flutter-apk/app-release.apk"), package)
             .map(|_| ())
             .map_err(|e| format!("copying the APK: {e}")),

@@ -1,6 +1,6 @@
-//! Updates for the macOS build, which is one app bundle, `stash.app`. Unlike
-//! Windows, macOS lets a running app's files be replaced, so there is no
-//! launcher: [`install`] extracts the new bundle into a fresh temporary
+//! Updates for the macOS build, which is one app bundle, `stash.app`, and
+//! the Linux one, which is one folder, `stash`. Unlike Windows, both let a
+//! running app's files be replaced, so there is no launcher: [`install`] extracts the new bundle into a fresh temporary
 //! folder next to the installed one, flushed to disk, and swaps the two with
 //! one atomic rename. The old bundle stays in that folder.
 //!
@@ -10,8 +10,9 @@
 //! confirms a start ([`confirm_started`]). Once confirmed, it removes the old
 //! bundle.
 //!
-//! Like the Windows layout, it only removes folders carrying [`OWNED`].
-//! Linux has the same atomic swap, so the tests run there too.
+//! Like the Windows layout, it only removes folders carrying [`OWNED`]. On
+//! Linux, where people see into the app's folder, it also has to hold nothing
+//! but what a download brings, as an update replaces all of it.
 
 use std::fs::{self, File};
 use std::io;
@@ -25,12 +26,18 @@ use crate::{HELPER, OWNED, Result, TEMP_PREFIX, mark_owned, safe_parts, verify};
 /// In the folder holding the old bundle, once the new one started properly.
 const CONFIRMED: &str = "confirmed";
 
+/// The folder of a macOS bundle with its exe and the helper.
+const MAC_BIN: &str = "Contents/MacOS";
+
+/// In the Linux folder when a package manager installed it.
+const PACKAGED: &str = "data/packaged";
+
 /// The running app bundle, when it can update itself.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bundle {
-    /// The bundle, like `/Applications/stash.app`.
+    /// The bundle, like `/Applications/stash.app` or `~/.local/opt/stash`.
     pub app: PathBuf,
-    /// The exe's name in `Contents/MacOS`.
+    /// The exe in it, like `Contents/MacOS/stash` or `stash`.
     pub exe: String,
 }
 
@@ -38,20 +45,46 @@ impl Bundle {
     /// The bundle around `exe`, or none for a build without the helper,
     /// like one from `flutter run`.
     pub fn of(exe: &Path) -> Option<Self> {
-        let macos = exe.parent()?;
-        let contents = macos.parent()?;
-        let app = contents.parent()?;
-        if macos.file_name()? != "MacOS"
-            || contents.file_name()? != "Contents"
-            || app.extension()? != "app"
-            || !macos.join(HELPER).is_file()
-        {
+        let bin = exe.parent()?;
+        let name = exe.file_name()?.to_str()?;
+        if !bin.join(HELPER).is_file() {
             return None;
         }
-        Some(Self {
-            app: app.to_path_buf(),
-            exe: exe.file_name()?.to_str()?.to_string(),
+        if bin.ends_with(MAC_BIN) {
+            let app = bin.parent()?.parent()?;
+            return (app.extension()? == "app").then(|| Self {
+                app: app.to_path_buf(),
+                exe: format!("{MAC_BIN}/{name}"),
+            });
+        }
+        let bundle = Self {
+            app: bin.to_path_buf(),
+            exe: name.to_string(),
+        };
+        (bin.join(OWNED).is_file() && !bin.join(PACKAGED).exists() && bundle.holds_only_the_app()).then_some(bundle)
+    }
+
+    fn is_mac(&self) -> bool {
+        self.exe.starts_with(MAC_BIN)
+    }
+
+    /// Whether the Linux folder has nothing of the user's in it.
+    fn holds_only_the_app(&self) -> bool {
+        fs::read_dir(&self.app).is_ok_and(|entries| {
+            entries.into_iter().all(|e| {
+                e.is_ok_and(|e| {
+                    let name = e.file_name();
+                    [self.exe.as_str(), "data", "lib", HELPER, OWNED]
+                        .iter()
+                        .any(|ours| name == *ours)
+                })
+            })
         })
+    }
+
+    /// The helper, for this bundle moved to `app`.
+    fn helper_in(&self, app: &Path) -> PathBuf {
+        app.join(&self.exe).with_file_name(HELPER)
     }
 
     fn parent(&self) -> &Path {
@@ -77,7 +110,7 @@ pub struct Restart {
     pub args: Vec<String>,
 }
 
-/// Checks the downloaded zip against the manifest, extracts its bundle and
+/// Checks the download against the manifest, extracts its bundle and
 /// swaps it in for `bundle`. Returns the helper to start before quitting;
 /// `pid` is the running app's, which the helper waits for.
 pub fn install(package: &Path, sha256: &str, size: u64, bundle: &Bundle, pid: u32) -> Result<Restart> {
@@ -87,16 +120,25 @@ pub fn install(package: &Path, sha256: &str, size: u64, bundle: &Bundle, pid: u3
         .tempdir_in(bundle.parent())
         .map_err(|e| format!("can't write to {}: {e}", bundle.parent().display()))?;
     mark_owned(temp.path())?;
-    let new_app = extract_bundle(package, temp.path())?;
-    if !new_app.join("Contents/MacOS").join(&bundle.exe).is_file() {
-        return Err(format!("the update has no Contents/MacOS/{}", bundle.exe));
+    let extracted = if bundle.is_mac() {
+        extract_bundle(package, temp.path())?
+    } else {
+        extract_folder(package, temp.path())?
+    };
+    if !extracted.join(&bundle.exe).is_file() {
+        return Err(format!("the update has no {}", bundle.exe));
+    }
+    // The helper looks for the old one under the name it has now.
+    let new_app = temp.path().join(bundle.app.file_name().ok_or("the app has no name")?);
+    if new_app != extracted {
+        fs::rename(&extracted, &new_app).map_err(|e| format!("{}: {e}", new_app.display()))?;
     }
     exchange(&new_app, &bundle.app).map_err(|e| format!("swapping in the new version: {e}"))?;
     // From here on the old bundle is in the temporary folder.
     let previous = temp.keep();
     let old_app = new_app;
     Ok(Restart {
-        program: old_app.join("Contents/MacOS").join(HELPER),
+        program: bundle.helper_in(&old_app),
         args: vec![
             "--wait".into(),
             pid.to_string(),
@@ -156,22 +198,27 @@ pub fn supervise(pid: u32, app: &Path, exe: &str, previous: &Path, wait: Duratio
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let mut child = start(&app.join("Contents/MacOS").join(exe))?;
+    // One that can't even be started is rolled back like one that crashes.
+    let mut child = start(&app.join(exe)).ok();
     let started = Instant::now();
     while started.elapsed() < wait {
         if previous.join(CONFIRMED).exists() {
             let _ = fs::remove_dir_all(previous);
             return Ok(Outcome::Confirmed);
         }
-        if let Ok(Some(status)) = child.try_wait() {
+        let ended = match &mut child {
+            Some(child) => child.try_wait().ok().flatten().map(|status| status.success()),
+            None => Some(false),
+        };
+        if let Some(success) = ended {
             // Quitting normally before the confirmation is no crash.
-            if status.success() {
+            if success {
                 return Ok(Outcome::Undecided);
             }
             let old_app = previous.join(app.file_name().ok_or("the app has no name")?);
             exchange(&old_app, app).map_err(|e| format!("swapping the old version back: {e}"))?;
             let _ = fs::remove_dir_all(previous);
-            start(&app.join("Contents/MacOS").join(exe))?;
+            start(&app.join(exe))?;
             return Ok(Outcome::RolledBack);
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -282,6 +329,44 @@ fn extract_bundle(package: &Path, out: &Path) -> Result<PathBuf> {
     Ok(out.join(top))
 }
 
+/// Extracts the Linux build's one folder from a `.tar.gz` into `out`, with
+/// permissions, flushed to disk. It holds plain files and folders only.
+/// Returns the folder's path.
+fn extract_folder(package: &Path, out: &Path) -> Result<PathBuf> {
+    let file = File::open(package).map_err(|e| format!("reading the download: {e}"))?;
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(io::BufReader::new(file)));
+    let mut top: Option<String> = None;
+    for entry in tar.entries().map_err(|e| format!("reading the download: {e}"))? {
+        let mut entry = entry.map_err(|e| format!("the download is not a tar.gz: {e}"))?;
+        let path = entry.path().map_err(|e| e.to_string())?.into_owned();
+        let name = path.to_str().ok_or("the download has a name that isn't UTF-8")?;
+        let parts = safe_parts(name).ok_or("the download has a path outside its folder")?;
+        if *top.get_or_insert_with(|| parts[0].clone()) != parts[0] {
+            return Err("the download holds more than one folder".into());
+        }
+        let target = out.join(parts.iter().collect::<PathBuf>());
+        let kind = entry.header().entry_type();
+        if kind.is_dir() {
+            fs::create_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+            continue;
+        }
+        if !kind.is_file() || parts.len() < 2 {
+            return Err(format!("the download has something other than files: {name}"));
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let mode = entry.header().mode().map_err(|e| format!("{name}: {e}"))?;
+        let mut written = File::create(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+        io::copy(&mut entry, &mut written).map_err(|e| format!("extracting {name}: {e}"))?;
+        written
+            .set_permissions(fs::Permissions::from_mode(mode & 0o777))
+            .and_then(|()| written.sync_all())
+            .map_err(|e| format!("extracting {name}: {e}"))?;
+    }
+    Ok(out.join(top.ok_or("the download is empty")?))
+}
+
 /// Whether a symlink at `parts` (the bundle's folder first) pointing at
 /// `link` resolves to somewhere inside the bundle, without touching disk.
 fn link_stays_inside(parts: &[String], link: &str) -> bool {
@@ -384,7 +469,7 @@ mod tests {
     fn finds_the_bundle_around_its_exe() {
         let (dir, bundle) = installed("#!/bin/sh\n");
         assert_eq!(bundle.app, dir.path().join("stash.app"));
-        assert_eq!(bundle.exe, "stash");
+        assert_eq!(bundle.exe, "Contents/MacOS/stash");
         assert!(bundle.is_writable());
         // A build without the helper, like one from `flutter run`.
         fs::remove_file(bundle.app.join("Contents/MacOS").join(HELPER)).unwrap();
@@ -503,7 +588,7 @@ mod tests {
         let restart = install(pkg.path(), &sha, size, &bundle, 1).unwrap();
         let previous = PathBuf::from(&restart.args[7]);
 
-        let outcome = supervise(gone_pid(), &bundle.app, "stash", &previous, Duration::from_secs(10)).unwrap();
+        let outcome = supervise(gone_pid(), &bundle.app, &bundle.exe, &previous, Duration::from_secs(10)).unwrap();
         assert_eq!(outcome, Outcome::Confirmed);
         assert!(!previous.exists());
         assert_eq!(
@@ -523,7 +608,7 @@ mod tests {
         let restart = install(pkg.path(), &sha, size, &bundle, 1).unwrap();
         let previous = PathBuf::from(&restart.args[7]);
 
-        let outcome = supervise(gone_pid(), &bundle.app, "stash", &previous, Duration::from_secs(10)).unwrap();
+        let outcome = supervise(gone_pid(), &bundle.app, &bundle.exe, &previous, Duration::from_secs(10)).unwrap();
         assert_eq!(outcome, Outcome::RolledBack);
         assert_eq!(
             fs::read_to_string(bundle.app.join("Contents/Info.plist")).unwrap(),
@@ -535,5 +620,119 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(marker.path().join("old-started").exists());
+    }
+
+    /// A Linux install, in a folder the user renamed.
+    fn installed_folder(exe_script: &str) -> (tempfile::TempDir, Bundle) {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("my-stash");
+        write(&app.join("stash"), exe_script, 0o755);
+        write(&app.join(HELPER), "helper", 0o755);
+        write(&app.join(OWNED), "", 0o644);
+        write(&app.join("data/version"), "old", 0o644);
+        write(&app.join("lib/libapp.so"), "old", 0o644);
+        let bundle = Bundle::of(&app.join("stash")).unwrap();
+        (dir, bundle)
+    }
+
+    fn tar_of(files: &[(&str, &str, u32)], link: Option<(&str, &str)>) -> tempfile::NamedTempFile {
+        let out = tempfile::NamedTempFile::new().unwrap();
+        let gz = flate2::write::GzEncoder::new(out.reopen().unwrap(), flate2::Compression::fast());
+        let mut tar = tar::Builder::new(gz);
+        for (name, body, mode) in files {
+            let mut header = tar::Header::new_gnu();
+            // Set directly, as `set_path` refuses the `..` some tests need.
+            header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+            header.set_size(body.len() as u64);
+            header.set_mode(*mode);
+            header.set_cksum();
+            tar.append(&header, body.as_bytes()).unwrap();
+        }
+        if let Some((name, target)) = link {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            tar.append_link(&mut header, name, target).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+        out
+    }
+
+    fn folder_package(exe_script: &str) -> tempfile::NamedTempFile {
+        tar_of(
+            &[
+                ("stash/stash", exe_script, 0o755),
+                ("stash/stash-update-helper", "helper", 0o755),
+                ("stash/.stash-owned", "", 0o644),
+                ("stash/data/version", "new", 0o644),
+            ],
+            None,
+        )
+    }
+
+    #[test]
+    fn a_linux_folder_updates_only_when_it_is_all_ours() {
+        let (_dir, bundle) = installed_folder("#!/bin/sh\n");
+        let exe = bundle.app.join("stash");
+        assert_eq!(bundle.exe, "stash");
+        assert!(bundle.is_writable());
+
+        fs::write(bundle.app.join("my notes.txt"), "mine").unwrap();
+        assert!(Bundle::of(&exe).is_none());
+        fs::remove_file(bundle.app.join("my notes.txt")).unwrap();
+
+        fs::write(bundle.app.join(PACKAGED), "").unwrap();
+        assert!(Bundle::of(&exe).is_none());
+        fs::remove_file(bundle.app.join(PACKAGED)).unwrap();
+
+        assert!(Bundle::of(&exe).is_some());
+        fs::remove_file(bundle.app.join(OWNED)).unwrap();
+        assert!(Bundle::of(&exe).is_none());
+    }
+
+    #[test]
+    fn swaps_in_a_new_linux_folder_and_rolls_it_back() {
+        for (script, outcome, version) in [
+            ("#!/bin/sh\nexit 1\n", Outcome::RolledBack, "old"),
+            // Can't be started at all.
+            ("#!/no/such/program\n", Outcome::RolledBack, "old"),
+            ("#!/bin/sh\nexit 0\n", Outcome::Undecided, "new"),
+        ] {
+            let (_dir, bundle) = installed_folder("#!/bin/sh\n");
+            let pkg = folder_package(script);
+            let (sha, size) = hash(pkg.path());
+            let restart = install(pkg.path(), &sha, size, &bundle, 1).unwrap();
+            let read = || fs::read_to_string(bundle.app.join("data/version")).unwrap();
+            assert_eq!(read(), "new");
+            // Nothing of the old version is mixed in.
+            assert!(!bundle.app.join("lib").exists());
+            let mode = fs::metadata(bundle.app.join("stash")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755);
+            assert!(Bundle::of(&bundle.app.join("stash")).is_some());
+
+            let previous = PathBuf::from(&restart.args[7]);
+            assert_eq!(restart.program, previous.join("my-stash").join(HELPER));
+            let ended = supervise(gone_pid(), &bundle.app, &bundle.exe, &previous, Duration::from_secs(10)).unwrap();
+            assert_eq!(ended, outcome, "{script}");
+            assert_eq!(read(), version);
+        }
+    }
+
+    #[test]
+    fn refuses_linux_downloads_that_reach_outside() {
+        let (dir, bundle) = installed_folder("#!/bin/sh\n");
+        let exe = ("stash/stash", "#!/bin/sh\n", 0o755);
+        for pkg in [
+            tar_of(&[exe, ("stash/../../escaped", "x", 0o644)], None),
+            tar_of(&[exe, ("other/file", "x", 0o644)], None),
+            tar_of(&[exe], Some(("stash/link", "/etc/passwd"))),
+            tar_of(&[("stash/data/version", "new", 0o644)], None),
+        ] {
+            let (sha, size) = hash(pkg.path());
+            assert!(install(pkg.path(), &sha, size, &bundle, 1).is_err());
+            assert_eq!(fs::read_to_string(bundle.app.join("data/version")).unwrap(), "old");
+        }
+        // Nothing left next to the app either.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

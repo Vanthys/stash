@@ -147,12 +147,12 @@ class UpdateChecker extends ChangeNotifier {
       _publicKey.isNotEmpty &&
       platform != null;
 
-  /// Whether [install] works here: the portable Windows build or the macOS
-  /// bundle, in a folder it can write to. Elsewhere the update downloads in
-  /// the browser.
+  /// Whether [install] works here: the portable Windows build, the macOS
+  /// bundle or the Linux folder, where it can write to it. Elsewhere the
+  /// update downloads in the browser.
   bool get canInstall =>
       enabled &&
-      (platform == 'windows-x64' || platform == 'macos') &&
+      platform != 'android' &&
       (_canInstall ??= _canInstallHere());
 
   /// [available], unless the banner for that build was closed.
@@ -302,7 +302,7 @@ class UpdateChecker extends ChangeNotifier {
     Directory? temp;
     try {
       temp = await Directory.systemTemp.createTemp('stash-update-');
-      final package = File('${temp.path}${Platform.pathSeparator}update.zip');
+      final package = File('${temp.path}${Platform.pathSeparator}update');
       final resp = await httpClient
           .send(http.Request('GET', update.url))
           .timeout(timeout);

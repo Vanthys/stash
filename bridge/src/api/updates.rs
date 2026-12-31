@@ -1,6 +1,6 @@
 //! Update manifests: `latest.json` on the update server is
 //! `{"manifest": base64, "signature": base64}`, signed by `stash-release`.
-//! On Windows the app also installs the update itself, see `stash_update`.
+//! The desktop builds also install the update themselves, see `stash_update`.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -30,28 +30,28 @@ pub fn open_update_manifest(manifest: String, signature: String, public_key: Str
 }
 
 /// Whether this build can install updates itself: the portable Windows
-/// build, laid out as `stash_update` describes, or the macOS bundle, each in
-/// a folder it can write to.
+/// build, laid out as `stash_update` describes, the macOS bundle or the Linux
+/// folder, each where it can write. Not a Linux package.
 #[frb(sync)]
 pub fn can_install_update() -> bool {
     if cfg!(windows) {
         return layout().is_some_and(|l| l.is_writable());
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(bundle) = bundle() {
         return bundle.is_writable();
     }
     false
 }
 
-/// Checks the downloaded zip against the manifest's `sha256` and `size` and
+/// Checks the download against the manifest's `sha256` and `size` and
 /// installs it. Returns the command to start before quitting: the launcher
 /// on Windows, which counts the new version's first start, the helper on
-/// macOS, which waits for this process to exit. Both roll back a version
+/// macOS and Linux, which waits for this process to exit. Both roll back a version
 /// that never starts.
 pub fn install_update(package: String, sha256: String, size: u64) -> Result<Vec<String>, ApiError> {
     let package = std::path::Path::new(&package);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(bundle) = bundle() {
         let restart =
             stash_update::bundle::install(package, &sha256, size, &bundle, std::process::id()).map_err(err)?;
@@ -78,7 +78,7 @@ pub fn confirm_update_started() {
     {
         stash_update::confirm_started(&layout);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(bundle) = bundle() {
         stash_update::bundle::confirm_started(&bundle);
     }
@@ -88,7 +88,7 @@ fn layout() -> Option<stash_update::Layout> {
     stash_update::Layout::of(&std::env::current_exe().ok()?)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn bundle() -> Option<stash_update::bundle::Bundle> {
     stash_update::bundle::Bundle::of(&std::env::current_exe().ok()?)
 }

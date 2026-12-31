@@ -27,6 +27,8 @@ package() {
   install -d "$pkgdir/usr/lib" "$pkgdir/usr/bin"
   cp -r --no-preserve=ownership stash "$pkgdir/usr/lib/stash-notes"
   touch "$pkgdir/usr/lib/stash-notes/data/packaged"
+  # For updates without pacman.
+  rm -f "$pkgdir"/usr/lib/stash-notes/{stash-update-helper,.stash-owned}
   ln -s /usr/lib/stash-notes/stash "$pkgdir/usr/bin/stash"
   install -Dm644 com.vanthys.stash.desktop -t "$pkgdir/usr/share/applications"
   install -Dm644 stash/data/app_icon.png \

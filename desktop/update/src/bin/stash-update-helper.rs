@@ -1,8 +1,8 @@
-//! `stash-update-helper`, in the macOS bundle's `Contents/MacOS`: restarts
+//! `stash-update-helper`, next to the exe on macOS and Linux: restarts
 //! the app into an update and rolls the update back if it crashes on start.
 //! The app starts it from the old bundle (see `stash_update::bundle`):
 //!
-//!   stash-update-helper --wait <pid> --app <bundle> --exe <name> --previous <folder>
+//!   stash-update-helper --wait <pid> --app <bundle> --exe <path in it> --previous <folder>
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn main() -> std::process::ExitCode {
@@ -37,5 +37,5 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn main() {
-    eprintln!("stash-update-helper is for the macOS build");
+    eprintln!("stash-update-helper is for the macOS and Linux builds");
 }

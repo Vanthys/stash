@@ -220,7 +220,7 @@ String _installStatus(double? progress, int size) => progress == null
     : 'Downloading… ${formatBytes((progress * size).round())} of ${formatBytes(size)}';
 
 /// Starts what the install returned and quits this build: on Windows the
-/// launcher, which counts the new version's start, on macOS the helper,
+/// launcher, which counts the new version's start, elsewhere the helper,
 /// which waits for this process to exit. Both roll back a version that
 /// never starts.
 Future<void> _installAndRestart(
