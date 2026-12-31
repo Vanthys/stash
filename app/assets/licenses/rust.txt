@@ -4257,7 +4257,6 @@ backtrace
 base64
 base64
 bitflags
-bitflags
 blocking
 bumpalo
 cc
@@ -4316,7 +4315,6 @@ parking_lot_core
 percent-encoding
 piper
 pkg-config
-png
 png
 polling
 postcard
@@ -8551,6 +8549,8 @@ curve25519-dalek
 
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2022-2026 Tony Arcieri. All rights reserved.
+Copyright (c) 2022-2026 Michael Rosenberg. All rights reserved.
 Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without

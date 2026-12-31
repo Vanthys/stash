@@ -42,7 +42,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         if: ${{ steps.glue.outputs.cache-hit != 'true' }}
         with:
-          flutter-version: 3.50.2
+          flutter-version: 3.50.4
           channel: stable
           # Downloading the SDK is faster than unpacking a cached copy (~15 s vs 90 s).
           cache: false
@@ -159,7 +159,7 @@ jobs:
       # cache: false avoids archiving/extracting a 3+ GB Flutter SDK (~15s fresh download vs 90s tarball).
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: 3.50.2
+          flutter-version: 3.50.4
           channel: stable
           # Downloading the SDK is faster than unpacking a cached copy (~15 s vs 90 s).
           cache: false

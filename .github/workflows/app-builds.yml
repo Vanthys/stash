@@ -94,7 +94,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         if: ${{ steps.glue.outputs.cache-hit != 'true' }}
         with:
-          flutter-version: 3.50.2
+          flutter-version: 3.50.4
           channel: stable
           # Downloading the SDK is faster than unpacking a cached copy (~15 s vs 90 s).
           cache: false
@@ -160,7 +160,7 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: 3.50.2
+          flutter-version: 3.50.4
           channel: stable
           # Downloading the SDK is faster than unpacking a cached copy (~15 s vs 90 s).
           cache: false
@@ -168,7 +168,7 @@ jobs:
       # Cached: a slow mirror once made this take 18 minutes.
       - name: Linux build dependencies
         if: matrix.platform == 'linux'
-        uses: awalsh128/cache-apt-pkgs-action@v2.0.4
+        uses: awalsh128/cache-apt-pkgs-action@v2.1.0
         with:
           packages: clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libmpv-dev libsecret-1-dev libjsoncpp-dev
           version: 1
@@ -181,7 +181,7 @@ jobs:
 
       # Gradle, its dependencies and build cache. Written by dev builds;
       # setup-gradle only writes on the default branch by default.
-      - uses: gradle/actions/setup-gradle@v6.4.1
+      - uses: gradle/actions/setup-gradle@v6.5.0
         if: matrix.platform == 'android'
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/dev' }}
