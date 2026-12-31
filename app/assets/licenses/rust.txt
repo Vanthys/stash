@@ -4277,6 +4277,7 @@ errno
 event-listener-strategy
 event-listener
 fastrand
+filetime
 find-msvc-tools
 flate2
 form_urlencoded
@@ -4336,6 +4337,7 @@ signal-hook-registry
 smallvec
 socket2
 stable_deref_trait
+tar
 tempfile
 thread_local
 threadpool
