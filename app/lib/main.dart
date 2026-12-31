@@ -18,6 +18,7 @@ import 'src/core/services/update_checker.dart';
 import 'src/core/services/window_chrome.dart';
 import 'src/core/theme.dart';
 import 'src/core/ui/fonts.dart';
+import 'src/core/ui/platform.dart';
 import 'src/core/utils/looks_like_url.dart';
 import 'src/core/widgets/title_bar.dart';
 import 'src/features/home/home_page.dart';
@@ -39,7 +40,7 @@ Future<void> main() async {
   await desktopLayout.load();
   final tray = TrayService(windowChrome, themeSettings);
   unawaited(tray.load());
-  if (Platform.isWindows || Platform.isMacOS) _confirmStartedAfterUpdate();
+  if (isDesktop) _confirmStartedAfterUpdate();
   runApp(
     StashApp(
       windowChrome: windowChrome,

@@ -1,6 +1,6 @@
-//! Updates the desktop builds install themselves. The macOS bundle has its
-//! own module, [`bundle`]; the rest of this file is the portable Windows
-//! build.
+//! Updates the desktop builds install themselves. The macOS bundle and the
+//! Linux folder have their own module, [`bundle`]; the rest of this file is
+//! the portable Windows build.
 //!
 //! The portable Windows build has no installer. Its zip
 //! holds one folder laid out as:
@@ -39,8 +39,8 @@ pub type Result<T> = std::result::Result<T, String>;
 pub const CURRENT: &str = "current";
 /// The file in the root naming the version that ran before `current`.
 pub const PREVIOUS: &str = "previous";
-/// The macOS bundle's update helper, next to the app's exe in
-/// `Contents/MacOS` (see [`bundle`]).
+/// The update helper of the macOS and Linux builds, next to the app's exe
+/// (see [`bundle`]).
 pub const HELPER: &str = "stash-update-helper";
 /// In each version folder: the launcher that version was built with, which
 /// replaces the one in the root once that version starts properly.
@@ -49,7 +49,7 @@ pub const LAUNCHER_COPY: &str = "stash-launcher.exe";
 /// The exe name, of both the launcher and each version's Flutter build.
 pub const EXE: &str = "stash.exe";
 /// In each folder the updater made, shipped in each version folder of the
-/// zip. Nothing without it is ever removed.
+/// Windows zip and in the Linux folder. Nothing without it is ever removed.
 pub const OWNED: &str = ".stash-owned";
 /// In a version folder once that version started properly.
 const STARTED: &str = ".stash-started";

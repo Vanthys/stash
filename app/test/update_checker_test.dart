@@ -310,14 +310,18 @@ void main() {
       expect(checker.installing, isFalse);
     });
 
-    test('only the writable Windows build installs itself', () async {
-      final readOnly = installer(canInstall: false);
-      await readOnly.check();
-      expect(readOnly.canInstall, isFalse);
-      expect(await readOnly.install(), isNull);
+    test(
+      'only desktop builds that can write to their folder install',
+      () async {
+        final readOnly = installer(canInstall: false);
+        await readOnly.check();
+        expect(readOnly.canInstall, isFalse);
+        expect(await readOnly.install(), isNull);
 
-      final linux = installer(platform: 'linux-x64');
-      expect(linux.canInstall, isFalse);
-    });
+        expect(installer(platform: 'linux-x64').canInstall, isTrue);
+        expect(installer(platform: 'macos').canInstall, isTrue);
+        expect(installer(platform: 'android').canInstall, isFalse);
+      },
+    );
   });
 }
