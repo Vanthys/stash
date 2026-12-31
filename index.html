@@ -1,24 +1,347 @@
 <!doctype html>
-<!-- Written by `stash-release site`, with the release key filled in.
-     Lists the newest build per channel from latest.json, after checking its
-     signature, so it never needs regenerating. -->
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<meta name="description" content="Stash syncs your notes, links and files between your devices, end-to-end encrypted.">
 <title>Stash</title>
-<style>body { font-family: sans-serif; max-width: 40em; margin: 2em auto; padding: 0 1em; }</style>
-<h1>Stash</h1>
-<div id="list">Loading…</div>
-<p><a id="all">All releases</a></p>
-<p>Windows: unzip anywhere you can write to, like <code>%LOCALAPPDATA%\Programs</code>, and start <code>Stash\stash.exe</code>. It installs its own updates.</p>
-<p>macOS (Apple Silicon): unzip, move <code>stash.app</code> to Applications and open it. macOS blocks it the first time; open it again from System Settings → Privacy &amp; Security → "Open Anyway". It installs its own updates.</p>
+<link rel="icon" href="stash.svg">
+<style>
+@font-face { font-family: Plex; src: url(IBMPlexSans-Regular.woff2); font-weight: 400; font-display: swap; }
+@font-face { font-family: Plex; src: url(IBMPlexSans-SemiBold.woff2); font-weight: 600; font-display: swap; }
+/* --h and --s are the app icon's hue and saturation, see core/icon/design.dart. */
+@property --h { syntax: "<number>"; inherits: true; initial-value: 110; }
+@property --s { syntax: "<percentage>"; inherits: true; initial-value: 32%; }
+:root {
+  color-scheme: light dark;
+  --h: 110; --s: 32%; --vivid: calc(var(--s) * 1.5); transition: --h .7s ease, --s .7s ease;
+  --deep: hsl(var(--h) var(--s) 11%); --deeper: hsl(var(--h) var(--s) 7%); --lit: hsl(var(--h) var(--s) 22%);
+  --bright: hsl(var(--h) var(--vivid) 72%); --on-bright: hsl(var(--h) var(--vivid) 11%);
+  --page: light-dark(hsl(var(--h) var(--s) 97%), hsl(var(--h) calc(var(--s) * .4) 7%));
+  --side: light-dark(hsl(var(--h) calc(var(--s) * .55) 92%), hsl(var(--h) calc(var(--s) * .4) 12%));
+  --card: light-dark(hsl(var(--h) calc(var(--s) * .4) 87%), hsl(var(--h) calc(var(--s) * .3) 17%));
+  --text: light-dark(hsl(var(--h) calc(var(--s) * .3) 10%), hsl(var(--h) calc(var(--s) * .4) 90%));
+  --soft: light-dark(hsl(var(--h) calc(var(--s) * .25) 28%), hsl(var(--h) calc(var(--s) * .3) 76%));
+  --line: light-dark(hsl(var(--h) calc(var(--s) * .4) 77%), hsl(var(--h) calc(var(--s) * .3) 27%));
+  --accent: light-dark(hsl(var(--h) var(--vivid) 23%), hsl(var(--h) var(--vivid) 72%));
+}
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-behavior: smooth; scroll-padding-top: 5rem; }
+body { margin: 0; background: var(--page); color: var(--text); font: 1.0625rem/1.55 Plex, system-ui, sans-serif; overflow-x: clip; }
+.wrap { max-width: 74rem; margin: 0 auto; padding: 0 max(1.25rem, 3vw); }
+a { color: var(--accent); }
+h1, h2 { line-height: 1.06; letter-spacing: -.025em; margin: 0 0 1.1rem; text-wrap: balance; }
+h1, .cap h2 { font-size: clamp(2.1rem, 4.4vw, 3.5rem); }
+h2 { font-size: clamp(1.625rem, 3vw, 2.125rem); }
+h3 { font-size: 1.0625rem; margin: 1.75rem 0 .5rem; }
+p { margin: 0 0 1rem; max-width: 38rem; text-wrap: pretty; }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+header :focus-visible, .stage :focus-visible { outline-color: #fff; }
+.soft { color: var(--soft); } .small { font-size: .9375rem; }
+
+header { position: fixed; z-index: 10; inset: 0 0 auto; color: #fff; background: linear-gradient(var(--deep), transparent); }
+header .wrap { display: flex; align-items: center; gap: 1.25rem; height: 4.5rem; }
+header strong { margin-right: auto; font-size: 1.125rem; }
+header a { color: inherit; }
+header .pill { white-space: nowrap; padding: .5rem 1.1rem; border-radius: 99px; background: var(--bright); color: var(--on-bright); font-weight: 600; text-decoration: none; opacity: 0; visibility: hidden; transition: opacity .25s, visibility .25s; }
+header.moved .pill { opacity: 1; visibility: visible; }
+header.past { background: var(--deeper); }
+
+.colors { display: flex; align-items: center; }
+.colors[hidden] { display: none; }
+.colors button { width: 2.125rem; height: 2.5rem; padding: 0; border: 0; background: none; display: grid; place-items: center; }
+.colors button::before { content: ""; width: 1.125rem; height: 1.125rem; border-radius: 50%; background: hsl(var(--of) var(--os) 60%); transition: scale .3s cubic-bezier(.3, 1.8, .5, 1); }
+.colors button:hover::before { scale: 1.25; }
+.colors button[aria-pressed=true]::before { box-shadow: 0 0 0 3px var(--deep), 0 0 0 5px #fff; }
+.colors .mode { margin-left: .5rem; } .colors .mode::before { background: linear-gradient(90deg, #fff 50%, #000 0); outline: 1.5px solid #fff; transition: rotate .5s, scale .3s; }
+.colors .mode.dark::before { rotate: 180deg; }
+.cap .colors { margin: 0 0 1.5rem -.5rem; }
+.brand { width: 2rem; margin-right: -.6rem; }
+.t1 { fill: hsl(var(--h) var(--s) 66%); } .e1 { fill: hsl(var(--h) var(--s) 42%); }
+.t2 { fill: hsl(var(--h) var(--s) 50%); } .e2 { fill: hsl(var(--h) var(--s) 30%); }
+.t3 { fill: hsl(var(--h) var(--s) 38%); } .e3 { fill: hsl(var(--h) var(--s) 20%); }
+
+/* The story: a tall strip whose stage stays on screen. --u is a hundredth of the scene. */
+.story { height: 430vh; background: var(--deeper); }
+.stage { --u: calc(min(56vw, 94vh) / 100); --cx: 69vw; --cy: 51vh; position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; color: #fff; background: radial-gradient(circle at var(--cx) var(--cy), var(--lit), transparent min(55vw, 85vh)), linear-gradient(var(--deep), var(--deeper)); }
+.cap { position: absolute; z-index: 5; left: max(1.25rem, 3vw, calc(50vw - 35rem)); top: 50%; width: min(36vw, 29rem); translate: 0 -50%; opacity: 0; visibility: hidden; }
+.cap:first-child { opacity: 1; visibility: visible; }
+.cap p { color: hsl(var(--h) calc(var(--s) * .6) 84%); font-size: 1.125rem; }
+.scene { position: absolute; left: var(--cx); top: var(--cy); width: 0; height: 0; perspective: calc(var(--u) * 180); }
+.place { position: absolute; left: 0; top: 0; will-change: transform, opacity; }
+.place > * { position: absolute; translate: -50% -50%; }
+
+.lid { width: calc(var(--u) * 92); height: calc(var(--u) * 58); padding: calc(var(--u) * 1.6); border-radius: calc(var(--u) * 2.6) calc(var(--u) * 2.6) 0 0; background: #17191a; box-shadow: 0 0 0 calc(var(--u) * .35) #6d7376; }
+.desk { position: relative; width: 100%; height: 100%; border-radius: calc(var(--u) * 1.2); overflow: hidden; background: var(--page); color: var(--text); font-size: calc(var(--u) * 1.75); }
+.desk aside { position: absolute; inset: 0 auto 0 0; width: calc(var(--u) * 18.5); padding: calc(var(--u) * 1.6) calc(var(--u) * 1.2); background: var(--side); }
+.desk strong { display: flex; align-items: center; gap: calc(var(--u) * 1); margin-bottom: calc(var(--u) * 1.6); font-size: calc(var(--u) * 2); }
+.desk strong svg { width: calc(var(--u) * 2.8); }
+.desk aside span, .desk em { display: block; margin-top: calc(var(--u) * .5); padding: calc(var(--u) * .75) calc(var(--u) * 1.3); border-radius: calc(var(--u) * .8); font-style: normal; }
+.desk em { margin-bottom: calc(var(--u) * 1.2); background: var(--accent); color: var(--page); font-weight: 600; } .desk .on { background: var(--card); font-weight: 600; }
+.find { position: absolute; left: calc(var(--u) * 21); right: calc(var(--u) * 14); top: calc(var(--u) * 1.3); padding: calc(var(--u) * .7) calc(var(--u) * 1.8); border-radius: 99px; background: var(--card); color: var(--soft); }
+.desk h4 { position: absolute; left: calc(var(--u) * 21); top: calc(var(--u) * 6.6); margin: 0; font-size: calc(var(--u) * 2.3); line-height: 1.2; }
+.base { top: calc(var(--u) * 31); width: calc(var(--u) * 104); height: calc(var(--u) * 3.4); border-radius: calc(var(--u) * .5) calc(var(--u) * .5) calc(var(--u) * 3) calc(var(--u) * 3); background: linear-gradient(#cfd4d6, #858c90); }
+.base::before { content: ""; position: absolute; left: 42%; width: 16%; height: 38%; border-radius: 0 0 calc(var(--u) * 1) calc(var(--u) * 1); background: #7a8185; }
+
+.rack { width: calc(var(--u) * 58); height: calc(var(--u) * 74); border-radius: calc(var(--u) * 2.4); background: linear-gradient(100deg, #30363a, #1c2023 60%); box-shadow: inset 0 0 0 calc(var(--u) * .35) #59626744, 0 calc(var(--u) * 5) calc(var(--u) * 10) rgb(0 0 0 / .5); }
+.unit { position: absolute; left: 7%; right: 7%; height: 15%; border-radius: calc(var(--u) * 1); background: #0f1214; box-shadow: inset 0 0 0 calc(var(--u) * .2) #3b4347; }
+.unit::before { content: ""; position: absolute; left: 5%; top: 50%; width: calc(var(--u) * 1.4); height: calc(var(--u) * 1.4); translate: 0 -50%; border-radius: 50%; background: var(--bright); box-shadow: calc(var(--u) * 3) 0 0 #4a5358, calc(var(--u) * 6) 0 0 #4a5358; animation: blink 1.3s steps(2) infinite; }
+.unit::after { content: ""; position: absolute; right: 5%; top: 30%; bottom: 30%; width: 38%; background: repeating-linear-gradient(90deg, #333b3f 0 calc(var(--u) * .5), transparent 0 calc(var(--u) * 1.2)); }
+.unit:last-child { animation-delay: .4s; } .bay { position: absolute; left: 7%; right: 7%; top: 25%; height: 50%; border-radius: calc(var(--u) * 1); background: #050706; box-shadow: inset 0 calc(var(--u) * 1) calc(var(--u) * 3) #000; }
+@keyframes blink { 50% { opacity: .35; } }
+
+/* 9:19.5, with keys on the side, a camera hole and a gesture bar. */
+.mobile { width: calc(var(--u) * 37); height: calc(var(--u) * 80); border-radius: calc(var(--u) * 6); background: linear-gradient(120deg, #8d9498, #3b4043 25% 75%, #767d81); box-shadow: 0 calc(var(--u) * 5) calc(var(--u) * 11) rgb(0 0 0 / .55); }
+.mobile::before, .mobile::after { content: ""; position: absolute; z-index: -1; right: calc(var(--u) * -.6); width: calc(var(--u) * 1); border-radius: calc(var(--u) * .4); background: #555c60; }
+.mobile::before { top: 21%; height: 13%; } .mobile::after { top: 38%; height: 7.5%; }
+.glass { position: absolute; inset: calc(var(--u) * .5); border-radius: calc(var(--u) * 5.5); background: #000; }
+.display { position: absolute; inset: calc(var(--u) * 1); border-radius: calc(var(--u) * 4.6); overflow: hidden; background: var(--page); color: var(--text); font-size: calc(var(--u) * 1.9); line-height: 1.3; }
+.status { display: flex; justify-content: space-between; align-items: center; height: calc(var(--u) * 5); padding: 0 calc(var(--u) * 3.2); font-weight: 600; font-size: calc(var(--u) * 1.7); }
+.status svg { height: calc(var(--u) * 1.6); fill: currentColor; }
+.display > i { position: absolute; left: 50%; top: calc(var(--u) * 1.4); width: calc(var(--u) * 2.2); height: calc(var(--u) * 2.2); translate: -50%; border-radius: 50%; background: #000; }
+.bar { padding: calc(var(--u) * .8) calc(var(--u) * 2.2) calc(var(--u) * 1.6); font-size: calc(var(--u) * 3); }
+.plus { position: absolute; right: calc(var(--u) * 2.2); bottom: calc(var(--u) * 5); display: grid; place-items: center; width: calc(var(--u) * 6.5); height: calc(var(--u) * 6.5); border-radius: calc(var(--u) * 1.9); background: var(--accent); color: var(--page); font-size: calc(var(--u) * 4); }
+.display::after { content: ""; position: absolute; left: 34%; right: 34%; bottom: calc(var(--u) * 1.2); height: calc(var(--u) * .5); border-radius: 9px; background: currentColor; opacity: .7; }
+
+/* The app's cards, 24 by 26. The same ones sit in the laptop's grid and in the phone's. */
+.card { position: absolute; left: calc(var(--u) * -12); top: calc(var(--u) * -13); width: calc(var(--u) * 24); height: calc(var(--u) * 26); padding: calc(var(--u) * 1.9); border-radius: calc(var(--u) * 1.9); background: var(--card); color: var(--text); font-size: calc(var(--u) * 1.95); line-height: 1.38; overflow: hidden; }
+.place > .card { translate: none; }
+.card.live { z-index: 3; will-change: transform; box-shadow: 0 calc(var(--u) * 3 * var(--lift, 0)) calc(var(--u) * 7 * var(--lift, 0)) rgb(0 0 0 / calc(.45 * var(--lift, 0))); }
+.card b { display: block; margin: calc(var(--u) * .7) 0 calc(var(--u) * .5); font-size: calc(var(--u) * 2.3); line-height: 1.2; }
+.card p { margin: 0; white-space: pre-line; }
+.card u { color: var(--accent); }
+.kind { display: block; width: calc(var(--u) * 3.2); fill: currentColor; }
+.card footer { position: absolute; left: calc(var(--u) * 1.9); bottom: calc(var(--u) * 1.5); display: flex; align-items: center; gap: calc(var(--u) * .6); color: var(--soft); font-size: calc(var(--u) * 1.6); }
+.card footer svg { width: calc(var(--u) * 2.1); fill: var(--accent); }
+.photo .pic { display: block; width: calc(100% + var(--u) * 2.2); height: calc(var(--u) * 16); margin: calc(var(--u) * -1.1) calc(var(--u) * -1.1) 0; border-radius: calc(var(--u) * 1.2); }
+.wave { display: flex; align-items: center; gap: calc(var(--u) * .55); height: calc(var(--u) * 9); } .wave i { flex: 1; border-radius: 9px; background: var(--accent); }
+.sum { display: grid; place-items: center; height: calc(var(--u) * 9.5); font-size: calc(var(--u) * 2); }
+.sealed { position: absolute; inset: 0; padding: calc(var(--u) * 1.9); border-radius: inherit; background: hsl(var(--h) var(--s) 9%); color: var(--bright); font: calc(var(--u) * 1.95)/1.5 ui-monospace, "Cascadia Mono", Menlo, monospace; word-break: break-all; box-shadow: inset 0 0 0 calc(var(--u) * .35) hsl(var(--h) var(--s) 50%); opacity: 0; }
+.sealed svg { position: absolute; right: calc(var(--u) * 1.8); bottom: calc(var(--u) * 1.6); height: calc(var(--u) * 5); fill: var(--bright); }
+.noise { position: absolute; inset: 0 0 -20rem; color: var(--bright); font: 1rem/1.9 ui-monospace, "Cascadia Mono", Menlo, monospace; letter-spacing: .35em; word-break: break-all; overflow: hidden; opacity: 0; mask: linear-gradient(90deg, transparent 38%, #000 62%); }
+.rail { position: absolute; z-index: 6; left: max(1.25rem, 3vw, calc(50vw - 35rem)); right: max(1.25rem, 3vw, calc(50vw - 35rem)); bottom: 1.25rem; display: flex; gap: .6rem; }
+.rail button { flex: 1; padding: .5rem 0; border: 0; background: none; color: hsl(var(--h) calc(var(--s) * .5) 78%); font-size: .9375rem; text-align: left; }
+.rail button::before { content: ""; display: block; height: 4px; margin-bottom: .45rem; border-radius: 4px; background: linear-gradient(90deg, var(--bright) calc(var(--done, 0) * 100%), rgb(255 255 255 / .18) 0); }
+.rail button[aria-current=step] { color: #fff; font-weight: 600; }
+
+.tabs { --at: 0; position: relative; display: grid; grid-template-columns: repeat(4, 1fr); margin: 2rem 0 .75rem; padding: .25rem; border-radius: 12px; background: rgb(255 255 255 / .09); }
+.tabs[hidden] { display: none; }
+.tabs::before { content: ""; position: absolute; top: .25rem; bottom: .25rem; left: .25rem; width: calc((100% - .5rem) / 4); border-radius: 9px; background: rgb(255 255 255 / .2); transform: translateX(calc(var(--at) * 100%)); transition: transform .4s cubic-bezier(.3, 1.35, .5, 1); }
+.tabs button { position: relative; padding: .55rem .25rem; border: 0; border-radius: 9px; background: none; font-size: .9375rem; }
+.tabs button[aria-pressed=true] { font-weight: 600; }
+.band .tabs { max-width: 34rem; margin: 0 0 1.5rem; background: var(--side); }
+.band .tabs::before { background: var(--accent); }
+.band .tabs button { transition: color .25s; } .band .tabs button[aria-pressed=true] { color: var(--page); }
+.slot { min-height: 11.25rem; }
+.cap .get { display: block; padding: .95rem 1.25rem; border-radius: 12px; background: var(--bright); color: var(--on-bright); font-size: 1.125rem; font-weight: 600; text-align: center; text-decoration: none; transition: transform .15s, filter .15s; }
+.cap .get:hover { filter: brightness(1.08); transform: translateY(-1px); }
+.cap .colors + .get { display: inline-block; }
+.cap .get[hidden] { display: none; }
+#line .command { margin: 0; align-items: center; background: rgb(0 0 0 / .4); }
+#line pre { white-space: pre-wrap; }
+#line code { font-size: .8125rem; overflow-wrap: anywhere; }
+#meta { white-space: pre-line; margin: .75rem 0 0; min-height: 3em; color: hsl(var(--h) calc(var(--s) * .5) 78%); }
+
+.cap p a { color: inherit; }
+.cap .copy { background: var(--bright); color: var(--on-bright); }
+.wrap.band { padding-block: clamp(3.5rem, 8vw, 6rem); }
+.steps { overflow: clip; overflow-clip-margin: 1rem; }
+:root:not(.js) .story { height: auto; } :root:not(.js) .scene { display: none; }
+:root:not(.js) [data-for]::before { content: attr(data-for); display: block; margin-bottom: 1rem; font-size: 1.25rem; font-weight: 600; text-transform: capitalize; }
+:root:not(.js) [data-for=macos]::before { content: "macOS"; text-transform: none; }
+.js .steps > div:not(.on) { display: none; }
+.steps > div + div { margin-top: 4rem; }
+.js .steps > div + div { margin-top: 0; }
+ol { list-style: none; counter-reset: step; margin: 0 0 1.5rem; padding: 0; display: grid; gap: 1rem; }
+@media (min-width: 48rem) { .steps ol { grid-template-columns: repeat(var(--n, 3), minmax(0, 1fr)); } }
+ol li { counter-increment: step; position: relative; padding: 1.5rem; border-radius: 16px; background: var(--side); }
+ol li::before { content: counter(step); display: grid; place-items: center; width: 2.25rem; height: 2.25rem; margin-bottom: 1rem; border-radius: 10px; background: var(--accent); color: var(--page); font-weight: 600; }
+ol h3 { margin: 0 0 .35rem; font-size: 1.1875rem; line-height: 1.25; }
+ol p { margin: 0 0 .75rem; color: var(--soft); } ol p:last-child { margin: 0; }
+[data-about] { white-space: pre-line; } [data-about] b { color: var(--text); font-weight: 600; }
+.fetch { display: inline-block; margin-top: .25rem; padding: .6rem 1.1rem; border-radius: 10px; background: var(--accent); color: var(--page); font-weight: 600; text-decoration: none; }
+.aside { margin: 0 0 1rem; padding: 1.25rem 1.5rem; border: 1px solid var(--line); border-radius: 16px; }
+.aside > :last-child { margin-bottom: 0; }
+.aside[open] > summary { margin-bottom: 1rem; }
+.aside ol { grid-template-columns: none !important; gap: 0; }
+.aside ol li { padding: .75rem 0 .75rem 3.25rem; border-radius: 0; background: none; } .aside ol li + li { border-top: 1px solid var(--line); }
+.aside ol li::before { position: absolute; left: 0; top: .7rem; width: 2rem; height: 2rem; margin: 0; background: var(--card); color: var(--text); }
+.two { display: grid; gap: 1rem; margin-bottom: 1rem; } .two p { margin: 0; color: var(--soft); } .two h3 { margin: 0 0 .35rem; }
+.two > div { padding: 1.5rem; border-radius: 16px; background: var(--side); }
+@media (min-width: 48rem) { .two { grid-template-columns: 1fr 1fr; } }
+.foot { color: var(--soft); }
+code { font: .875em/1.6 ui-monospace, "Cascadia Mono", Menlo, monospace; overflow-wrap: anywhere; }
+.command { display: flex; align-items: flex-start; margin: 0 0 1rem; border-radius: 12px; background: var(--card); }
+pre { flex: 1; margin: 0; padding: 1rem; overflow-x: auto; }
+pre code { overflow-wrap: normal; }
+.copy { flex: none; margin: .6rem .6rem .6rem 0; padding: .35rem .75rem; border: 0; border-radius: 8px; background: var(--accent); color: var(--page); font-size: .875rem; font-weight: 600; }
+#manual div.next h3:first-child { margin-top: 0; }
+summary { cursor: pointer; font-weight: 600; }
+
+.more { display: grid; gap: 1.5rem 3rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); margin-top: 3rem; }
+.more p { margin: 0; color: var(--soft); } .more h3 { margin: 0 0 .25rem; font-size: 1.1875rem; }
+footer.wrap { padding-block: 2rem 3rem; border-top: 1px solid var(--line); }
+footer.wrap nav { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; margin-top: 1.5rem; }
+details .soft { margin-top: .75rem; }
+details ul { padding-left: 1.4rem; }
+@media (max-width: 52rem) {
+  header .colors { display: none; } header .wrap { gap: .75rem; } header .brand { margin-right: -.35rem; } .slot { min-height: 0; }
+  .stage { --u: calc(min(84vw, 42vh) / 100); --cx: 50vw; --cy: 76vh; }
+  .cap { top: 5rem; right: 1.25rem; left: 1.25rem; width: auto; translate: none; }
+  .cap p { font-size: 1rem; margin-bottom: .6rem; } .tabs { margin-top: 1rem; }
+  .rail button span { display: none; }
+  pre { white-space: pre-wrap; } pre code { overflow-wrap: anywhere; }
+  .noise { mask: linear-gradient(transparent 40%, #000 60%); }
+}
+@media (prefers-reduced-motion: reduce) { :root, *, ::before { animation: none !important; transition: none !important; } html { scroll-behavior: auto; } }
+</style>
+
+<header id="head"><div class="wrap"><svg class="brand" viewBox="8 8 240 240" aria-hidden="true"><defs><path id="slab" d="M194.2,117.9 L171.9,130.8 L164.6,134.8 L159.2,137.6 L154.7,139.7 L150.7,141.4 L147.1,142.8 L143.6,143.9 L140.3,144.8 L137.2,145.5 L134.1,146 L131,146.2 L128,146.3 L125,146.2 L121.9,146 L118.8,145.5 L115.7,144.8 L112.4,143.9 L109,142.8 L105.3,141.4 L101.3,139.7 L96.8,137.6 L91.4,134.8 L84.1,130.8 L61.8,117.9 L39.7,105 L32.8,100.8 L27.9,97.7 L24.2,95 L21.2,92.7 L18.8,90.6 L16.9,88.6 L15.4,86.7 L14.2,84.9 L13.4,83.1 L13,81.3 L12.8,79.6 L13,77.8 L13.4,76 L14.2,74.3 L15.4,72.4 L16.9,70.5 L18.8,68.5 L21.2,66.4 L24.2,64.1 L27.9,61.5 L32.8,58.3 L39.7,54.1 L61.8,41.2 L84.1,28.4 L91.4,24.4 L96.8,21.6 L101.3,19.4 L105.3,17.7 L109,16.3 L112.4,15.2 L115.7,14.3 L118.8,13.6 L121.9,13.2 L125,12.9 L128,12.8 L131,12.9 L134.1,13.2 L137.2,13.6 L140.3,14.3 L143.6,15.2 L147.1,16.3 L150.7,17.7 L154.7,19.4 L159.2,21.6 L164.6,24.4 L171.9,28.4 L194.2,41.2 L216.3,54.1 L223.2,58.3 L228.1,61.5 L231.8,64.1 L234.8,66.4 L237.2,68.5 L239.1,70.5 L240.6,72.4 L241.8,74.3 L242.6,76 L243,77.8 L243.2,79.6 L243,81.3 L242.6,83.1 L241.8,84.9 L240.6,86.7 L239.1,88.6 L237.2,90.6 L234.8,92.7 L231.8,95 L228.1,97.7 L223.2,100.8 L216.3,105 Z"/></defs><g id="mark"><g transform="translate(0 79)"><use href="#slab" y="18" class="e3"/><path class="e3" d="M12.8 79.5h230.4v18H12.8z"/><use href="#slab" class="t3"/></g><g transform="translate(0 39.5)"><use href="#slab" y="18" class="e2"/><path class="e2" d="M12.8 79.5h230.4v18H12.8z"/><use href="#slab" class="t2"/></g><g transform="translate(0 0)"><use href="#slab" y="18" class="e1"/><path class="e1" d="M12.8 79.5h230.4v18H12.8z"/><use href="#slab" class="t1"/></g></g></svg><strong>Stash</strong><div class="colors" role="group" aria-label="Color" hidden></div><a href="https://github.com/Vanthys/stash">GitHub</a><a class="pill" href="#install" id="pill">Download</a></div></header>
+
+<div class="story" id="story">
+  <div class="stage">
+    <div class="cap">
+      <h1>Keep your notes, links and files to yourself</h1>
+      <p>Stash syncs them between your devices, end-to-end encrypted. You don't need an account.</p>
+      <div class="tabs" role="group" aria-label="Your system" hidden>
+        <button data-tab="windows">Windows</button><button data-tab="macos">macOS</button><button data-tab="linux">Linux</button><button data-tab="android">Android</button>
+      </div>
+      <div class="slot" id="slot">
+        <a class="get" id="get" href="https://github.com/Vanthys/stash/releases">Open the downloads</a>
+        <div id="line" hidden><div class="command"><pre><code>curl -fsSL https://vanthys.github.io/stash/install.sh | sh</code></pre></div></div>
+        <p class="small" id="meta" aria-live="polite"></p>
+      </div>
+    </div>
+    <div class="cap"><h2>Save whatever you like</h2><p>Notes, links, photos, audio, formulas. Stash keeps them on your device, so you can use them offline.</p></div>
+    <div class="cap"><h2>Your device locks everything</h2><p>It encrypts each note before sending it, and only your devices have the keys.</p></div>
+    <div class="cap"><h2>The relay can't read your notes</h2><p>It only sees ciphertext. You can run your own relay, or skip it: on the same Wi-Fi, your devices sync directly.</p></div>
+    <div class="cap"><h2>Your phone unlocks them</h2><p>It has the keys, so you see your notes just as you saved them.</p></div>
+    <div class="cap"><h2>Pick up on any device</h2><p>Edit a note on one, and the others follow. Now pick your color:</p><div class="colors" role="group" aria-label="Color" hidden></div><a class="get" href="#install">Get Stash</a></div>
+    <div class="noise" id="noise" aria-hidden="true"></div>
+    <div class="scene" id="scene" aria-hidden="true">
+      <div class="place"><div class="base"></div><div class="lid"><div class="desk">
+        <aside><strong><svg viewBox="8 8 240 240"><use href="#mark"/></svg>Stash</strong><em>+ &nbsp;New</em><span class="on">All items</span><span>Recipes</span><span>Garden</span></aside>
+        <div class="find">Search notes, links and files</div><h4>All items</h4>
+      </div></div></div>
+      <div class="place"><div class="rack"><div class="unit" style="top:6%"></div><div class="bay"></div><div class="unit" style="bottom:6%"></div></div></div>
+      <div class="place"><div class="mobile"><div class="glass"><div class="display">
+        <div class="status"><span>9:41</span><svg viewBox="0 0 46 16"><path d="M0 16h3v-5H0zm5 0h3V8H5zm5 0h3V4h-3zm5 0h3V0h-3zM25 3h17a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H25a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/></svg></div><i></i>
+        <div class="bar">Stash</div><div class="plus">+</div>
+      </div></div></div></div>
+      <div class="card live"><svg class="kind" viewBox="0 0 24 24"><path d="M3 5h18v2H3zm0 6h18v2H3zm0 6h12v2H3z"/></svg><b>Gifts for Marie</b><p id="words"></p><footer><svg viewBox="0 0 24 24"><path d="M19 10a7 7 0 0 0-13-2 6 6 0 0 0 1 12h11a5 5 0 0 0 1-10zm-9 7l-3-3 1.400-1.400L10 14.200l4.600-4.600L16 11z"/></svg>just now</footer></div>
+      <div class="card live"><svg class="kind" viewBox="0 0 24 24"><path d="M10 7H7a5 5 0 0 0 0 10h3v-2H7a3 3 0 0 1 0-6h3zm4 0v2h3a3 3 0 0 1 0 6h-3v2h3a5 5 0 0 0 0-10zm-6 4h8v2H8z"/></svg><b>Film camera</b><p>A camera that takes pictures on a strip of film</p><u>en.wikipedia.org</u><footer><svg viewBox="0 0 24 24"><path d="M19 10a7 7 0 0 0-13-2 6 6 0 0 0 1 12h11a5 5 0 0 0 1-10zm-9 7l-3-3 1.400-1.400L10 14.200l4.600-4.600L16 11z"/></svg>just now</footer></div>
+      <div class="card live photo"><svg class="pic" viewBox="0 0 48 30" preserveAspectRatio="xMidYMid slice"><path fill="#f3b27a" d="M0 0h48v30H0z"/><circle cx="35" cy="10" r="4.500" fill="#fff2d8"/><path fill="#a2607a" d="M0 22l12-11 9 8 8-6 19 13v4H0z"/><path fill="#4c3558" d="M0 27l15-7 12 6 10-4 11 5v3H0z"/></svg><b>Evening walk</b><footer><svg viewBox="0 0 24 24"><path d="M19 10a7 7 0 0 0-13-2 6 6 0 0 0 1 12h11a5 5 0 0 0 1-10zm-9 7l-3-3 1.400-1.400L10 14.200l4.600-4.600L16 11z"/></svg>just now</footer></div>
+      <div class="card live"><svg class="kind" viewBox="0 0 24 24"><path d="M12 3v10.600A4 4 0 1 0 14 17V7h5V3z"/></svg><b>Melody idea</b><div class="wave"><i style="height:25%"></i><i style="height:50%"></i><i style="height:80%"></i><i style="height:45%"></i><i style="height:95%"></i><i style="height:60%"></i><i style="height:30%"></i><i style="height:70%"></i><i style="height:100%"></i><i style="height:55%"></i><i style="height:35%"></i><i style="height:75%"></i><i style="height:40%"></i><i style="height:20%"></i></div><footer><svg viewBox="0 0 24 24"><path d="M19 10a7 7 0 0 0-13-2 6 6 0 0 0 1 12h11a5 5 0 0 0 1-10zm-9 7l-3-3 1.400-1.400L10 14.200l4.600-4.600L16 11z"/></svg>just now</footer></div>
+      <div class="card live"><svg class="kind" viewBox="0 0 24 24"><path d="M3 5h18v2H3zm0 6h18v2H3zm0 6h12v2H3z"/></svg><b>Sums, for the exam</b><div class="sum"><math><mrow><munderover><mo>∑</mo><mrow><mi>k</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><mi>k</mi><mo>=</mo><mfrac><mrow><mi>n</mi><mo>(</mo><mi>n</mi><mo>+</mo><mn>1</mn><mo>)</mo></mrow><mn>2</mn></mfrac></mrow></math></div><footer><svg viewBox="0 0 24 24"><path d="M19 10a7 7 0 0 0-13-2 6 6 0 0 0 1 12h11a5 5 0 0 0 1-10zm-9 7l-3-3 1.400-1.400L10 14.200l4.600-4.600L16 11z"/></svg>just now</footer></div>
+      <template id="other"><div class="card"><svg class="kind" viewBox="0 0 24 24"><path d="M3 5h18v2H3zm0 6h18v2H3zm0 6h12v2H3z"/></svg><b>Running</b><p>☑ Monday, 5 km
+☐ Sunday, 12 km</p><footer><svg viewBox="0 0 24 24"><path d="M19 10a7 7 0 0 0-13-2 6 6 0 0 0 1 12h11a5 5 0 0 0 1-10zm-9 7l-3-3 1.400-1.400L10 14.200l4.600-4.600L16 11z"/></svg>just now</footer></div></template>
+      <svg id="lock" hidden viewBox="0 0 24 24"><path d="M6 10V7a6 6 0 0 1 12 0v3h1a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V11a1 1 0 0 1 1-1zm2.500 0h7V7a3.500 3.500 0 0 0-7 0z"/></svg>
+    </div>
+    <nav class="rail" id="rail" aria-label="Steps"></nav>
+  </div>
+</div>
+
+<main>
+  <section class="wrap band" id="install">
+    <h2>Install Stash</h2>
+    <div class="tabs" role="group" aria-label="Your system" hidden><button data-tab="windows">Windows</button><button data-tab="macos">macOS</button><button data-tab="linux">Linux</button><button data-tab="android">Android</button></div>
+    <div class="steps" id="steps">
+      <div data-for="windows">
+      <ol>
+        <li><h3>Download it</h3><p data-about="windows">The newest version.</p><a class="fetch" href="https://github.com/Vanthys/stash/releases" data-fetch="windows">Download</a></li>
+        <li><h3>Unpack it</h3><p>Open the zip, choose "Extract all" and pick a folder that can stay, like <code>%LOCALAPPDATA%\Programs</code>.</p><p>Avoid Program Files: Stash can't update itself there.</p></li>
+        <li><h3>Start it</h3><p>Open the <code>Stash</code> folder and start <code>stash.exe</code>.</p></li>
+      </ol>
+      <details class="aside" open><summary>"Windows protected your PC"?</summary><p>Windows warns you about apps it doesn't know yet. Choose "More info", then "Run anyway".</p></details>
+      <p class="foot">After that, Stash installs its own updates.</p>
+    </div>
+
+    <div data-for="macos">
+      <ol style="--n: 4">
+        <li><h3>Download it</h3><p data-about="macos">The newest version.</p><a class="fetch" href="https://github.com/Vanthys/stash/releases" data-fetch="macos">Download</a></li>
+        <li><h3>Move it</h3><p>Open the zip and drag <code>stash.app</code> to Applications.</p></li>
+        <li><h3>Open it</h3><p>macOS blocks Stash the first time. Close the message.</p></li>
+        <li><h3>Allow it</h3><p>In System Settings → Privacy &amp; Security, scroll down and choose "Open Anyway".</p></li>
+      </ol>
+      <p class="foot">Needs Apple Silicon and macOS 13 or newer. After that, Stash installs its own updates.</p>
+    </div>
+
+    <div data-for="linux">
+      <div class="next">
+        <div class="command"><pre><code>curl -fsSL https://vanthys.github.io/stash/install.sh | sh</code></pre></div>
+        <div class="two">
+          <div><h3>On Arch and distros based on it</h3><p>The script adds the Stash repository to pacman and installs the package. You get updates with the rest of your system.</p></div>
+          <div><h3>On other distros</h3><p>The script puts Stash in your home folder, where it updates itself.</p></div>
+        </div>
+      </div>
+      <details id="manual" class="aside">
+        <summary>Install without the script</summary>
+        <div class="next">
+          <h3>Arch and distros based on it</h3>
+          <div class="command"><pre><code>curl -fLO https://github.com/Vanthys/stash/releases/download/pacman/stash.asc
+sudo pacman-key --add stash.asc
+sudo pacman-key --lsign-key 8CB7CA634F6B5FB640932CB90A9DA6B672B3FC15</code></pre></div>
+          <p>Add this to the end of <code>/etc/pacman.conf</code>:</p>
+          <div class="command"><pre><code>[stash]
+SigLevel = Required
+Server = https://github.com/Vanthys/stash/releases/download/pacman</code></pre></div>
+          <p>Then install it:</p>
+          <div class="command"><pre><code>sudo pacman -Syu stash-notes-bin</code></pre></div>
+          <h3>Other distros</h3>
+        </div>
+        <p>Install the libraries Stash needs. On Ubuntu 24.04, Debian 13 or newer:</p>
+        <div class="command"><pre><code>sudo apt install libmpv2 libgtk-3-0t64 libsecret-1-0</code></pre></div>
+        <p>Then <a href="https://github.com/Vanthys/stash/releases" data-fetch="linux">download Stash</a>, extract it to a folder that can stay and start <code>stash</code> in it. It adds itself to your app menu. In a folder you can write to, it installs its own updates.</p>
+      </details>
+    </div>
+
+    <div data-for="android">
+      <ol>
+        <li><h3>Download it</h3><p data-about="android">The newest version.</p><a class="fetch" href="https://github.com/Vanthys/stash/releases" data-fetch="android">Download</a></li>
+        <li><h3>Allow your browser</h3><p>Open the APK. The first time, Android asks whether your browser may install apps. Allow it.</p></li>
+        <li><h3>Install it</h3><p>Go back and choose "Install".</p></li>
+      </ol>
+      <details class="aside"><summary>Android says the developer isn't verified?</summary>
+        <p>From 2027, Google wants every developer to register. Stash hasn't, so your phone may block it. You can allow it yourself, but Google makes you wait a day:</p>
+        <ol>
+          <li><h3>Turn on developer options</h3><p>In Settings → About phone, tap "Build number" seven times.</p></li>
+          <li><h3>Allow unverified developers</h3><p>In Settings → System → Developer options, turn on "Allow apps from unverified developers" and follow the instructions.</p></li>
+          <li><h3>Wait 24 hours</h3><p>Then confirm it, and choose to keep it on indefinitely. Otherwise updates stop working after seven days.</p></li>
+          <li><h3>Install Stash</h3><p>Open the APK again and choose "Install anyway".</p></li>
+        </ol>
+        <p class="small"><a href="https://support.google.com/android/answer/17588095">Google's own instructions</a></p>
+      </details>
+      <p class="foot">Needs Android 7 or newer. Stash tells you about updates, and you install them the same way.</p>
+    </div>
+    </div>
+    <div class="more">
+      <div><h3>More than plain notes</h3><p>Write in Markdown, with checklists, tables, code and math. Add images, videos, audio and PDFs.</p></div>
+      <div><h3>Easy pairing</h3><p>Scan a QR code or pick a device nearby, and your notes start syncing.</p></div>
+      <div><h3>Open source</h3><p><a href="https://github.com/Vanthys/stash">Read the code</a> of the app and the relay, change it, or run it yourself. Both use the AGPL.</p></div>
+    </div>
+  </section>
+</main>
+<footer class="wrap small">
+  <details><summary>Dev builds</summary><p class="soft">GitHub builds these after every change. Try new things early, and expect bugs.</p><div id="dev">Loading…</div></details>
+  <nav><a href="https://github.com/Vanthys/stash/releases">All releases</a><a href="https://github.com/Vanthys/stash/issues">Report a problem</a></nav>
+</footer>
+
 <script>
 const releaseKey = "XcOUHnLUmUbxi+bTfp7GjJ7gDUEYj6vQYEsBPZQJnrg=";
 const releases = "https://github.com/Vanthys/stash/releases";
-document.getElementById("all").href = releases;
-const names = { "windows-x64": "Windows", "linux-x64": "Linux", "android": "Android", "macos": "macOS" };
+const systems = {
+  windows: ["windows-x64", "Windows"],
+  macos: ["macos", "macOS"],
+  linux: ["linux-x64", "Linux"],
+  android: ["android", "Android"],
+};
+// 0.3.0, the last release without a pacman repository.
+const lastWithoutPacman = 1005;
 
+const $ = id => document.getElementById(id);
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+const narrow = matchMedia("(max-width: 52rem)");
 const base64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 let key;
 
@@ -42,38 +365,271 @@ async function load(channel) {
 const safeUrl = url => typeof url === "string" && url.startsWith(`${releases}/download/`)
   && /^[A-Za-z0-9][A-Za-z0-9._+-]*\/[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(url.slice(releases.length + 10)) ? url : null;
 
-function element(tag, text) {
-  const e = document.createElement(tag);
-  if (text !== undefined) e.textContent = text;
-  return e;
+const day = date => {
+  const d = new Date(date);
+  return isNaN(d) ? date : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+};
+const size = e => `${Math.round(Number(e.size) / 1e6)} MB`;
+const about = e => `Version ${e.version} from ${day(e.date)}, ${size(e)}`;
+
+/// The visitor's system. Null on iPhones and iPads, which call themselves Macs.
+function detect() {
+  const agent = navigator.userAgent;
+  if (/iPhone|iPad/.test(agent) || (/Mac/.test(agent) && navigator.maxTouchPoints > 1)) return null;
+  if (/Android/.test(agent)) return "android";
+  if (/Mac/.test(agent)) return "macos";
+  if (/Linux|X11/.test(agent)) return "linux";
+  return "windows";
 }
 
-async function section(channel, title) {
-  const out = document.createDocumentFragment();
-  out.append(element("h2", title));
+let stable, problem;
+const detected = detect();
+let chosen = location.hash.slice(1) in systems ? location.hash.slice(1) : detected ?? "windows";
+
+function show() {
+  for (const tabs of document.querySelectorAll(".tabs")) {
+    tabs.style.setProperty("--at", Object.keys(systems).indexOf(chosen));
+    for (const b of tabs.children) b.setAttribute("aria-pressed", b.dataset.tab === chosen);
+  }
+  for (const link of document.querySelectorAll("[data-fetch]")) link.href = safeUrl(stable?.[systems[link.dataset.fetch][0]]?.url) ?? releases;
+  for (const p of document.querySelectorAll("[data-about]")) {
+    const e = stable?.[systems[p.dataset.about][0]];
+    if (!e) continue;
+    p.replaceChildren(Object.assign(document.createElement("b"), { textContent: `Version ${e.version}` }), `\n${day(e.date)}, ${size(e)}`);
+  }
+  for (const s of document.querySelectorAll("[data-for]")) s.classList.toggle("on", s.dataset.for === chosen);
+  const [platform, name] = systems[chosen];
+  $("pill").textContent = `Get it for ${name}`;
+  const e = stable?.[platform];
+  const url = safeUrl(e?.url);
+  $("get").href = url ?? releases;
+  // Later Linux releases install with one line; the script needs them.
+  const line = chosen === "linux" && url && e.build > lastWithoutPacman;
+  $("line").hidden = !line;
+  $("get").hidden = line;
+  $("get").textContent = url ? `Download for ${name}` : "Open the downloads";
+  $("meta").textContent = problem ? `Can't show the newest version here: ${problem}`
+    : stable === undefined ? "" : !url ? `Nothing published for ${name} yet.`
+    : line ? "" : detected ? about(e) : `${about(e)}\nThere is no iPhone or iPad version yet.`;
+  if (line) {
+    const link = Object.assign(document.createElement("a"), { href: url, textContent: "download it yourself" });
+    $("meta").append(`${about(e)}\nOr `, link);
+  }
+}
+
+function choose(system) {
+  if (system === chosen) return;
+  const order = Object.keys(systems), way = Math.sign(order.indexOf(system) - order.indexOf(chosen));
+  const steps = $("steps"), before = steps.offsetHeight;
+  chosen = system;
+  history.replaceState(null, "", `#${system}`);
+  show();
+  if (still.matches) return;
+  for (const a of steps.getAnimations()) a.cancel();
+  // The new system's parts slide in from its side, one after another.
+  const ease = "cubic-bezier(.2, .8, .3, 1)";
+  steps.animate([{ height: `${before}px` }, { height: `${steps.offsetHeight}px` }], { duration: 350, easing: ease });
+  const parts = steps.querySelectorAll(".on > ol > li, .on > :not(ol, .next), .on > .next:not([hidden]) > *");
+  [...$("slot").children, ...parts].forEach((part, n) => {
+    const delay = part.parentNode === $("slot") ? 0 : (n - 3) * 45;
+    part.animate([{ opacity: 0, transform: `translateX(${way * 48}px)` }, { opacity: 1, transform: "none" }], { duration: 380, delay, easing: ease, fill: "backwards" });
+  });
+}
+
+async function listDev() {
   try {
-    const platforms = await load(channel);
-    if (!platforms || Object.keys(platforms).length === 0) {
-      out.append(element("p", "Nothing published yet."));
-      return out;
-    }
-    const list = element("ul");
-    for (const [platform, e] of Object.entries(platforms)) {
-      const item = element("li");
-      const url = safeUrl(e.url);
-      const link = element(url ? "a" : "span", names[platform] ?? platform);
-      if (url) link.href = url;
-      item.append(link, ` ${e.version}, ${e.date}, ${Math.round(Number(e.size) / 1e6)} MB`);
+    const list = document.createElement("ul");
+    const platforms = await load("dev") ?? {};
+    for (const [platform, name] of Object.values(systems)) {
+      const e = platforms[platform];
+      const url = safeUrl(e?.url);
+      if (!url) continue;
+      const link = Object.assign(document.createElement("a"), { href: url, textContent: name });
+      const item = document.createElement("li");
+      item.append(link, `: ${about(e)}`);
       list.append(item);
     }
-    out.append(list);
+    $("dev").replaceChildren(list.children.length ? list : "Nothing published yet.");
   } catch (err) {
-    out.append(element("p", `Can't list this channel: ${err.message}`));
+    $("dev").textContent = `Can't list the dev builds: ${err.message}`;
   }
-  return out;
 }
 
-Promise.all([section("stable", "Stable"), section("dev", "Dev")])
-  .then(parts => document.getElementById("list").replaceChildren(...parts));
+const root = document.documentElement;
+root.classList.add("js");
+for (const tabs of document.querySelectorAll(".tabs")) {
+  tabs.hidden = false;
+  tabs.addEventListener("click", e => e.target.dataset.tab && choose(e.target.dataset.tab));
+}
+
+// The app's accents, as hue and saturation of its icon.
+const accents = {
+  Green: [110, 32], Teal: [174, 32], Blue: [207, 32], Indigo: [231, 32], Purple: [262, 32], Pink: [340, 32], Red: [4, 32], Orange: [14, 32], Neutral: [110, 0],
+};
+let dark = matchMedia("(prefers-color-scheme: dark)").matches;
+function paint(name) {
+  const [hue, saturation] = accents[name];
+  root.style.setProperty("--h", hue);
+  root.style.setProperty("--s", `${saturation}%`);
+  for (const b of document.querySelectorAll("[data-accent]")) b.setAttribute("aria-pressed", b.dataset.accent === name);
+}
+function shade() {
+  for (const b of document.querySelectorAll(".mode")) {
+    b.classList.toggle("dark", dark);
+    b.setAttribute("aria-label", b.title = dark ? "Light mode" : "Dark mode");
+  }
+}
+for (const colors of document.querySelectorAll(".colors")) {
+  for (const [name, [hue, saturation]] of Object.entries(accents)) {
+    const b = Object.assign(document.createElement("button"), { title: name });
+    b.setAttribute("aria-label", name);
+    b.dataset.accent = name;
+    b.style.cssText = `--of: ${hue}; --os: ${saturation * 1.5}%`;
+    b.addEventListener("click", () => paint(name));
+    colors.append(b);
+  }
+  const mode = Object.assign(document.createElement("button"), { className: "mode" });
+  mode.addEventListener("click", () => {
+    dark = !dark;
+    const flip = () => { root.style.colorScheme = dark ? "dark" : "light"; shade(); };
+    if (document.startViewTransition && !still.matches) document.startViewTransition(flip);
+    else flip();
+  });
+  colors.append(mode);
+  colors.hidden = false;
+}
+paint("Green");
+shade();
+addEventListener("hashchange", () => location.hash.slice(1) in systems && choose(location.hash.slice(1)));
+for (const block of document.querySelectorAll(".command")) {
+  const button = Object.assign(document.createElement("button"), { className: "copy", textContent: "Copy" });
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(block.querySelector("code").textContent);
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Can't copy";
+    }
+    setTimeout(() => button.textContent = "Copy", 2000);
+  });
+  block.append(button);
+}
+$("get").addEventListener("click", () => stable && $("install").scrollIntoView());
+
+// The story. t runs from 0 to 5, one per caption, and rests a while at each.
+const places = document.querySelectorAll(".place");
+const captions = document.querySelectorAll(".cap");
+const words = "☐ Film camera, used\n☐ That blue scarf\n☐ Pottery class for two";
+const code = "q8Zt0vN4bXo1s7Jm3uWcYh2LrKf9PzQe6TgAdV5iRnBxU0yHkGwE7pMlSa/4fCj+D1oItXv8ZbNq3r";
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const smooth = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+const between = (t, a, b) => smooth((t - a) / (b - a));
+// Per caption: each device's place, size and visibility.
+const devices = [
+  [[0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1], [-150, 0, 1, 0], [-130, -3, .9, 0], [-7, -4, .88, 1]],
+  [[150, 0, 1, 0], [150, 0, 1, 0], [150, 0, 1, 0], [0, 0, 1, 1], [-150, 0, 1, 0], [-300, 0, 1, 0]],
+  [[150, 0, 1, 0], [150, 0, 1, 0], [150, 0, 1, 0], [150, 0, 1, 0], [0, 0, 1, 1], [36, 6, .8, 1]],
+];
+const locks = [0, 0, 1, 1, 0, 0], lifts = [0, 0, 1, .3, 0, 0], moves = [0, 0, 1, 1, 0];
+
+// The cards: in the laptop's grid, lifted out, in the relay, in the phone's grid.
+const things = [...document.querySelectorAll(".card.live")];
+const onLaptop = n => [[-13.6, 7.4, 28.4][n % 3], n < 3 ? -6 : 16.6, .8, 0];
+const onPhone = n => [n % 2 ? 8.6 : -8.6, -19.2 + 18.3 * Math.floor(n / 2), .654, 0];
+const inRelay = n => [[-16, 0, 16][n % 3], n < 3 ? -8.6 : 8.6, .6, 0];
+const lifted = [[-1, -13, 1.1, -4], [-31, -22, .9, -9], [30, -24, .95, 7], [28, 13, .9, -6], [-26, 16, .9, 5]];
+const onSmallPhone = n => { const [x, y, size] = onPhone(n); return [36 + .8 * x, 6 + .8 * y, .8 * size, 0]; };
+const spots = [onLaptop, onLaptop, n => lifted[n], inRelay, onPhone, onSmallPhone].map(at => things.map((_, n) => at(n)));
+const put = (e, [x, y, size, turn]) => e.style.transform = `translate(calc(var(--u) * ${x.toFixed(3)}), calc(var(--u) * ${y.toFixed(3)})) rotate(${turn}deg) scale(${size})`;
+// What syncs is a copy: the laptop keeps its cards.
+for (const [device, at] of [[places[0], onLaptop], [places[2], onPhone]]) {
+  const kept = device === places[0] ? things.map(e => e.cloneNode(true)) : [];
+  for (const [n, e] of kept.entries()) {
+    e.classList.remove("live");
+    put(e, at(n));
+    const p = e.querySelector("#words");
+    p?.removeAttribute("id");
+    if (p) p.textContent = words;
+  }
+  const other = $("other").content.firstChild.cloneNode(true);
+  put(other, at(5));
+  device.append(...kept, other);
+}
+for (const [n, thing] of things.entries()) {
+  const seal = document.createElement("div");
+  seal.className = "sealed";
+  seal.append([...code].map((_, c) => code[(c * 7 + n * 13) % code.length]).join(""), Object.assign($("lock").cloneNode(true), { id: "" }));
+  seal.lastChild.removeAttribute("hidden");
+  thing.append(seal);
+}
+const letters = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghkmnpqrstuvwxyz0123456789+/";
+$("noise").textContent = Array.from({ length: 5200 }, () => letters[Math.floor(Math.random() * letters.length)]).join("");
+for (const [n, name] of ["Save", "Lock", "Send", "Unlock", "Pick up"].entries()) {
+  const step = document.createElement("button");
+  step.append(Object.assign(document.createElement("span"), { textContent: name }));
+  step.setAttribute("aria-label", name);
+  step.addEventListener("click", () => scrollTo({ top: ($("story").offsetHeight - innerHeight) * (n + 1) / 5 }));
+  $("rail").append(step);
+}
+
+function draw(t) {
+  const i = Math.min(4, Math.floor(t)), k = smooth((t - i - .1) / .8);
+  const mix = (a, b, by = k) => a.map((from, part) => from + (b[part] - from) * by);
+  const u = n => `calc(var(--u) * ${n.toFixed(3)})`;
+  places.forEach((place, n) => {
+    const [x, y, size, seen] = mix(devices[n][i], devices[n][i + 1]);
+    place.style.transform = `translate(${u(x)}, ${u(y)}) scale(${size})`;
+    place.style.opacity = clamp(seen * 1.4);
+  });
+  const typed = Math.round(9 + (words.length - 9) * between(t, 0, .8));
+  $("words").textContent = words.slice(0, typed) + (typed < words.length ? "|" : "");
+  captions.forEach((caption, n) => {
+    const away = t - n, shown = clamp(1 - (Math.abs(away) - .34) / .16);
+    caption.style.opacity = shown;
+    caption.style.visibility = shown ? "visible" : "hidden";
+    caption.style.transform = `translateY(${clamp(-away, -1) * 70}px)`;
+  });
+  // On phones the first caption needs the room, later ones don't, and the phone can be bigger.
+  const roomy = narrow.matches ? between(t, .3, 1) : 0;
+  $("scene").style.transform = `translateY(${-13 * roomy}vh) scale(${1 + .22 * (narrow.matches ? between(t, 3.2, 3.9) - between(t, 4.05, 4.6) : 0)})`;
+  things.forEach((thing, n) => {
+    // Each leaves a little after the one before, except where they sit on a moving phone.
+    const late = i === 4 ? k : smooth((t - i - .04 - n * .04) / .76);
+    const [x, y, size, turn] = mix(spots[i][n], spots[i + 1][n], late);
+    const hop = Math.sin(Math.PI * late) * moves[i];
+    put(thing, [x, y - hop * (5 + n * 2), size + hop * .12, turn + hop * (n % 2 ? 6 : -6)]);
+    thing.style.setProperty("--lift", Math.max(lifts[i] + (lifts[i + 1] - lifts[i]) * late, hop));
+    thing.lastChild.style.opacity = i === 1 ? between(t, 1.3 + n * .07, 1.55 + n * .07) : i === 3 ? 1 - between(t, 3.5 + n * .06, 3.7 + n * .06) : locks[i];
+  });
+  $("noise").style.opacity = .13 * (between(t, 1.2, 1.9) - between(t, 3.3, 3.9));
+  $("noise").style.transform = `translateY(${-t * 60}px)`;
+  [...$("rail").children].forEach((step, n) => {
+    step.style.setProperty("--done", clamp(t - n));
+    step.setAttribute("aria-current", Math.round(t) === n + 1 ? "step" : "false");
+  });
+}
+
+let now = -1;
+function follow() {
+  const story = $("story"), length = story.offsetHeight - innerHeight;
+  let goal = clamp(scrollY / length) * 5;
+  if (still.matches) goal = Math.round(goal);
+  const next = now < 0 || still.matches || Math.abs(goal - now) < .001 ? goal : now + (goal - now) * .24;
+  if (next !== now) draw(now = next);
+  $("head").classList.toggle("moved", goal > .3);
+  $("head").classList.toggle("past", scrollY > length + innerHeight - 150);
+  requestAnimationFrame(follow);
+}
+follow();
+
+show();
+load("stable").then(p => stable = p ?? {}, err => problem = err.message).then(() => {
+  show();
+  if (stable?.["linux-x64"]?.build <= lastWithoutPacman) {
+    for (const e of document.querySelectorAll(".next")) e.hidden = true;
+    $("manual").open = true;
+  }
+});
+listDev();
 </script>
 </html>
