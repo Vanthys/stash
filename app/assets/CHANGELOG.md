@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.4.0](https://github.com/Vanthys/stash/compare/app-v0.3.1...app-v0.4.0) (2026-12-31)
+
+
+### Features
+
+* bundle IBM Plex Sans and JuliaMono so text looks the same everywhere ([#242](https://github.com/Vanthys/stash/issues/242)) ([37dda4c](https://github.com/Vanthys/stash/commit/37dda4cbf4c814fc23596cce88b6921c90981a1f))
+* desktop layout for wide windows ([#249](https://github.com/Vanthys/stash/issues/249)) ([56bc6f2](https://github.com/Vanthys/stash/commit/56bc6f2df204ed881810ee972931b37ff66aa982))
+* download page and install script for Linux ([#260](https://github.com/Vanthys/stash/issues/260)) ([7697b41](https://github.com/Vanthys/stash/commit/7697b41046e3975c258614443fbbfb861c8583e0))
+* install updates on Linux ([#259](https://github.com/Vanthys/stash/issues/259)) ([2c420a6](https://github.com/Vanthys/stash/commit/2c420a642589bab0ded00a347dc3a1405a190864))
+* leave the menu entry and updates to a Linux package ([#256](https://github.com/Vanthys/stash/issues/256)) ([4fca2bd](https://github.com/Vanthys/stash/commit/4fca2bd40164ee80ffea6b742a637311cefc3534))
+* move items between groups right away, with undo ([#251](https://github.com/Vanthys/stash/issues/251)) ([20a8181](https://github.com/Vanthys/stash/commit/20a8181e3b94c6ea367171e4cf6935f334b40b10))
+* pacman repository for Arch ([#257](https://github.com/Vanthys/stash/issues/257)) ([8b8cff7](https://github.com/Vanthys/stash/commit/8b8cff72f7c7ce3d6f622f4c41215a2367a8b4d8))
+* render note math with IBM Plex Math ([#244](https://github.com/Vanthys/stash/issues/244)) ([6d47723](https://github.com/Vanthys/stash/commit/6d4772316dab6d44dec762892e18b069f14510fd))
+* settings over the cards, in fewer sections ([#250](https://github.com/Vanthys/stash/issues/250)) ([d36eecb](https://github.com/Vanthys/stash/commit/d36eecb9b738b0fca7f6d82d65791e5bbe46601f))
+* show mixed groups in their own section ([#245](https://github.com/Vanthys/stash/issues/245)) ([6216687](https://github.com/Vanthys/stash/commit/6216687e48b4123fe3cdf8daee4a420081198826))
+* show text attachments in the viewer ([#236](https://github.com/Vanthys/stash/issues/236)) ([9b97d56](https://github.com/Vanthys/stash/commit/9b97d5659bc0bc4bdd3c0b4bfaa8d474d6dce804))
+* turn pasted lists and cells into markdown ([#246](https://github.com/Vanthys/stash/issues/246)) ([a3df6e5](https://github.com/Vanthys/stash/commit/a3df6e5c8db32e78adc7af089c3f9e19f350595f))
+
+
+### Fixes
+
+* don't look up NearbyModel in JoinPanel's dispose ([#243](https://github.com/Vanthys/stash/issues/243)) ([b9914b2](https://github.com/Vanthys/stash/commit/b9914b26375190fd446e8ffe440866d95955d469))
+* keep an attachment's original name when opening or sharing it ([#234](https://github.com/Vanthys/stash/issues/234)) ([69eb5a1](https://github.com/Vanthys/stash/commit/69eb5a162c19515d48ad1ae26aea6bdc20bd5c06))
+* start on Linux distros with another FFmpeg version ([#255](https://github.com/Vanthys/stash/issues/255)) ([cc0f5a8](https://github.com/Vanthys/stash/commit/cc0f5a8ed8e4203b4ad5d01f7f26d5a90e46aced))
+
 ## [0.3.1](https://github.com/Vanthys/stash/compare/app-v0.3.0...app-v0.3.1) (2026-12-11)
 
 
