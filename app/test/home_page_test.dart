@@ -24,6 +24,7 @@ import 'package:stash/src/core/theme.dart';
 import 'package:stash/src/core/widgets/sidebar_tile.dart';
 import 'package:stash/src/features/compose/burn_picker.dart';
 import 'package:stash/src/features/compose/compose_pane.dart';
+import 'package:stash/src/features/compose/compose_parts.dart';
 import 'package:stash/src/features/home/card_cursor.dart';
 import 'package:stash/src/features/home/attachment_thumbnail.dart';
 import 'package:stash/src/features/home/group_badge.dart';
@@ -978,19 +979,19 @@ void main() {
     expect(find.byType(BottomSheet), findsOneWidget);
     expect(find.byType(ComposePane), findsNothing);
     await tester.enterText(find.byType(TextField), 'Sheet');
-    await tester.tap(find.byType(Switch));
-    await tester.pumpAndSettle();
-    Future<void> custom(String label, String count) async {
-      await tester.tap(find.text(label));
+    Future<void> custom(String chip, String choice, String count) async {
+      await tester.tap(find.text(chip));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(choice));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).last, count);
       await tester.tap(find.text('Set'));
       await tester.pumpAndSettle();
     }
 
-    await custom('Custom', '2');
-    await custom('2 days', '5');
-    expect(find.text('5 days'), findsOneWidget);
+    await custom('Burn after a while', 'Custom…', '2');
+    await custom('Burns after 2 days', '2 days…', '5');
+    expect(find.text('Burns after 5 days'), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, 'Add'));
     await tester.pumpAndSettle();
     expect(find.byType(BottomSheet), findsNothing);
@@ -1224,6 +1225,7 @@ void main() {
     await tester.tap(find.byType(FloatingActionButton));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'Precious');
+    await tester.pump();
     await tester.tap(find.widgetWithText(FilledButton, 'Add'));
     await tester.pump();
     expect(
@@ -1242,6 +1244,140 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(BottomSheet), findsNothing);
     expect(items.added.single.$1, 'Precious');
+    await tester.pump(const Duration(milliseconds: 250));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  Future<void> openSheet(WidgetTester tester) async {
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('the sheet goes fullscreen and back with its text', (
+    tester,
+  ) async {
+    await _pump(tester, size: const Size(400, 800));
+    await openSheet(tester);
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'Precious');
+    final sheet = find.byType(BottomSheet);
+    final small = tester.getSize(sheet).height;
+    final editor = tester.state(find.byType(EditableText));
+    expect(small, lessThan(300));
+
+    await tester.tap(find.byTooltip('Fullscreen'));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(sheet).height, 800);
+    expect(tester.getSize(field).height, greaterThan(600));
+    expect(tester.state(find.byType(EditableText)), same(editor));
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.getSize(sheet).height, small);
+    expect(find.text('Precious'), findsOneWidget);
+    expect(tester.state(find.byType(EditableText)), same(editor));
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    await tester.pump(const Duration(milliseconds: 250));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('the sheet is narrow on a tablet until it is fullscreen', (
+    tester,
+  ) async {
+    await _pump(tester, size: const Size(900, 800));
+    tester.view.padding = const FakeViewPadding(top: 40);
+    await openSheet(tester);
+    Rect sheet() => tester.getRect(
+      find
+          .ancestor(
+            of: find.byType(ComposeField),
+            matching: find.byType(Material),
+          )
+          .first,
+    );
+    expect(sheet().width, 640);
+    await tester.tap(find.byTooltip('Fullscreen'));
+    await tester.pumpAndSettle();
+    expect(sheet(), const Rect.fromLTWH(0, 0, 900, 800));
+    expect(tester.getRect(find.text('New item')).top, greaterThan(40));
+
+    await tester.tap(find.byTooltip('Exit fullscreen'));
+    await tester.pumpAndSettle();
+    expect(sheet().width, 640);
+    await tester.tapAt(sheet().topLeft + const Offset(20, 20));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    await tester.tapAt(sheet().centerLeft - const Offset(40, 0));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing, reason: 'beside the sheet');
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('the sheet asks before losing its text', (tester) async {
+    await _pump(tester, size: const Size(400, 800));
+    await openSheet(tester);
+    await tester.tapAt(const Offset(200, 20));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing, reason: 'it was empty');
+
+    final leave = {
+      'back': () async {
+        await tester.binding.handlePopRoute();
+      },
+      'a tap outside': () => tester.tapAt(const Offset(200, 20)),
+      'a swipe down': () =>
+          tester.fling(find.text('New item'), const Offset(0, 300), 2000),
+    };
+    for (final MapEntry(key: how, value: act) in leave.entries) {
+      await openSheet(tester);
+      await tester.enterText(find.byType(TextField), 'Precious');
+      await tester.pumpAndSettle();
+      await act();
+      await tester.pumpAndSettle();
+      expect(find.text('Discard this item?'), findsOneWidget, reason: how);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('Precious'), findsOneWidget, reason: how);
+      await act();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Discard'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing, reason: how);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('the sheet fits next to a keyboard', (tester) async {
+    final items = await _pump(tester, size: const Size(800, 360));
+    await openSheet(tester);
+    final editor = tester.state(find.byType(EditableText));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+    final draft = tester.widget<ComposeField>(find.byType(ComposeField)).draft;
+    draft.addFiles([
+      for (var i = 0; i < 12; i++)
+        NewAttachment.fromFile(
+          name: 'file $i.txt',
+          readBytes: () async => Uint8List(0),
+        ),
+    ]);
+    await tester.enterText(find.byType(TextField), 'line\n' * 40);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.byType(TextField)).height, greaterThan(48));
+    expect(find.text('Attach more'), findsNothing);
+    expect(
+      tester.state(find.byType(EditableText)),
+      same(editor),
+      reason: 'a new one would close the keyboard',
+    );
+    await tester.tap(find.byTooltip('Fullscreen'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pumpAndSettle();
+    expect(find.text('Attach more'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(items.added.single.$2, 12);
     await tester.pump(const Duration(milliseconds: 250));
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
