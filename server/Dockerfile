@@ -6,8 +6,8 @@
 # The binary is static (musl, bundled SQLite), so the image holds nothing
 # else: no shell, no package manager.
 
-FROM rust:1.90-alpine AS chef
-RUN apk add --no-cache musl-dev && cargo install cargo-chef --locked
+FROM rust:1.97-alpine AS chef
+RUN apk add --no-cache musl-dev && cargo install cargo-chef --version 0.1.79 --locked
 WORKDIR /workspace
 
 FROM chef AS plan
