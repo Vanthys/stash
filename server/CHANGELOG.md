@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/Vanthys/stash/compare/relay-v0.2.1...relay-v0.2.2) (2027-01-01)
+
+
+### Fixes
+
+* build the relay image with Rust 1.97 ([#272](https://github.com/Vanthys/stash/issues/272)) ([72f5f48](https://github.com/Vanthys/stash/commit/72f5f4856d6384ab35c4ad99e947ac25fc84ec2d))
+
 ## [0.2.1](https://github.com/Vanthys/stash/compare/relay-v0.2.0...relay-v0.2.1) (2026-12-11)
 
 
