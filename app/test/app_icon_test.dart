@@ -51,6 +51,15 @@ void main() {
     expect(enabled, ['LauncherGreen']);
   });
 
+  test('no launcher entry starts MainActivity directly', () {
+    // Android would close the app when an icon change disables the entry.
+    final targets = RegExp(r'android:targetActivity="([^"]+)"')
+        .allMatches(manifest)
+        .map((m) => m[1])
+        .toSet();
+    expect(targets, {'.ForwardActivity'});
+  });
+
   test('flutter run can start MainActivity whichever icon is chosen', () {
     final activity = RegExp(
       r'<activity\s[^>]*android:name="\.MainActivity".*?</activity>',

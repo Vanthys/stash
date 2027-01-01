@@ -1,14 +1,15 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show BuildContext;
 
 import '../../core/services/items_model.dart';
+import '../../core/ui/confirm.dart';
+import '../../core/ui/snack.dart';
 import '../../core/utils/describe_error.dart';
 import '../home/note_source.dart';
 
-const _defaultTtl = Duration(days: 1);
-
 /// How long an item can stay before it burns.
-const ttlPresets = [Duration(hours: 1), _defaultTtl, Duration(days: 7)];
+const ttlPresets = [Duration(hours: 1), Duration(days: 1), Duration(days: 7)];
 
 /// An item being written: text plus attachments, like an email. Whatever
 /// shows it owns it, so it can go on in another place.
@@ -41,8 +42,6 @@ class ComposeDraft extends ChangeNotifier {
     _ttl = value;
     notifyListeners();
   }
-
-  void burn(bool on) => ttl = on ? _defaultTtl : null;
 
   bool get busy => _busy;
   bool _busy = false;
@@ -121,6 +120,23 @@ class ComposeDraft extends ChangeNotifier {
       // Left before it was done.
       if (!_disposed) notifyListeners();
     }
+  }
+
+  /// Asks first if closing it loses anything. False if it stays.
+  Future<bool> leave(BuildContext context) async {
+    // It may still fail, and then this is the only copy.
+    if (busy) {
+      context.showSnack('Still adding this item');
+      return false;
+    }
+    if (!dirty) return true;
+    return await confirm(
+          context,
+          title: 'Discard this item?',
+          content: "It hasn't been added yet.",
+          confirmLabel: 'Discard',
+        ) &&
+        context.mounted;
   }
 
   @override

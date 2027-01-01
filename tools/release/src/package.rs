@@ -132,6 +132,8 @@ pub fn run(args: &[String]) -> Result<()> {
         run_cmd(
             Command::new("cargo")
                 .current_dir(&root)
+                // The launcher sits outside the folder with the runtime DLLs.
+                .env("RUSTFLAGS", "-C target-feature=+crt-static")
                 .args(["build", "--release", "-q", "-p", "stash-launcher"]),
         )?;
     }
@@ -190,6 +192,8 @@ fn package_build(target: Target, root: &Path, build: u64, mac_identity: Option<&
             let mut zip = zip::ZipWriter::new(file);
             let launcher = std::fs::read(root.join("target/release/stash-launcher.exe"))
                 .map_err(|e| format!("the launcher: {e}"))?;
+            let bundle = app.join("build/windows/x64/runner/Release");
+            check_runtime(&launcher, &bundle)?;
             zip_file(&mut zip, "Stash/stash.exe", &launcher)?;
             // The version brings its launcher to installs that have an older one.
             zip_file(
@@ -203,11 +207,7 @@ fn package_build(target: Target, root: &Path, build: u64, mac_identity: Option<&
                 &format!("Stash/{version}/{}", stash_update::OWNED),
                 b"Made by Stash's updater, which may remove this folder.\n",
             )?;
-            zip_dir(
-                &mut zip,
-                &app.join("build/windows/x64/runner/Release"),
-                &format!("Stash/{version}"),
-            )?;
+            zip_dir(&mut zip, &bundle, &format!("Stash/{version}"))?;
             zip.finish().map_err(|e| e.to_string())?;
             Ok(())
         }
@@ -257,6 +257,65 @@ fn package_build(target: Target, root: &Path, build: u64, mac_identity: Option<&
             )
         }
     }
+}
+
+/// Fails if a PC without the Visual C++ Redistributable couldn't start the
+/// app: `bundle` must hold every runtime DLL its files import, and the
+/// launcher must import none.
+fn check_runtime(launcher: &[u8], bundle: &Path) -> Result<()> {
+    let mut missing: Vec<String> = runtime_imports(launcher)
+        .map_err(|e| format!("the launcher: {e}"))?
+        .into_iter()
+        .map(|dll| format!("the launcher needs {dll}"))
+        .collect();
+    let mut files = std::collections::BTreeMap::new();
+    for item in std::fs::read_dir(bundle).map_err(|e| format!("{}: {e}", bundle.display()))? {
+        let path = item.map_err(|e| e.to_string())?.path();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if name.ends_with(".exe") || name.ends_with(".dll") {
+            files.insert(name, path);
+        }
+    }
+    for (name, path) in &files {
+        let bytes = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+        for dll in runtime_imports(&bytes).map_err(|e| format!("{name}: {e}"))? {
+            if !files.contains_key(&dll) {
+                missing.push(format!("{name} needs {dll}"));
+            }
+        }
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the package lacks Visual C++ runtime DLLs:\n  {}",
+            missing.join("\n  ")
+        ))
+    }
+}
+
+/// The Visual C++ runtime DLLs a 64-bit exe or DLL imports, in lowercase.
+fn runtime_imports(bytes: &[u8]) -> object::Result<Vec<String>> {
+    let Some(table) = object::read::pe::PeFile64::parse(bytes)?.import_table()? else {
+        return Ok(Vec::new());
+    };
+    let mut found = Vec::new();
+    let mut descriptors = table.descriptors()?;
+    while let Some(descriptor) = descriptors.next()? {
+        let name = table.name(descriptor.name.get(object::LittleEndian))?;
+        let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+        if ["vcruntime", "msvcp", "concrt", "ucrtbased"]
+            .iter()
+            .any(|p| name.starts_with(p))
+        {
+            found.push(name);
+        }
+    }
+    Ok(found)
 }
 
 /// Signs the nested code first, then the bundle with its entitlements. No
@@ -355,6 +414,45 @@ mod tests {
         assert_eq!(pubspec_version(pubspec).unwrap(), "0.3.0");
         assert_eq!(pubspec_version("version: 1.2.3+45").unwrap(), "1.2.3");
         assert!(pubspec_version("name: stash").is_err());
+    }
+
+    /// A minimal 64-bit DLL that imports `dll`.
+    fn pe_importing(dll: &str) -> Vec<u8> {
+        let mut pe = vec![0; 0x400];
+        let mut put = |at: usize, bytes: &[u8]| pe[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0, b"MZ");
+        put(0x3c, &0x40u32.to_le_bytes());
+        put(0x40, b"PE\0\0");
+        put(0x44, &0x8664u16.to_le_bytes()); // machine: x64
+        put(0x46, &1u16.to_le_bytes()); // sections
+        put(0x54, &0xf0u16.to_le_bytes()); // optional header size
+        put(0x58, &0x20bu16.to_le_bytes()); // PE32+
+        put(0xc4, &16u32.to_le_bytes()); // data directories
+        put(0xd0, &0x1000u32.to_le_bytes()); // import table address
+        put(0xd4, &40u32.to_le_bytes());
+        // One section: 0x200 bytes at 0x1000 in memory, 0x200 in the file.
+        for (at, value) in [(0x150, 0x200u32), (0x154, 0x1000), (0x158, 0x200), (0x15c, 0x200)] {
+            put(at, &value.to_le_bytes());
+        }
+        put(0x20c, &0x1100u32.to_le_bytes()); // the import's name
+        put(0x210, &0x1180u32.to_le_bytes()); // its address table
+        put(0x300, dll.as_bytes());
+        pe
+    }
+
+    #[test]
+    fn windows_packages_need_the_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = pe_importing("KERNEL32.dll");
+        let app = pe_importing("VCRUNTIME140.dll");
+        std::fs::write(dir.path().join("stash.exe"), &app).unwrap();
+        let error = check_runtime(&launcher, dir.path()).unwrap_err();
+        assert!(error.contains("stash.exe needs vcruntime140.dll"), "{error}");
+
+        std::fs::write(dir.path().join("vcruntime140.dll"), &launcher).unwrap();
+        check_runtime(&launcher, dir.path()).unwrap();
+        let error = check_runtime(&app, dir.path()).unwrap_err();
+        assert!(error.contains("the launcher needs vcruntime140.dll"), "{error}");
     }
 
     #[test]

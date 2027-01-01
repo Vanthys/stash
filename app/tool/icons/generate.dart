@@ -488,7 +488,7 @@ void _writeLauncherAliases() {
     for (final v in _variants)
       '        <activity-alias\n'
           '            android:name=".Launcher${capitalized(v.name)}"\n'
-          '            android:targetActivity=".MainActivity"\n'
+          '            android:targetActivity=".ForwardActivity"\n'
           '            android:icon="@mipmap/ic_launcher${_suffix(v)}"\n'
           '            android:enabled="${v == _forest}"\n'
           '            android:exported="true">\n'
